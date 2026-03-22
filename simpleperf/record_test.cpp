@@ -269,3 +269,14 @@ TEST_F(RecordTest, SampleRecord_StackUserOverflow) {
   SampleRecord r;
   ASSERT_FALSE(r.Parse(event_attr, binary.data(), binary.data() + binary.size()));
 }
+
+// @CddTest = 6.1/C-0-2
+TEST_F(RecordTest, ReadRecordFromBuffer_BufferTooSmall) {
+  // Create a buffer smaller than perf_event_header (which is 8 bytes).
+  char buffer[sizeof(perf_event_header) - 1];
+
+  // Verify that ReadRecordFromBuffer returns nullptr when the buffer is too small,
+  // preventing a potential heap-buffer-overflow.
+  std::unique_ptr<Record> r = ReadRecordFromBuffer(event_attr, buffer, buffer + sizeof(buffer));
+  ASSERT_EQ(r, nullptr);
+}
