@@ -39,13 +39,10 @@
 #endif
 
 #include <array>
-#include <charconv>
 #include <string_view>
 #include <utility>
 
 #include <android-base/logging.h>
-
-#include "perf_event.h"  // For PERF_SAMPLE_REGS_ABI_32 and PERF_SAMPLE_REGS_ABI_64.
 
 namespace {
 
@@ -109,6 +106,10 @@ constexpr std::string_view FindName(const std::array<RegEntry, N>& map, int reg)
   return "";
 }
 
+}  // namespace
+
+namespace simpleperf {
+
 constexpr std::string_view GetX86_64RegName(int reg) {
   if (reg >= PERF_REG_X86_R8 && reg <= PERF_REG_X86_R15) {
     return x86_64_r_regs[reg - PERF_REG_X86_R8];
@@ -136,136 +137,6 @@ constexpr std::string_view GetArm64RegName(int reg) {
 
 constexpr std::string_view GetRiscV64RegName(int reg) {
   return FindName(riscv64_regs, reg);
-}
-
-}  // namespace
-
-namespace simpleperf {
-
-constexpr ArchType GetTargetArch() {
-#if defined(__i386__)
-  return ARCH_X86_32;
-#elif defined(__x86_64__)
-  return ARCH_X86_64;
-#elif defined(__aarch64__)
-  return ARCH_ARM64;
-#elif defined(__arm__)
-  return ARCH_ARM;
-#elif defined(__riscv)
-  return ARCH_RISCV64;
-#else
-  return ARCH_UNSUPPORTED;
-#endif
-}
-
-constexpr std::string_view GetArchString(ArchType arch) {
-  switch (arch) {
-    case ARCH_X86_32:
-      return "x86";
-    case ARCH_X86_64:
-      return "x86_64";
-    case ARCH_ARM64:
-      return "arm64";
-    case ARCH_ARM:
-      return "arm";
-    case ARCH_RISCV64:
-      return "riscv64";
-    case ARCH_UNSUPPORTED:
-    default:
-      return "unknown";
-  }
-}
-
-constexpr ArchType GetArchForAbi(ArchType machine_arch, int abi) {
-  if (abi == PERF_SAMPLE_REGS_ABI_32) {
-    if (machine_arch == ARCH_X86_64) {
-      return ARCH_X86_32;
-    }
-    if (machine_arch == ARCH_ARM64) {
-      return ARCH_ARM;
-    }
-  } else if (abi == PERF_SAMPLE_REGS_ABI_64) {
-    if (machine_arch == ARCH_X86_32) {
-      return ARCH_X86_64;
-    }
-    if (machine_arch == ARCH_ARM) {
-      return ARCH_ARM64;
-    }
-  }
-  return machine_arch;
-}
-
-constexpr ArchType GetArchType(std::string_view arch) {
-  if (arch == "x86" || arch == "i686") {
-    return ARCH_X86_32;
-  }
-  if (arch == "x86_64") {
-    return ARCH_X86_64;
-  }
-  if (arch == "riscv64") {
-    return ARCH_RISCV64;
-  }
-  if (arch == "aarch64") {
-    return ARCH_ARM64;
-  }
-
-  if (arch.starts_with("arm")) {
-    // If arch is "armv8l", it is likely that we are using a 32-bit simpleperf
-    // binary on a aarch64 device. In this case, the profiling environment is
-    // ARCH_ARM64, because the kernel is aarch64.
-    if (arch.size() > 4 && arch[3] == 'v') {
-      int version;
-      auto [ptr, ec] = std::from_chars(arch.data() + 4, arch.data() + arch.size(), version);
-      if (ec != std::errc()) {
-        LOG(ERROR) << "unsupported arch version: " << arch;
-        return ARCH_UNSUPPORTED;
-      } else if (version >= 8) {
-        return ARCH_ARM64;
-      }
-    }
-    return ARCH_ARM;
-  }
-  LOG(ERROR) << "unsupported arch: " << arch;
-  return ARCH_UNSUPPORTED;
-}
-
-constexpr std::string_view GetRegName(size_t regno, ArchType arch) {
-  // Cast regno to int type to avoid -Werror=type-limits.
-  int reg = static_cast<int>(regno);
-  switch (arch) {
-    case ARCH_X86_64: {
-      auto reg_name = GetX86_64RegName(reg);
-      if (!reg_name.empty()) {
-        return reg_name;
-      }
-      FALLTHROUGH_INTENDED;
-    }
-    case ARCH_X86_32: {
-      auto reg_name = GetX86RegName(reg);
-      CHECK(!reg_name.empty()) << "unknown reg " << reg;
-      return reg_name;
-    }
-    case ARCH_ARM: {
-      auto reg_name = GetArmRegName(reg);
-      if (!reg_name.empty()) {
-        return reg_name;
-      }
-      FALLTHROUGH_INTENDED;
-    }
-    case ARCH_ARM64: {
-      auto reg_name = GetArm64RegName(reg);
-      CHECK(!reg_name.empty()) << "unknown reg " << reg;
-      return reg_name;
-    }
-    case ARCH_RISCV64: {
-      auto reg_name = GetRiscV64RegName(reg);
-      CHECK(!reg_name.empty()) << "unknown reg " << reg;
-      return reg_name;
-    }
-    case ARCH_UNSUPPORTED:
-    default:
-      return "unknown";
-  }
 }
 
 }  // namespace simpleperf

@@ -549,7 +549,7 @@ bool KmemCommand::ReadFeaturesFromRecordFile() {
   std::string arch = record_file_reader_->ReadFeatureString(PerfFileFormat::FEAT_ARCH);
   if (!arch.empty()) {
     record_file_arch_ = GetArchType(arch);
-    if (record_file_arch_ == ARCH_UNSUPPORTED) {
+    if (record_file_arch_ == ArchType::UNSUPPORTED) {
       return false;
     }
   }

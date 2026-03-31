@@ -21,32 +21,49 @@
 #include <array>
 #include <string_view>
 
+#include "perf_arch.h"
+#include "perf_regs-inl.h"
+
 namespace simpleperf {
 
-enum ArchType {
-  ARCH_X86_32,
-  ARCH_X86_64,
-  ARCH_ARM,
-  ARCH_ARM64,
-  ARCH_RISCV64,
-  ARCH_UNSUPPORTED,
-};
-
-constexpr ArchType GetArchType(std::string_view arch);
-constexpr ArchType GetArchForAbi(ArchType machine_arch, int abi);
-constexpr std::string_view GetArchString(ArchType arch);
-constexpr std::string_view GetRegName(size_t regno, ArchType arch);
-
-class ScopedCurrentArch {
- public:
-  explicit ScopedCurrentArch(ArchType arch) : saved_arch(current_arch) { current_arch = arch; }
-  ~ScopedCurrentArch() { current_arch = saved_arch; }
-  static ArchType GetCurrentArch() { return current_arch; }
-
- private:
-  ArchType saved_arch;
-  static ArchType current_arch;
-};
+constexpr std::string_view GetRegName(size_t regno, ArchType arch) {
+  // Cast regno to int type to avoid -Werror=type-limits.
+  int reg = static_cast<int>(regno);
+  switch (arch) {
+    case ArchType::X86_64: {
+      auto reg_name = GetX86_64RegName(reg);
+      if (!reg_name.empty()) {
+        return reg_name;
+      }
+      FALLTHROUGH_INTENDED;
+    }
+    case ArchType::X86_32: {
+      auto reg_name = GetX86RegName(reg);
+      CHECK(!reg_name.empty()) << "unknown reg " << reg;
+      return reg_name;
+    }
+    case ArchType::ARM: {
+      auto reg_name = GetArmRegName(reg);
+      if (!reg_name.empty()) {
+        return reg_name;
+      }
+      FALLTHROUGH_INTENDED;
+    }
+    case ArchType::ARM64: {
+      auto reg_name = GetArm64RegName(reg);
+      CHECK(!reg_name.empty()) << "unknown reg " << reg;
+      return reg_name;
+    }
+    case ArchType::RISCV64: {
+      auto reg_name = GetRiscV64RegName(reg);
+      CHECK(!reg_name.empty()) << "unknown reg " << reg;
+      return reg_name;
+    }
+    case ArchType::UNSUPPORTED:
+    default:
+      return "unknown";
+  }
+}
 
 struct RegSet {
   ArchType arch;
@@ -65,7 +82,5 @@ struct RegSet {
 uint64_t GetSupportedRegMask(ArchType arch);
 
 }  // namespace simpleperf
-
-#include "perf_regs-inl.h"
 
 #endif  // SIMPLE_PERF_PERF_REGS_H_

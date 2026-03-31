@@ -346,7 +346,7 @@ static void PrintEventTypesOfType(std::string_view type_name, std::string_view t
   std::print("List of {}:\n", type_desc);
 
   // Architecture-specific hints
-  if (GetTargetArch() == ARCH_ARM || GetTargetArch() == ARCH_ARM64) {
+  if (GetTargetArch() == ArchType::ARM || GetTargetArch() == ArchType::ARM64) {
     if (type_name == "cache") {
       std::print("  # More cache events are available in `simpleperf list raw`.\n");
     }

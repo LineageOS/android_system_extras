@@ -241,6 +241,7 @@ cc_defaults {
         "event_attr.cpp",
         "event_type.cpp",
         "kallsyms.cpp",
+        "perf_arch.cpp",
         "perf_regs.cpp",
         "read_apk.cpp",
         "read_elf.cpp",

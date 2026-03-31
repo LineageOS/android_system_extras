@@ -66,15 +66,15 @@ std::optional<bool> IsInNativeAbi() {
     pclose(fp);
     std::string s = buf;
     in_native_abi = 1;
-    if (GetTargetArch() == ARCH_X86_32 || GetTargetArch() == ARCH_X86_64) {
+    if (GetTargetArch() == ArchType::X86_32 || GetTargetArch() == ArchType::X86_64) {
       if (s.find("86") == std::string::npos) {
         in_native_abi = 0;
       }
-    } else if (GetTargetArch() == ARCH_ARM || GetTargetArch() == ARCH_ARM64) {
+    } else if (GetTargetArch() == ArchType::ARM || GetTargetArch() == ArchType::ARM64) {
       if (s.find("arm") == std::string::npos && s.find("aarch64") == std::string::npos) {
         in_native_abi = 0;
       }
-      if (GetTargetArch() == ARCH_ARM) {
+      if (GetTargetArch() == ArchType::ARM) {
         // If we can't get ARM registers in samples, probably we are running with a 32-bit
         // translator on 64-bit only CPUs. Then we should make in_native_abi = 0.
         if (auto result = CanSampleRegsFor32BitABI(); result.has_value()) {
@@ -83,7 +83,7 @@ std::optional<bool> IsInNativeAbi() {
           in_native_abi = 2;
         }
       }
-    } else if (GetTargetArch() == ARCH_RISCV64) {
+    } else if (GetTargetArch() == ArchType::RISCV64) {
       if (s.find("riscv") == std::string::npos) {
         in_native_abi = 0;
       }
@@ -133,7 +133,7 @@ bool HasHardwareCounter() {
 
     bool in_native_abi = IsInNativeAbi() == std::optional(true);
 
-    if (arch == ARCH_X86_64 || arch == ARCH_X86_32 || !in_native_abi || IsInEmulator()) {
+    if (arch == ArchType::X86_64 || arch == ArchType::X86_32 || !in_native_abi || IsInEmulator()) {
       // On x86 and x86_64, or when we are not in native abi, it's likely to run on an emulator or
       // vm without hardware perf counters. It's hard to enumerate them all. So check the support
       // at runtime.
@@ -141,7 +141,7 @@ bool HasHardwareCounter() {
       CHECK(type != nullptr);
       perf_event_attr attr = CreateDefaultPerfEventAttr(*type);
       has_hw_counter = IsEventAttrSupported(attr, "cpu-cycles") ? 1 : 0;
-    } else if (arch == ARCH_ARM) {
+    } else if (arch == ArchType::ARM) {
       // For arm32 devices, external non-invasive debug signal controls PMU counters. Once it is
       // disabled for security reason, we always get zero values for PMU counters. And we want to
       // skip hardware counter tests once we detect it.
