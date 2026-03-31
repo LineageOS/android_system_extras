@@ -17,33 +17,9 @@
 #ifndef SIMPLE_PERF_PERF_REGS_H_
 #define SIMPLE_PERF_PERF_REGS_H_
 
-#if defined(USE_BIONIC_UAPI_HEADERS)
-#include <uapi/asm-arm/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#include <uapi/asm-x86/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#include <uapi/asm-riscv/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#define perf_event_arm_regs perf_event_arm64_regs
-#include <uapi/asm-arm64/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#else
-#include <asm-arm/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#include <asm-x86/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#include <asm-riscv/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#define perf_event_arm_regs perf_event_arm64_regs
-#include <asm-arm64/asm/perf_regs.h>
-#undef PERF_REG_EXTENDED_MASK
-#endif
-
 #include <stdint.h>
-#include <string>
-#include <vector>
-
-#include "perf_event.h"
+#include <array>
+#include <string_view>
 
 namespace simpleperf {
 
@@ -56,36 +32,15 @@ enum ArchType {
   ARCH_UNSUPPORTED,
 };
 
-constexpr ArchType GetTargetArch() {
-#if defined(__i386__)
-  return ARCH_X86_32;
-#elif defined(__x86_64__)
-  return ARCH_X86_64;
-#elif defined(__aarch64__)
-  return ARCH_ARM64;
-#elif defined(__arm__)
-  return ARCH_ARM;
-#elif defined(__riscv)
-  return ARCH_RISCV64;
-#else
-  return ARCH_UNSUPPORTED;
-#endif
-}
-
-ArchType GetArchType(const std::string& arch);
-ArchType GetArchForAbi(ArchType machine_arch, int abi);
-std::string GetArchString(ArchType arch);
-uint64_t GetSupportedRegMask(ArchType arch);
-std::string GetRegName(size_t regno, ArchType arch);
+constexpr ArchType GetArchType(std::string_view arch);
+constexpr ArchType GetArchForAbi(ArchType machine_arch, int abi);
+constexpr std::string_view GetArchString(ArchType arch);
+constexpr std::string_view GetRegName(size_t regno, ArchType arch);
 
 class ScopedCurrentArch {
  public:
-  explicit ScopedCurrentArch(ArchType arch) : saved_arch(current_arch) {
-    current_arch = arch;
-  }
-  ~ScopedCurrentArch() {
-    current_arch = saved_arch;
-  }
+  explicit ScopedCurrentArch(ArchType arch) : saved_arch(current_arch) { current_arch = arch; }
+  ~ScopedCurrentArch() { current_arch = saved_arch; }
   static ArchType GetCurrentArch() { return current_arch; }
 
  private:
@@ -98,7 +53,7 @@ struct RegSet {
   // For each setting bit in valid_mask, there is a valid reg value in data[].
   uint64_t valid_mask;
   // Stores reg values. Values for invalid regs are 0.
-  uint64_t data[64];
+  std::array<uint64_t, 64> data = {0};
 
   RegSet(int abi, uint64_t valid_mask, const uint64_t* valid_regs);
 
@@ -107,6 +62,10 @@ struct RegSet {
   bool GetIpRegValue(uint64_t* value) const;
 };
 
+uint64_t GetSupportedRegMask(ArchType arch);
+
 }  // namespace simpleperf
+
+#include "perf_regs-inl.h"
 
 #endif  // SIMPLE_PERF_PERF_REGS_H_
