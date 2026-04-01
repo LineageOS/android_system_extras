@@ -79,7 +79,7 @@ static constexpr size_t MAX_UNWINDING_FRAMES = 512;
 
 unwindstack::Regs* OfflineUnwinderImpl::GetBacktraceRegs(const RegSet& regs) {
   switch (regs.arch) {
-    case ARCH_ARM: {
+    case ArchType::ARM: {
       unwindstack::arm_user_regs arm_user_regs;
       memset(&arm_user_regs, 0, sizeof(arm_user_regs));
       static_assert(static_cast<int>(unwindstack::ARM_REG_R0) == static_cast<int>(PERF_REG_ARM_R0),
@@ -91,7 +91,7 @@ unwindstack::Regs* OfflineUnwinderImpl::GetBacktraceRegs(const RegSet& regs) {
       }
       return unwindstack::RegsArm::Read(&arm_user_regs);
     }
-    case ARCH_ARM64: {
+    case ArchType::ARM64: {
       unwindstack::arm64_user_regs arm64_user_regs;
       memset(&arm64_user_regs, 0, sizeof(arm64_user_regs));
       static_assert(
@@ -105,7 +105,7 @@ unwindstack::Regs* OfflineUnwinderImpl::GetBacktraceRegs(const RegSet& regs) {
       regs->SetPACMask(arm64_pac_mask_);
       return regs;
     }
-    case ARCH_X86_32: {
+    case ArchType::X86_32: {
       unwindstack::x86_user_regs x86_user_regs;
       memset(&x86_user_regs, 0, sizeof(x86_user_regs));
       x86_user_regs.eax = static_cast<uint32_t>(regs.data[PERF_REG_X86_AX]);
@@ -119,7 +119,7 @@ unwindstack::Regs* OfflineUnwinderImpl::GetBacktraceRegs(const RegSet& regs) {
       x86_user_regs.eip = static_cast<uint32_t>(regs.data[PERF_REG_X86_IP]);
       return unwindstack::RegsX86::Read(&x86_user_regs);
     }
-    case ARCH_X86_64: {
+    case ArchType::X86_64: {
       unwindstack::x86_64_user_regs x86_64_user_regs;
       memset(&x86_64_user_regs, 0, sizeof(x86_64_user_regs));
       x86_64_user_regs.rax = regs.data[PERF_REG_X86_AX];
@@ -141,7 +141,7 @@ unwindstack::Regs* OfflineUnwinderImpl::GetBacktraceRegs(const RegSet& regs) {
       x86_64_user_regs.rip = regs.data[PERF_REG_X86_IP];
       return unwindstack::RegsX86_64::Read(&x86_64_user_regs);
     }
-    case ARCH_RISCV64: {
+    case ArchType::RISCV64: {
       unwindstack::riscv64_user_regs riscv64_user_regs;
       memset(&riscv64_user_regs, 0, sizeof(riscv64_user_regs));
       riscv64_user_regs.regs[PERF_REG_RISCV_PC] = regs.data[PERF_REG_RISCV_PC];

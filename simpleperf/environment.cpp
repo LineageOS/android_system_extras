@@ -436,7 +436,7 @@ bool SetPerfEventMlockKb(uint64_t mlock_kb) {
 ArchType GetMachineArch() {
 #if defined(__i386__)
   // For 32 bit x86 build, we can't get machine arch by uname().
-  ArchType arch = ARCH_UNSUPPORTED;
+  ArchType arch = ArchType::UNSUPPORTED;
   std::unique_ptr<FILE, decltype(&pclose)> fp(popen("uname -m", "re"), pclose);
   if (fp) {
     char machine[40];
@@ -452,7 +452,7 @@ ArchType GetMachineArch() {
   }
   ArchType arch = GetArchType(uname_buf.machine);
 #endif
-  if (arch != ARCH_UNSUPPORTED) {
+  if (arch != ArchType::UNSUPPORTED) {
     return arch;
   }
   return GetTargetArch();

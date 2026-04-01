@@ -44,6 +44,7 @@
 #include "event_selection_set.h"
 #include "get_test_data.h"
 #include "kallsyms.h"
+#include "perf_arch.h"
 #include "record.h"
 #include "record_file.h"
 #include "test_util.h"
@@ -206,19 +207,19 @@ TEST(record_cmd, rN_event) {
   TEST_REQUIRE_HW_COUNTER();
   OMIT_TEST_ON_NON_NATIVE_ABIS();
   size_t event_number;
-  if (GetTargetArch() == ARCH_ARM64 || GetTargetArch() == ARCH_ARM) {
+  if (GetTargetArch() == ArchType::ARM64 || GetTargetArch() == ArchType::ARM) {
     // As in D5.10.2 of the ARMv8 manual, ARM defines the event number space for PMU. part of the
     // space is for common event numbers (which will stay the same for all ARM chips), part of the
     // space is for implementation defined events. Here 0x08 is a common event for instructions.
     event_number = 0x08;
-  } else if (GetTargetArch() == ARCH_X86_32 || GetTargetArch() == ARCH_X86_64) {
+  } else if (GetTargetArch() == ArchType::X86_32 || GetTargetArch() == ArchType::X86_64) {
     // As in volume 3 chapter 19 of the Intel manual, 0x00c0 is the event number for instruction.
     event_number = 0x00c0;
-  } else if (GetTargetArch() == ARCH_RISCV64) {
+  } else if (GetTargetArch() == ArchType::RISCV64) {
     // RISCV_PMU_INSTRET = 1
     event_number = 0x1;
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   std::string event_name = android::base::StringPrintf("r%zx:u", event_number);
@@ -263,7 +264,7 @@ TEST(record_cmd, fp_callchain_sampling) {
 
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, fp_callchain_sampling_warning_on_arm) {
-  if (GetTargetArch() != ARCH_ARM) {
+  if (GetTargetArch() != ArchType::ARM) {
     GTEST_LOG_(INFO) << "This test does nothing as it only tests on arm arch.";
     return;
   }
@@ -1378,12 +1379,12 @@ TEST(record_cmd, pmu_event_option) {
   TEST_REQUIRE_PMU_COUNTER();
   TEST_REQUIRE_HW_COUNTER();
   std::string event_string;
-  if (GetTargetArch() == ARCH_X86_64) {
+  if (GetTargetArch() == ArchType::X86_64) {
     event_string = "cpu/cpu-cycles/";
-  } else if (GetTargetArch() == ARCH_ARM64) {
+  } else if (GetTargetArch() == ArchType::ARM64) {
     event_string = "armv8_pmuv3/cpu_cycles/";
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   TEST_IN_ROOT(ASSERT_TRUE(RunRecordCmd({"-e", event_string})));

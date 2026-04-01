@@ -24,21 +24,19 @@
 
 namespace simpleperf {
 
-ArchType ScopedCurrentArch::current_arch = ARCH_UNSUPPORTED;
-
 uint64_t GetSupportedRegMask(ArchType arch) {
   switch (arch) {
-    case ARCH_X86_32:
+    case ArchType::X86_32:
       return ((1ULL << PERF_REG_X86_32_MAX) - 1) & ~(1ULL << PERF_REG_X86_DS) &
              ~(1ULL << PERF_REG_X86_ES) & ~(1ULL << PERF_REG_X86_FS) & ~(1ULL << PERF_REG_X86_GS);
-    case ARCH_X86_64:
+    case ArchType::X86_64:
       return (((1ULL << PERF_REG_X86_64_MAX) - 1) & ~(1ULL << PERF_REG_X86_DS) &
               ~(1ULL << PERF_REG_X86_ES) & ~(1ULL << PERF_REG_X86_FS) & ~(1ULL << PERF_REG_X86_GS));
-    case ARCH_ARM:
+    case ArchType::ARM:
       return ((1ULL << PERF_REG_ARM_MAX) - 1);
-    case ARCH_ARM64:
+    case ArchType::ARM64:
       return ((1ULL << PERF_REG_ARM64_MAX) - 1);
-    case ARCH_RISCV64:
+    case ArchType::RISCV64:
       return ((1ULL << PERF_REG_RISCV_MAX) - 1);
     default:
       return 0;
@@ -53,7 +51,7 @@ RegSet::RegSet(int abi, uint64_t valid_mask, const uint64_t* valid_regs) : valid
       data[i] = valid_regs[j++];
     }
   }
-  if (ScopedCurrentArch::GetCurrentArch() == ARCH_ARM64 && abi == PERF_SAMPLE_REGS_ABI_32) {
+  if (ScopedCurrentArch::GetCurrentArch() == ArchType::ARM64 && abi == PERF_SAMPLE_REGS_ABI_32) {
     // The kernel dumps arm64 regs, but we need arm regs. So map arm64 regs into arm regs.
     data[PERF_REG_ARM_PC] = data[PERF_REG_ARM64_PC];
   }
@@ -71,19 +69,19 @@ bool RegSet::GetRegValue(size_t regno, uint64_t* value) const {
 bool RegSet::GetSpRegValue(uint64_t* value) const {
   size_t regno;
   switch (arch) {
-    case ARCH_X86_32:
+    case ArchType::X86_32:
       regno = PERF_REG_X86_SP;
       break;
-    case ARCH_X86_64:
+    case ArchType::X86_64:
       regno = PERF_REG_X86_SP;
       break;
-    case ARCH_ARM:
+    case ArchType::ARM:
       regno = PERF_REG_ARM_SP;
       break;
-    case ARCH_ARM64:
+    case ArchType::ARM64:
       regno = PERF_REG_ARM64_SP;
       break;
-    case ARCH_RISCV64:
+    case ArchType::RISCV64:
       regno = PERF_REG_RISCV_SP;
       break;
     default:
@@ -95,17 +93,17 @@ bool RegSet::GetSpRegValue(uint64_t* value) const {
 bool RegSet::GetIpRegValue(uint64_t* value) const {
   size_t regno;
   switch (arch) {
-    case ARCH_X86_64:
-    case ARCH_X86_32:
+    case ArchType::X86_64:
+    case ArchType::X86_32:
       regno = PERF_REG_X86_IP;
       break;
-    case ARCH_ARM:
+    case ArchType::ARM:
       regno = PERF_REG_ARM_PC;
       break;
-    case ARCH_ARM64:
+    case ArchType::ARM64:
       regno = PERF_REG_ARM64_PC;
       break;
-    case ARCH_RISCV64:
+    case ArchType::RISCV64:
       regno = PERF_REG_RISCV_PC;
       break;
     default:
