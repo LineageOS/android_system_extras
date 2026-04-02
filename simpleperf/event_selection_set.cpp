@@ -65,7 +65,7 @@ bool IsDwarfCallChainSamplingSupported() {
   attr.sample_type |= PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER;
   attr.exclude_callchain_user = 1;
   attr.exclude_kernel = true;
-  attr.sample_regs_user = GetSupportedRegMask(GetTargetArch());
+  attr.sample_regs_user = GetSupportedRegMask(GetTargetArch(), false);
   attr.sample_stack_user = 8192;
   return IsEventAttrSupported(attr, type->name);
 }
@@ -181,6 +181,11 @@ bool IsKernelEventSupported() {
   }
   perf_event_attr attr = CreateDefaultPerfEventAttr(*type);
   return IsEventAttrSupported(attr, type->name);
+}
+
+bool IsKernelSupportVgRegister() {
+  auto version = GetKernelVersion();
+  return version && version.value() >= std::make_pair(6, 1);
 }
 
 static bool IsKernelUsingContiguousAuxBuffer() {
@@ -618,10 +623,12 @@ bool EventSelectionSet::EnableDwarfCallChainSampling(uint32_t dump_stack_size) {
   }
   for (auto& group : groups_) {
     for (auto& selection : group.selections) {
+      bool supports_ext_regs = selection.event_type_modifier.event_type.SupportsExtensionRegs();
       selection.event_attr.sample_type |=
           PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER;
       selection.event_attr.exclude_callchain_user = 1;
-      selection.event_attr.sample_regs_user = GetSupportedRegMask(GetMachineArch());
+      selection.event_attr.sample_regs_user =
+          GetSupportedRegMask(GetMachineArch(), supports_ext_regs);
       selection.event_attr.sample_stack_user = dump_stack_size;
     }
   }

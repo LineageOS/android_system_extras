@@ -247,6 +247,7 @@ bool IsMmap2Supported();
 bool IsHardwareEventSupported();
 bool IsSwitchRecordSupported();
 bool IsKernelEventSupported();
+bool IsKernelSupportVgRegister();
 
 }  // namespace simpleperf
 

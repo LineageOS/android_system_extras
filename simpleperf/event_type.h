@@ -70,6 +70,7 @@ struct EventType {
     return type == PERF_TYPE_HARDWARE || type == PERF_TYPE_HW_CACHE || type == PERF_TYPE_RAW;
   }
   bool IsTracepointEvent() const { return type == PERF_TYPE_TRACEPOINT; }
+  bool SupportsExtensionRegs() const;
 
   std::vector<int> GetPmuCpumask() const;
   uint64_t GetIntelAtomCpuConfig() const;

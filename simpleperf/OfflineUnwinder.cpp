@@ -82,10 +82,8 @@ unwindstack::Regs* OfflineUnwinderImpl::GetBacktraceRegs(const RegSet& regs) {
     case ArchType::ARM: {
       unwindstack::arm_user_regs arm_user_regs;
       memset(&arm_user_regs, 0, sizeof(arm_user_regs));
-      static_assert(static_cast<int>(unwindstack::ARM_REG_R0) == static_cast<int>(PERF_REG_ARM_R0),
-                    "");
-      static_assert(
-          static_cast<int>(unwindstack::ARM_REG_LAST) == static_cast<int>(PERF_REG_ARM_MAX), "");
+      static_assert(static_cast<int>(unwindstack::ARM_REG_R0) == PERF_REG_ARM_R0);
+      static_assert(static_cast<int>(unwindstack::ARM_REG_LAST) == PERF_REG_ARM_MAX);
       for (size_t i = unwindstack::ARM_REG_R0; i < unwindstack::ARM_REG_LAST; ++i) {
         arm_user_regs.regs[i] = static_cast<uint32_t>(regs.data[i]);
       }
@@ -94,16 +92,18 @@ unwindstack::Regs* OfflineUnwinderImpl::GetBacktraceRegs(const RegSet& regs) {
     case ArchType::ARM64: {
       unwindstack::arm64_user_regs arm64_user_regs;
       memset(&arm64_user_regs, 0, sizeof(arm64_user_regs));
-      static_assert(
-          static_cast<int>(unwindstack::ARM64_REG_R0) == static_cast<int>(PERF_REG_ARM64_X0), "");
-      static_assert(
-          static_cast<int>(unwindstack::ARM64_REG_PC) == static_cast<int>(PERF_REG_ARM64_PC), "");
-      memcpy(&arm64_user_regs.regs[unwindstack::ARM64_REG_R0], &regs.data[PERF_REG_ARM64_X0],
-             sizeof(uint64_t) * (PERF_REG_ARM64_PC - PERF_REG_ARM64_X0 + 1));
-      auto regs =
+      static_assert(static_cast<int>(unwindstack::ARM64_REG_R0) == PERF_REG_ARM64_X0);
+      static_assert(static_cast<int>(unwindstack::ARM64_REG_PC) == PERF_REG_ARM64_PC);
+
+      static constexpr size_t num_regs = (PERF_REG_ARM64_PC - PERF_REG_ARM64_X0) + 1;
+      memcpy(&arm64_user_regs.regs[PERF_REG_ARM64_X0], &regs.data[PERF_REG_ARM64_X0],
+             num_regs * sizeof(arm64_user_regs.regs[0]));
+
+      auto* unwind_regs =
           static_cast<unwindstack::RegsArm64*>(unwindstack::RegsArm64::Read(&arm64_user_regs));
-      regs->SetPACMask(arm64_pac_mask_);
-      return regs;
+      unwind_regs->SetPACMask(arm64_pac_mask_);
+      unwind_regs->set_vg(regs.data[PERF_REG_ARM64_VG]);
+      return unwind_regs;
     }
     case ArchType::X86_32: {
       unwindstack::x86_user_regs x86_user_regs;
@@ -187,11 +187,11 @@ static std::shared_ptr<unwindstack::MapInfo> CreateMapInfo(const MapEntry* entry
   std::string name_holder;
   const char* name = entry->dso->GetDebugFilePath().data();
   uint64_t pgoff = entry->pgoff;
-  auto tuple = SplitUrlInApk(entry->dso->GetDebugFilePath());
-  if (std::get<0>(tuple)) {
+  auto [is_apk, apk_path, elf_name] = SplitUrlInApk(entry->dso->GetDebugFilePath());
+  if (is_apk) {
     // The unwinder does not understand the ! format, so change back to
     // the previous format (apk, offset).
-    EmbeddedElf* elf = ApkInspector::FindElfInApkByName(std::get<1>(tuple), std::get<2>(tuple));
+    EmbeddedElf* elf = ApkInspector::FindElfInApkByName(apk_path, elf_name);
     if (elf != nullptr) {
       name = elf->filepath().data();
       pgoff += elf->entry_offset();
@@ -360,7 +360,7 @@ bool OfflineUnwinderImpl::UnwindCallChain(const ThreadEntry& thread, const RegSe
 }
 
 std::unique_ptr<OfflineUnwinder> OfflineUnwinder::Create(bool collect_stat) {
-  return std::unique_ptr<OfflineUnwinder>(new OfflineUnwinderImpl(collect_stat));
+  return std::make_unique<OfflineUnwinderImpl>(collect_stat);
 }
 
 }  // namespace simpleperf
