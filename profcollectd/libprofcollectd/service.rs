@@ -155,7 +155,7 @@ impl ProfcollectdBinderService {
         })
     }
 
-    fn lock(&self) -> MutexGuard<Lock> {
+    fn lock(&self) -> MutexGuard<'_, Lock> {
         self.lock.lock().unwrap()
     }
 }
