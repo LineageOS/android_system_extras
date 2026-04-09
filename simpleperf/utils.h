@@ -21,8 +21,10 @@
 #include <stdio.h>
 #include <time.h>
 
+#include <expected>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <print>
 #include <set>
@@ -312,13 +314,22 @@ static inline void HashCombine(size_t& seed, const T& val) {
 
 size_t SafeStrlen(const char* s, const char* end);
 
-struct OverflowResult {
-  bool overflow = false;
-  uint64_t value = 0;
-};
+constexpr std::expected<uint64_t, std::string_view> SafeAdd(uint64_t a, uint64_t b) {
+  uint64_t result = 0;
+  if (__builtin_add_overflow(a, b, &result)) {
+    return std::unexpected("overflow");
+  }
+  return result;
+}
 
-OverflowResult SafeAdd(uint64_t a, uint64_t b);
-void OverflowSafeAdd(uint64_t& dest, uint64_t add);
+constexpr void OverflowSafeAdd(uint64_t& dest, uint64_t add) {
+  if (auto result = SafeAdd(dest, add)) {
+    dest = *result;
+  } else {
+    LOG(WARNING) << "Branch count overflow happened.";
+    dest = std::numeric_limits<uint64_t>::max();
+  }
+}
 
 std::string ReadableCount(uint64_t count);
 std::string ReadableBytes(uint64_t bytes);
