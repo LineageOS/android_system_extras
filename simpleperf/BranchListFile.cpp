@@ -222,14 +222,14 @@ bool ETMBranchListGeneratorImpl::ProcessRecord(const Record& r, bool& consumed) 
 }
 
 bool ETMBranchListGeneratorImpl::ProcessAuxRecord(const AuxRecord& r) {
-  OverflowResult result = SafeAdd(r.data->aux_offset, r.data->aux_size);
-  if (result.overflow || r.data->aux_size > SIZE_MAX) {
+  auto result = SafeAdd(r.data->aux_offset, r.data->aux_size);
+  if (!result || r.data->aux_size > SIZE_MAX) {
     LOG(ERROR) << "invalid aux record";
     return false;
   }
   size_t size = r.data->aux_size;
   uint64_t start = r.data->aux_offset;
-  uint64_t end = result.value;
+  uint64_t end = result.value();
   PerCpuData& data = cpu_map_[r.Cpu()];
   if (start >= data.data_offset && end <= data.data_offset + data.aux_data.size()) {
     // The ETM data is available. Process it now.
@@ -246,14 +246,14 @@ bool ETMBranchListGeneratorImpl::ProcessAuxRecord(const AuxRecord& r) {
 }
 
 bool ETMBranchListGeneratorImpl::ProcessAuxTraceRecord(const AuxTraceRecord& r) {
-  OverflowResult result = SafeAdd(r.data->offset, r.data->aux_size);
-  if (result.overflow || r.data->aux_size > SIZE_MAX) {
+  auto result = SafeAdd(r.data->offset, r.data->aux_size);
+  if (!result || r.data->aux_size > SIZE_MAX) {
     LOG(ERROR) << "invalid auxtrace record";
     return false;
   }
   size_t size = r.data->aux_size;
   uint64_t start = r.data->offset;
-  uint64_t end = result.value;
+  uint64_t end = result.value();
   PerCpuData& data = cpu_map_[r.Cpu()];
   data.data_offset = start;
   CHECK(r.location.addr != nullptr);

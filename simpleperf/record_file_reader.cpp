@@ -888,8 +888,8 @@ bool RecordFileReader::ReadAuxData(uint32_t cpu, uint64_t aux_offset, size_t siz
   }
   android::base::ScopeGuard guard([&]() { fseek(record_fp_, saved_pos, SEEK_SET); });
 
-  OverflowResult aux_end = SafeAdd(aux_offset, size);
-  if (aux_end.overflow) {
+  auto aux_end = SafeAdd(aux_offset, size);
+  if (!aux_end) {
     LOG(ERROR) << "aux_end overflow";
     error = true;
     return false;
@@ -943,9 +943,9 @@ bool RecordFileReader::BuildAuxDataLocation() {
     }
     AuxDataLocation location(auxtrace.data->offset, auxtrace.data->aux_size,
                              offset + auxtrace.size());
-    OverflowResult aux_end = SafeAdd(location.aux_offset, location.aux_size);
-    OverflowResult file_end = SafeAdd(location.file_offset, location.aux_size);
-    if (aux_end.overflow || file_end.overflow || file_end.value > file_size_) {
+    auto aux_end = SafeAdd(location.aux_offset, location.aux_size);
+    auto file_end = SafeAdd(location.file_offset, location.aux_size);
+    if (!aux_end || !file_end || file_end.value() > file_size_) {
       LOG(ERROR) << "invalid auxtrace feature section";
       return false;
     }

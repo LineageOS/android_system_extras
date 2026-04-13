@@ -501,21 +501,6 @@ size_t SafeStrlen(const char* s, const char* end) {
   return p - s;
 }
 
-OverflowResult SafeAdd(uint64_t a, uint64_t b) {
-  OverflowResult result;
-  if (__builtin_add_overflow(a, b, &result.value)) {
-    result.overflow = true;
-  }
-  return result;
-}
-
-void OverflowSafeAdd(uint64_t& dest, uint64_t add) {
-  if (__builtin_add_overflow(dest, add, &dest)) {
-    LOG(WARNING) << "Branch count overflow happened.";
-    dest = UINT64_MAX;
-  }
-}
-
 // Convert big numbers to human friendly mode. For example,
 // 1000000 will be converted to 1,000,000.
 std::string ReadableCount(uint64_t count) {
