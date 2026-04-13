@@ -281,6 +281,7 @@ def gen_events(event_table_file: str):
         #include <unordered_map>
         #include <unordered_set>
         #include <map>
+        #include <set>
         #include <string_view>
 
         #include "event_type.h"
