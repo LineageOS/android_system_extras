@@ -51,9 +51,12 @@ std::filesystem::path generateCgroupPath(uid_t uid, pid_t pid) {
 }
 
 void usage(const char* progname) {
-    std::cerr << "Usage: " << progname << " [options] <UID> <PID> <Anon bytes> <File bytes>\n"
+    std::cerr << "Usage: " << progname << " [options] <UID> <PID> <Anon bytes> <File bytes> "
+              << "<Shmem bytes>\n"
               << "Allocate memory inside an existing memory cgroup (memcg). Allocations may cause\n"
               << "memcg limits to be exceeded, resulting in reclaim, throttling, or kills.\n"
+              << "Passing 0 for any of the byte arguments will skip allocating that type of memory."
+              << "\n"
               << "Options:\n"
               << "  -s, --sleep      Sleep when done instead of exiting (keeps charge applied).\n"
               << "                   The user must terminate the program manually (ctrl + c).\n"
@@ -93,7 +96,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (argc - optind < 4) {
+    if (argc - optind < 5) {
         std::cerr << "Error: Missing required arguments." << std::endl;
         usage(argv[0]);
         return EXIT_FAILURE;
@@ -106,12 +109,13 @@ int main(int argc, char** argv) {
 
     uid_t uid;
     pid_t pid;
-    size_t anon, file;
+    size_t anon, file, shmem;
 
     if (!android::base::ParseUint(argv[optind], &uid) ||
         !android::base::ParseInt(argv[optind + 1], &pid) || pid < 0 ||
         !android::base::ParseByteCount(argv[optind + 2], &anon) ||
-        !android::base::ParseByteCount(argv[optind + 3], &file)) {
+        !android::base::ParseByteCount(argv[optind + 3], &file) ||
+        !android::base::ParseByteCount(argv[optind + 4], &shmem)) {
         std::cerr << "Error: Invalid arguments." << std::endl;
         usage(argv[0]);
         return EXIT_FAILURE;
@@ -172,8 +176,32 @@ int main(int argc, char** argv) {
         file_thread = std::thread(touch_all, vm, file, opt_retouch);
     }
 
+    std::thread shmem_thread;
+    if (shmem) {
+        android::base::unique_fd fd(memfd_create("memcg-stress-shmem", MFD_CLOEXEC));
+        if (!fd.ok()) {
+            std::perror("memfd_create");
+            return EXIT_FAILURE;
+        }
+
+        if (ftruncate(fd.get(), shmem) == -1) {
+            std::perror("ftruncate");
+            return EXIT_FAILURE;
+        }
+
+        char* vm = reinterpret_cast<char*>(
+            mmap(NULL, shmem, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0));
+        if (vm == MAP_FAILED) {
+            std::perror("mmap");
+            return EXIT_FAILURE;
+        }
+
+        shmem_thread = std::thread(touch_all, vm, shmem, opt_retouch);
+    }
+
     if (anon_thread.joinable()) anon_thread.join();
     if (file_thread.joinable()) file_thread.join();
+    if (shmem_thread.joinable()) shmem_thread.join();
 
     if (opt_sleep) pause();
 
