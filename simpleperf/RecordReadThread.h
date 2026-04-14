@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <android-base/macros.h>
@@ -81,14 +82,17 @@ class RecordParser {
   // Return pos of the time field in the record. If not available, return 0.
   size_t GetTimePos(const perf_event_header& header) const;
   // Return pos of the user stack size field in the sample record. If not available, return 0.
-  size_t GetStackSizePos(const std::function<void(size_t, size_t, void*)>& read_record_fn) const;
+  size_t GetStackSizePos(const std::function<void(size_t, size_t, void*)>& read_record_fn,
+                         uint64_t sample_regs_user) const;
+  // Return pos of the event id field in the sample record. If not available, return 0.
+  size_t GetEventIdPosInSampleRecord() const { return event_id_pos_for_sample_records_; }
 
  private:
   uint64_t sample_type_;
   uint64_t read_format_;
-  uint64_t sample_regs_count_;
   size_t pid_pos_in_sample_records_ = 0;
   size_t time_pos_in_sample_records_ = 0;
+  size_t event_id_pos_for_sample_records_ = 0;
   size_t time_rpos_in_non_sample_records_ = 0;
   size_t read_pos_in_sample_records_ = 0;
 };
@@ -223,7 +227,7 @@ class RecordReadThread {
   size_t record_buffer_critical_level_;
   RecordParser record_parser_;
   perf_event_attr attr_;
-  size_t stack_size_in_sample_record_ = 0;
+  std::unordered_map<uint64_t, perf_event_attr> event_id_to_attr_;
   size_t min_mmap_pages_;
   size_t max_mmap_pages_;
   size_t aux_buffer_size_;

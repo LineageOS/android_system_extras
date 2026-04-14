@@ -160,10 +160,6 @@ int ArchiveHelper::GetFd() {
   return GetFileDescriptor(handle_);
 }
 
-bool IsPowerOfTwo(uint64_t value) {
-  return (value != 0 && ((value & (value - 1)) == 0));
-}
-
 std::vector<std::string> GetEntriesInDir(const std::string& dirpath) {
   std::vector<std::string> result;
   DIR* dir = opendir(dirpath.c_str());
