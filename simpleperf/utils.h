@@ -261,7 +261,9 @@ void FprintIndented(std::FILE* fp, size_t indent, std::format_string<Args...> fm
   std::print(fp, fmt, std::forward<Args>(args)...);
 }
 
-bool IsPowerOfTwo(uint64_t value);
+constexpr bool IsPowerOfTwo(uint64_t value) {
+  return (value != 0 && ((value & (value - 1)) == 0));
+}
 
 std::vector<std::string> GetEntriesInDir(const std::string& dirpath);
 std::vector<std::string> GetSubDirs(const std::string& dirpath);

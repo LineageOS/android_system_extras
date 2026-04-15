@@ -17,6 +17,7 @@
 #include "record.h"
 
 #include <algorithm>
+#include <bit>
 #include <print>
 #include <unordered_map>
 
@@ -108,7 +109,7 @@ bool SampleId::ReadFromBinaryFormat(const perf_event_attr& attr, const char* p, 
     const uint64_t sample_id_mask = PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ID |
                                     PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_CPU |
                                     PERF_SAMPLE_IDENTIFIER;
-    CHECK_SIZE_U64(p, end, __builtin_popcountll(sample_type & sample_id_mask));
+    CHECK_SIZE_U64(p, end, std::popcount(sample_type & sample_id_mask));
     if (sample_type & PERF_SAMPLE_TID) {
       MoveFromBinaryFormat(tid_data, p);
     }
@@ -467,7 +468,7 @@ bool SampleRecord::Parse(const perf_event_attr& attr, char* p, char* end) {
   const uint64_t sample_mask = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_IP | PERF_SAMPLE_TID |
                                PERF_SAMPLE_TIME | PERF_SAMPLE_ADDR | PERF_SAMPLE_ID |
                                PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_CPU | PERF_SAMPLE_PERIOD;
-  CHECK_SIZE_U64(p, end, __builtin_popcountll(sample_type & sample_mask));
+  CHECK_SIZE_U64(p, end, std::popcount(sample_type & sample_mask));
 
   // Set a default id value to report correctly even if ID is not recorded.
   id_data.id = 0;
@@ -566,7 +567,7 @@ bool SampleRecord::Parse(const perf_event_attr& attr, char* p, char* end) {
       regs_user_data.regs = nullptr;
     } else {
       regs_user_data.reg_mask = attr.sample_regs_user;
-      size_t bit_nr = __builtin_popcountll(regs_user_data.reg_mask);
+      size_t bit_nr = std::popcount(regs_user_data.reg_mask);
       CHECK_SIZE_U64(p, end, bit_nr);
       regs_user_data.reg_nr = bit_nr;
       regs_user_data.regs = reinterpret_cast<uint64_t*>(p);
@@ -600,18 +601,19 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
                            uint32_t tid, uint64_t time, uint32_t cpu, uint64_t period,
                            uint64_t addr, const PerfSampleReadType& read_data,
                            const std::vector<uint64_t>& ips, const std::vector<char>& stack,
-                           uint64_t dyn_stack_size, bool in_kernel,
-                           uint64_t additional_sample_type) {
+                           uint64_t dyn_stack_size, bool in_kernel, uint64_t additional_sample_type,
+                           const std::vector<uint64_t>& user_regs) {
   SetTypeAndMisc(PERF_RECORD_SAMPLE, in_kernel ? PERF_RECORD_MISC_KERNEL : PERF_RECORD_MISC_USER);
   sample_type = attr.sample_type;
   if (sample_type != 0) {
     sample_type |= additional_sample_type;
   }
   read_format = attr.read_format;
-  CHECK_EQ(0u, sample_type &
-                   ~(PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ID |
-                     PERF_SAMPLE_CPU | PERF_SAMPLE_PERIOD | PERF_SAMPLE_READ | PERF_SAMPLE_ADDR |
-                     PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER));
+  CHECK_EQ(0u,
+           sample_type & ~(PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ID |
+                           PERF_SAMPLE_CPU | PERF_SAMPLE_PERIOD | PERF_SAMPLE_READ |
+                           PERF_SAMPLE_ADDR | PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER |
+                           PERF_SAMPLE_STACK_USER | PERF_SAMPLE_IDENTIFIER));
   ip_data.ip = ip;
   addr_data.addr = addr;
   tid_data.pid = pid;
@@ -625,24 +627,38 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   callchain_data.ip_nr = ips.size();
   raw_data.size = 0;
   branch_stack_data.stack_nr = 0;
-  regs_user_data.abi = 0;
-  regs_user_data.reg_mask = 0;
-  regs_user_data.reg_nr = 0;
+
+  if (!user_regs.empty()) {
+    regs_user_data.abi = PERF_SAMPLE_REGS_ABI_64;
+    regs_user_data.reg_mask = attr.sample_regs_user;
+    regs_user_data.reg_nr = user_regs.size();
+    regs_user_data.regs = const_cast<uint64_t*>(user_regs.data());
+    CHECK_EQ(user_regs.size(), std::popcount(attr.sample_regs_user));
+  } else {
+    regs_user_data.abi = 0;
+    regs_user_data.reg_mask = 0;
+    regs_user_data.reg_nr = 0;
+    regs_user_data.regs = nullptr;
+  }
+
   stack_user_data.size = stack.size();
   stack_user_data.dyn_size = dyn_stack_size;
 
   uint32_t size = header_size();
+  if (sample_type & PERF_SAMPLE_IDENTIFIER) {
+    size += sizeof(id_data);
+  }
   if (sample_type & PERF_SAMPLE_IP) {
     size += sizeof(ip_data);
-  }
-  if (sample_type & PERF_SAMPLE_ADDR) {
-    size += sizeof(addr_data);
   }
   if (sample_type & PERF_SAMPLE_TID) {
     size += sizeof(tid_data);
   }
   if (sample_type & PERF_SAMPLE_TIME) {
     size += sizeof(time_data);
+  }
+  if (sample_type & PERF_SAMPLE_ADDR) {
+    size += sizeof(addr_data);
   }
   if (sample_type & PERF_SAMPLE_ID) {
     size += sizeof(id_data);
@@ -665,6 +681,9 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   }
   if (sample_type & PERF_SAMPLE_REGS_USER) {
     size += sizeof(uint64_t);
+    if (regs_user_data.abi != 0) {
+      size += regs_user_data.reg_nr * sizeof(uint64_t);
+    }
   }
   if (sample_type & PERF_SAMPLE_STACK_USER) {
     size += sizeof(uint64_t) + (stack.empty() ? 0 : stack.size() + sizeof(uint64_t));
@@ -674,17 +693,20 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   char* new_binary = new char[size];
   char* p = new_binary;
   MoveToBinaryFormat(header, p);
+  if (sample_type & PERF_SAMPLE_IDENTIFIER) {
+    MoveToBinaryFormat(id_data, p);
+  }
   if (sample_type & PERF_SAMPLE_IP) {
     MoveToBinaryFormat(ip_data, p);
-  }
-  if (sample_type & PERF_SAMPLE_ADDR) {
-    MoveToBinaryFormat(addr_data, p);
   }
   if (sample_type & PERF_SAMPLE_TID) {
     MoveToBinaryFormat(tid_data, p);
   }
   if (sample_type & PERF_SAMPLE_TIME) {
     MoveToBinaryFormat(time_data, p);
+  }
+  if (sample_type & PERF_SAMPLE_ADDR) {
+    MoveToBinaryFormat(addr_data, p);
   }
   if (sample_type & PERF_SAMPLE_ID) {
     MoveToBinaryFormat(id_data, p);
@@ -720,6 +742,10 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   }
   if (sample_type & PERF_SAMPLE_REGS_USER) {
     MoveToBinaryFormat(regs_user_data.abi, p);
+    if (regs_user_data.abi != 0) {
+      regs_user_data.regs = reinterpret_cast<uint64_t*>(p);
+      MoveToBinaryFormat(user_regs.data(), user_regs.size(), p);
+    }
   }
   if (sample_type & PERF_SAMPLE_STACK_USER) {
     MoveToBinaryFormat(stack_user_data.size, p);
@@ -1559,7 +1585,7 @@ bool UnwindingResultRecord::Parse(const perf_event_attr&, char* p, char* end) {
   // regs_user_data
   MoveFromBinaryFormat(regs_user_data.abi, p);
   MoveFromBinaryFormat(regs_user_data.reg_mask, p);
-  size_t bit_nr = __builtin_popcountll(regs_user_data.reg_mask);
+  size_t bit_nr = std::popcount(regs_user_data.reg_mask);
   CHECK_SIZE_U64(p, end, bit_nr);
   regs_user_data.reg_nr = bit_nr;
   regs_user_data.regs = reinterpret_cast<uint64_t*>(p);
