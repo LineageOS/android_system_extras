@@ -647,7 +647,10 @@ bool ReportLib::SetCurrentSample(std::unique_ptr<SampleRecord> sample_record) {
   current_event_.name = event.name.c_str();
   current_event_.tracing_data_format = event.tracing_info.data_format;
   if (current_event_.tracing_data_format.size > 0u && (r.sample_type & PERF_SAMPLE_RAW)) {
-    CHECK_GE(r.raw_data.size, current_event_.tracing_data_format.size);
+    if (r.raw_data.size < current_event_.tracing_data_format.size) {
+      LOG(ERROR) << "invalid raw data size for tracing data format";
+      return false;
+    }
     current_tracing_data_.assign(r.raw_data.data, r.raw_data.data + r.raw_data.size);
   } else {
     current_tracing_data_.clear();
