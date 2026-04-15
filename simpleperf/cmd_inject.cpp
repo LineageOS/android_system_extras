@@ -685,7 +685,7 @@ class ETMBranchListToAutoFDOConverter {
 
     auto result = ConvertETMBranchMapToInstrRanges(dso.get(), binary.GetOrderedBranchMap(),
                                                    process_instr_range);
-    if (!result.ok()) {
+    if (!result.has_value()) {
       LOG(WARNING) << "failed to build instr ranges for binary " << dso->Path() << ": "
                    << result.error();
       return nullptr;

@@ -241,7 +241,7 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
   if (event_type->event_type.IsEtmEvent()) {
     auto& etm_recorder = ETMRecorder::GetInstance();
     bool need_etr = event_type->event_type.name.find("etr") != std::string::npos;
-    if (auto result = etm_recorder.CheckEtmSupport(need_etr); !result.ok()) {
+    if (auto result = etm_recorder.CheckEtmSupport(need_etr); !result.has_value()) {
       LOG(ERROR) << result.error();
       return false;
     }

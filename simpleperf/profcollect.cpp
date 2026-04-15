@@ -58,7 +58,7 @@ bool IsETMDriverAvailable() {
 
 bool IsETMDeviceAvailable() {
   auto result = ETMRecorder::GetInstance().CheckEtmSupport(false);
-  if (!result.ok()) {
+  if (!result.has_value()) {
     LOG(INFO) << "HasDeviceSupport check failed: " << result.error();
     return false;
   }
