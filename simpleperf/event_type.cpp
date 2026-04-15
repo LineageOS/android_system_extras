@@ -18,7 +18,6 @@
 
 #include <inttypes.h>
 #include <unistd.h>
-#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -32,6 +31,7 @@
 #include "SPERecorder.h"
 #include "environment.h"
 #include "event_attr.h"
+#include "event_selection_set.h"
 #include "utils.h"
 
 namespace simpleperf {
@@ -509,6 +509,35 @@ void EventTypeManager::RemoveProbeType(const std::string& name) {
 
 void EventTypeManager::SetScopedFinder(std::unique_ptr<EventTypeFinder>&& finder) {
   scoped_finder_ = std::move(finder);
+}
+
+bool EventType::SupportsExtensionRegs() const {
+#if defined(__aarch64__)
+  if (!IsKernelSupportVgRegister()) {
+    return false;
+  }
+  if (IsHardwareEvent()) {
+    return true;
+  }
+  if (IsPmuEvent()) {
+    // Look specifically for the "armv" prefix.
+    // Example of PMU event name is armv8_pmuv3/bus_cycles/
+    static constexpr std::string_view prefix = "armv";
+    size_t pos = name.find(prefix);
+
+    if (pos != std::string::npos) {
+      uint32_t version = 0;
+      const char* start = name.data() + pos + prefix.size();
+      const char* end = name.data() + name.size();
+
+      // from_chars will stops at the first non-digit (like the '_')
+      auto [ptr, ec] = std::from_chars(start, end, version);
+
+      return (ec == std::errc()) && (version >= 8);
+    }
+  }
+#endif
+  return false;
 }
 
 std::vector<int> EventType::GetPmuCpumask() const {

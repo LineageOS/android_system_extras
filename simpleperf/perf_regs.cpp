@@ -16,28 +16,72 @@
 
 #include "perf_regs.h"
 
-#include <string.h>
+#if defined(__linux__) && defined(__aarch64__)
+#include <sys/auxv.h>
+#endif
 
-#include <android-base/logging.h>
-#include <android-base/stringprintf.h>
-#include <android-base/strings.h>
+// Standard ARM architectural bit positions
+#ifndef HWCAP_SVE
+#define HWCAP_SVE (1 << 22)
+#endif
+
+#ifndef HWCAP2_SVE2
+#define HWCAP2_SVE2 (1 << 1)
+#endif
+
+namespace {
+
+constexpr uint64_t SampleRegMask(uint64_t regno) {
+  return (1ULL << regno);
+}
+
+constexpr uint64_t GetFullMask(uint64_t reg_count) {
+  return SampleRegMask(reg_count) - 1;
+}
+
+inline bool SystemCanUseVgReg() {
+  static const bool supported = []() {
+#if defined(__linux__) && defined(__aarch64__)
+    uint64_t hwcaps = getauxval(AT_HWCAP);
+    uint64_t hwcaps2 = getauxval(AT_HWCAP2);
+    return (hwcaps2 & HWCAP2_SVE2) || (hwcaps & HWCAP_SVE);
+#else
+    return false;
+#endif
+  }();
+  return supported;
+}
+
+}  // namespace
 
 namespace simpleperf {
 
-uint64_t GetSupportedRegMask(ArchType arch) {
+uint64_t GetSupportedRegMask(ArchType arch, bool supports_ext_regs) {
   switch (arch) {
-    case ArchType::X86_32:
-      return ((1ULL << PERF_REG_X86_32_MAX) - 1) & ~(1ULL << PERF_REG_X86_DS) &
-             ~(1ULL << PERF_REG_X86_ES) & ~(1ULL << PERF_REG_X86_FS) & ~(1ULL << PERF_REG_X86_GS);
-    case ArchType::X86_64:
-      return (((1ULL << PERF_REG_X86_64_MAX) - 1) & ~(1ULL << PERF_REG_X86_DS) &
-              ~(1ULL << PERF_REG_X86_ES) & ~(1ULL << PERF_REG_X86_FS) & ~(1ULL << PERF_REG_X86_GS));
+    case ArchType::X86_32: {
+      uint64_t mask = GetFullMask(PERF_REG_X86_32_MAX);
+      uint64_t exclude = SampleRegMask(PERF_REG_X86_DS) | SampleRegMask(PERF_REG_X86_ES) |
+                         SampleRegMask(PERF_REG_X86_FS) | SampleRegMask(PERF_REG_X86_GS);
+      return mask & ~exclude;
+    }
+    case ArchType::X86_64: {
+      uint64_t mask = GetFullMask(PERF_REG_X86_64_MAX);
+      uint64_t exclude = SampleRegMask(PERF_REG_X86_DS) | SampleRegMask(PERF_REG_X86_ES) |
+                         SampleRegMask(PERF_REG_X86_FS) | SampleRegMask(PERF_REG_X86_GS);
+      return mask & ~exclude;
+    }
     case ArchType::ARM:
-      return ((1ULL << PERF_REG_ARM_MAX) - 1);
-    case ArchType::ARM64:
-      return ((1ULL << PERF_REG_ARM64_MAX) - 1);
+      return GetFullMask(PERF_REG_ARM_MAX);
+    case ArchType::ARM64: {
+      uint64_t mask = GetFullMask(PERF_REG_ARM64_MAX);
+      if (SystemCanUseVgReg() && supports_ext_regs) {
+        mask |= SampleRegMask(PERF_REG_ARM64_VG);
+      }
+      return mask;
+    }
     case ArchType::RISCV64:
-      return ((1ULL << PERF_REG_RISCV_MAX) - 1);
+      return GetFullMask(PERF_REG_RISCV_MAX);
+    case ArchType::UNSUPPORTED:
     default:
       return 0;
   }

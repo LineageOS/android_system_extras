@@ -131,3 +131,19 @@ cc_binary {
         "-Wl,-q",
     ],
 }
+
+cc_binary {
+    name: "simpleperf_runtest_sve",
+    defaults: ["simpleperf_runtest_defaults"],
+    srcs: ["function_sve.cpp"],
+    enabled: false,
+    target: {
+        android_arm64: {
+            enabled: true,
+        },
+    },
+    ldflags: [
+        "-Wl,-z,noseparate-code",
+        "-Wl,-q",
+    ],
+}

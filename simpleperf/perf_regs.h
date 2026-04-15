@@ -79,7 +79,7 @@ struct RegSet {
   bool GetIpRegValue(uint64_t* value) const;
 };
 
-uint64_t GetSupportedRegMask(ArchType arch);
+uint64_t GetSupportedRegMask(ArchType arch, bool supports_ext_regs);
 
 }  // namespace simpleperf
 
