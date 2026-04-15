@@ -996,7 +996,7 @@ static uint64_t ConvertToVaddrInFile(Dso* dso, uint64_t addr) {
 android::base::expected<void, std::string> ConvertETMBranchMapToInstrRanges(
     Dso* dso, const ETMBranchMap& branch_map, const ETMDecoder::InstrRangeCallbackFn& callback) {
   BranchDecoder decoder;
-  if (auto result = decoder.Init(dso); !result.ok()) {
+  if (auto result = decoder.Init(dso); !result.has_value()) {
     return result;
   }
 
