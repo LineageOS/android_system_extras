@@ -463,6 +463,16 @@ cc_binary {
                 dir: "simpleperf/linux_musl/x86_64",
             },
         },
+        linux_musl_arm: {
+            dist: {
+                dir: "simpleperf/linux_musl/arm",
+            },
+        },
+        linux_musl_arm64: {
+            dist: {
+                dir: "simpleperf/linux_musl/arm64",
+            },
+        },
         windows_x86: {
             dist: {
                 dir: "simpleperf/windows/x86",
@@ -554,6 +564,16 @@ cc_library_shared {
         linux_musl_x86_64: {
             dist: {
                 dir: "simpleperf/linux_musl/x86_64",
+            },
+        },
+        linux_musl_arm: {
+            dist: {
+                dir: "simpleperf/linux_musl/arm",
+            },
+        },
+        linux_musl_arm64: {
+            dist: {
+                dir: "simpleperf/linux_musl/arm64",
             },
         },
         windows_x86: {
