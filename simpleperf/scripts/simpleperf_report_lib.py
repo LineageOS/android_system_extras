@@ -993,8 +993,9 @@ class ProtoFileReportLib:
             return None
         sample = self.sample_queue[0]
         thread = self.thread_map[sample.thread_id]
+        ip = sample.callchain[0].vaddr_in_file if sample.callchain else 0
         return ProtoSample(
-            ip=0, pid=thread.process_id, tid=thread.thread_id, thread_comm=thread.thread_name,
+            ip=ip, pid=thread.process_id, tid=thread.thread_id, thread_comm=thread.thread_name,
             time=sample.time, in_kernel=False, cpu=0, period=sample.event_count)
 
     def GetEventOfCurrentSample(self) -> ProtoEvent:
@@ -1016,7 +1017,8 @@ class ProtoFileReportLib:
         sample = self.sample_queue[0]
         for node in sample.callchain[1:]:
             symbol = self._build_symbol(node)
-            entries.append(ProtoCallChainEntry(ip=0, symbol=symbol))
+            ip = node.vaddr_in_file
+            entries.append(ProtoCallChainEntry(ip=ip, symbol=symbol))
         return ProtoCallChain(nr=len(entries), entries=entries)
 
     def _build_symbol(self, node) -> ProtoSymbol:

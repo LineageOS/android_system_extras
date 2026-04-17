@@ -21,7 +21,15 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional, Set
 
-from simpleperf_report_lib import ReportLib, ProtoFileReportLib
+from simpleperf_report_lib import (
+    CallChainStructure,
+    ProtoCallChain,
+    ProtoFileReportLib,
+    ProtoSample,
+    ReportLib,
+    SampleStruct,
+    SymbolStruct,
+)
 from simpleperf_utils import get_host_binary_path, ReadElf
 from . test_utils import TestBase, TestHelper
 
@@ -557,3 +565,38 @@ class TestProtoFileReportLib(TestBase):
             symbol_names.add(symbol.symbol_name)
         self.assertIn('androidx.fragment.app.FragmentActivity.startActivityForResult', symbol_names)
         report_lib.Close()
+
+    def test_trace_data_consistency(self) -> None:
+        test_file: str = TestHelper.testdata_path('perf_display_bitmaps.data')
+
+        proto_report_lib = ProtoFileReportLib()
+        report_lib = ReportLib()
+
+        self.assertIsNotNone(proto_report_lib)
+        self.assertIsNotNone(report_lib)
+
+        proto_report_lib.SetRecordFile(self.convert_perf_data_to_proto_file(test_file))
+        report_lib.SetRecordFile(test_file)
+
+        proto_sample: ProtoSample | None = None
+        while proto_sample := proto_report_lib.GetNextSample():
+            sample: SampleStruct | None = report_lib.GetNextSample()
+            self.assertIsNotNone(sample)
+
+            sample_symbol: SymbolStruct = report_lib.GetSymbolOfCurrentSample()
+            self.assertEqual(proto_sample.ip, sample_symbol.vaddr_in_file)
+
+            proto_callchain: ProtoCallChain = proto_report_lib.GetCallChainOfCurrentSample()
+            callchain: CallChainStructure = report_lib.GetCallChainOfCurrentSample()
+            self.assertEqual(proto_callchain.nr, callchain.nr)
+
+            for i in range(proto_callchain.nr):
+                self.assertEqual(proto_callchain.entries[i].ip,
+                                 callchain.entries[i].symbol.vaddr_in_file)
+                self.assertEqual(proto_callchain.entries[i].symbol.vaddr_in_file,
+                                 callchain.entries[i].symbol.vaddr_in_file)
+                self.assertEqual(proto_callchain.entries[i].symbol.symbol_name,
+                                 callchain.entries[i].symbol.symbol_name)
+
+        report_lib.Close()
+        proto_report_lib.Close()
