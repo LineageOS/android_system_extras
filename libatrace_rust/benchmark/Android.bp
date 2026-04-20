@@ -38,6 +38,7 @@ rust_library {
     static_libs: [
         "libatrace_benchmark_trace_enabler",
     ],
+    edition: "2021",
 }
 
 cc_binary {
