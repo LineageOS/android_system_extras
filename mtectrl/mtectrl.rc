@@ -39,5 +39,6 @@ on shutdown && property:ro.arm64.memtag.bootctl_supported=1 && property:arm64.me
       ${persist.device_config.runtime_native_boot.bootloader_override:-default} \
       ${persist.vendor.mte_launcher.enable_mte:-false}
 
+# Enable MTE in Enforcing Mode
 on property:persist.device_config.runtime_native_boot.bootloader_override=force_on
-  setprop persist.sys.mte.permissive 1
+  setprop persist.sys.mte.permissive 0
