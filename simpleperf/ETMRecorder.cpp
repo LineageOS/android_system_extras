@@ -171,6 +171,19 @@ bool ETMRecorder::ReadEtmInfo() {
   use_contextid2_ = ReadValueInEtmDir("/format/contextid", &contextid_value, false, "config:") &&
                     contextid_value == ETM_OPT_CTXTID2;
 
+  std::string timestamp_format;
+  int ts_lsb, ts_msb;
+  android::base::ReadFileToString(ETM_DIR + "/format/timestamp", &timestamp_format);
+  if (sscanf(timestamp_format.c_str(), "config:%d-%d", &ts_lsb, &ts_msb) == 2) {
+    timestamp_format_bit_ = ts_lsb;
+    timestamp_format_mask_ = ((uint64_t(1) << (ts_msb + 1)) - 1) >> ts_lsb;
+  } else {
+    // Fallback values for old systems that do not support setting the
+    // timestamp interval.
+    timestamp_format_mask_ = 0x1;
+    timestamp_format_bit_ = ETM_OPT_TS;
+  }
+
   std::vector<int> online_cpus = GetOnlineCpus();
   for (const auto& name : GetEntriesInDir(ETM_DIR)) {
     int cpu;
@@ -277,7 +290,16 @@ void ETMRecorder::BuildEtmConfig() {
         ts_supported &= p.second.IsTimestampSupported();
       }
       if (ts_supported) {
-        etm_event_config_ |= 1ULL << ETM_OPT_TS;
+        if ((timestamp_interval_ & timestamp_format_mask_) != timestamp_interval_) {
+          LOG(WARNING) << "requested timestamp interval " << timestamp_interval_
+                       << " does not fit into config register (mask: " << timestamp_format_mask_
+                       << ")";
+          // Possibly an old kernel that does not support setting the interval. Fall back to a
+          // value of 1, as 0 would disable timestamps overall.
+          timestamp_interval_ = 1;
+        }
+        etm_event_config_ |= (timestamp_interval_ & timestamp_format_mask_)
+                             << timestamp_format_bit_;
         etm_config_reg_ |= 1U << ETM4_CFG_BIT_TS;
       }
     }
@@ -357,6 +379,10 @@ size_t ETMRecorder::GetAddrFilterPairs() {
 
 void ETMRecorder::SetRecordTimestamp(bool record) {
   record_timestamp_ = record;
+}
+
+void ETMRecorder::SetTimestampInterval(size_t interval) {
+  timestamp_interval_ = interval;
 }
 
 void ETMRecorder::SetRecordCycles(bool record) {

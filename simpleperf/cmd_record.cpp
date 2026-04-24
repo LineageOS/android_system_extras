@@ -328,6 +328,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 "--binary binary_name             Used with --decode-etm to only generate data for binaries\n"
 "                                 matching binary_name regex.\n"
 "--record-timestamp               Generate timestamp packets in ETM stream.\n"
+"--timestamp-interval <interval>  Set interval of timestamps in ETM stream.\n"
 "--record-cycles                  Generate cycle count packets in ETM stream.\n"
 "--cycle-threshold <threshold>    Set cycle count counter threshold for ETM cycle count packets.\n"
 "--use-ret-stack                  Enable return stack optimization in ETM stream. This reduces\n"
@@ -1139,6 +1140,12 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   if (options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
     ETMRecorder& recorder = ETMRecorder::GetInstance();
     recorder.SetCycleThreshold(cyc_threshold);
+  }
+
+  size_t ts_interval = 1;
+  if (options.PullUintValue("--timestamp-interval", &ts_interval, 0, 15)) {
+    ETMRecorder& recorder = ETMRecorder::GetInstance();
+    recorder.SetTimestampInterval(ts_interval);
   }
 
   if (!options.PullDoubleValue("--duration", &duration_in_sec_, 1e-9)) {

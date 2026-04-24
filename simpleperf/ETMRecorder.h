@@ -69,6 +69,7 @@ class ETMRecorder {
   AuxTraceInfoRecord CreateAuxTraceInfoRecord();
   size_t GetAddrFilterPairs();
   void SetRecordTimestamp(bool record);
+  void SetTimestampInterval(size_t interval);
   void SetRecordCycles(bool record);
   void SetCycleThreshold(size_t threshold);
   bool IsUsingTRBE(const perf_event_attr& attr, int cpu) const;
@@ -91,6 +92,9 @@ class ETMRecorder {
   std::set<int> trbe_supported_cpus_;
   // use EL2 PID tracing or not
   bool use_contextid2_ = false;
+  // timestamp bits in etm_event_config_
+  int timestamp_format_bit_ = 0;
+  uint64_t timestamp_format_mask_ = 0x0;
   // select etm options (timestamp, context_id, ...), setting in perf_event_attr->config
   uint64_t etm_event_config_ = 0;
   // set cycle count threshold using perf_event_attr->config3
@@ -102,6 +106,7 @@ class ETMRecorder {
   bool record_timestamp_ = false;
   bool record_cycles_ = false;
   bool use_retstack_ = false;
+  uint64_t timestamp_interval_ = 1;
   uint64_t cycle_threshold_ = 0;
 };
 
