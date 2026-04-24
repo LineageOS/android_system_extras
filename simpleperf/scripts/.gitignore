@@ -1,1 +1,3 @@
 binary_cache/
+venv/
+*.html
