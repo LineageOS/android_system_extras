@@ -330,6 +330,9 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 "--record-timestamp               Generate timestamp packets in ETM stream.\n"
 "--record-cycles                  Generate cycle count packets in ETM stream.\n"
 "--cycle-threshold <threshold>    Set cycle count counter threshold for ETM cycle count packets.\n"
+"--use-ret-stack                  Enable return stack optimization in ETM stream. This reduces\n"
+"                                 the size of the generated trace, but is not compatible with\n"
+"                                 branch lists.\n"
 "--etm-flush-interval <interval>  Set the interval between ETM data flushes from the ETR buffer\n"
 "                                 to the perf event buffer (in milliseconds). Default is 100 ms.\n"
 "\n"
@@ -1121,6 +1124,11 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   if (options.PullBoolValue("--record-cycles")) {
     ETMRecorder& recorder = ETMRecorder::GetInstance();
     recorder.SetRecordCycles(true);
+  }
+
+  if (options.PullBoolValue("--use-ret-stack")) {
+    ETMRecorder& recorder = ETMRecorder::GetInstance();
+    recorder.SetUseRetStack(true);
   }
 
   if (!options.PullUintValue("--delay", &delay_in_ms_)) {

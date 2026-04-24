@@ -84,6 +84,10 @@ bool ETMPerCpu::IsCycAccSupported() const {
   return GetBits(trcidr0, 7, 7);
 }
 
+bool ETMPerCpu::IsRetStackSupported() const {
+  return GetBits(trcidr0, 9, 9);
+}
+
 bool ETMPerCpu::IsEnabled() const {
   return GetBits(trcauthstatus, 0, 3) == 0xc;
 }
@@ -285,11 +289,24 @@ void ETMRecorder::BuildEtmConfig() {
       }
       if (cycles_supported) {
         etm_event_config_ |= 1ULL << ETM_OPT_CYCACC;
-        etm_config_reg_ |= 1U << ETM4_CFG_BIT_CCI;
+        etm_config_reg_ |= 1U << ETM4_CFG_BIT_CYCACC;
 
         if (cycle_threshold_) {
           cc_threshold_config_ |= cycle_threshold_;
         }
+      }
+    }
+
+    if (use_retstack_) {
+      bool retstack_supported = true;
+      for (auto& p : etm_info_) {
+        retstack_supported &= p.second.IsRetStackSupported();
+      }
+      if (retstack_supported) {
+        etm_event_config_ |= 1ULL << ETM_OPT_RETSTK;
+        etm_config_reg_ |= 1U << ETM4_CFG_BIT_RETSTK;
+      } else {
+        LOG(WARNING) << "return stack optimization won't be enabled due to unsupported core";
       }
     }
   }
@@ -355,6 +372,10 @@ bool ETMRecorder::IsUsingTRBE(const perf_event_attr& attr, int cpu) const {
     return false;
   }
   return trbe_supported_cpus_.find(cpu) != trbe_supported_cpus_.end();
+}
+
+void ETMRecorder::SetUseRetStack(bool use) {
+  use_retstack_ = use;
 }
 
 }  // namespace simpleperf

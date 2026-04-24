@@ -44,6 +44,7 @@ struct ETMPerCpu {
   bool IsContextIDSupported() const;
   bool IsTimestampSupported() const;
   bool IsCycAccSupported() const;
+  bool IsRetStackSupported() const;
   bool IsEnabled() const;
 };
 
@@ -72,6 +73,7 @@ class ETMRecorder {
   void SetCycleThreshold(size_t threshold);
   bool IsUsingTRBE(const perf_event_attr& attr, int cpu) const;
   const std::set<int>& GetCPUsHavingTRBESink() const { return trbe_supported_cpus_; }
+  void SetUseRetStack(bool use);
 
   const std::map<std::string, uint32_t> GetETRSinksForTesting() const { return etr_sink_configs_; }
   void SetTRBESinkForTesting(bool has_trbe_sink) { this->has_trbe_sink = has_trbe_sink; }
@@ -99,6 +101,7 @@ class ETMRecorder {
 
   bool record_timestamp_ = false;
   bool record_cycles_ = false;
+  bool use_retstack_ = false;
   uint64_t cycle_threshold_ = 0;
 };
 

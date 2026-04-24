@@ -23,10 +23,12 @@ static constexpr int ETM_OPT_CYCACC = 12;
 static constexpr int ETM_OPT_CTXTID = 14;
 static constexpr int ETM_OPT_CTXTID2 = 15;
 static constexpr int ETM_OPT_TS = 28;
+static constexpr int ETM_OPT_RETSTK = 29;
 // For etm_config_reg:
-static constexpr int ETM4_CFG_BIT_CCI = 4;
+static constexpr int ETM4_CFG_BIT_CYCACC = 4;
 static constexpr int ETM4_CFG_BIT_CTXTID = 6;
 static constexpr int ETM4_CFG_BIT_VMID = 7;
 static constexpr int ETM4_CFG_BIT_TS = 11;
+static constexpr int ETM4_CFG_BIT_RETSTK = 12;
 static constexpr int ETM4_CFG_BIT_VMID_OPT = 15;
 }  // namespace simpleperf
