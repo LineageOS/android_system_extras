@@ -69,7 +69,7 @@ You can run the Python tests for simpleperf scripts using `atest`.
 To run Python script tests in the Android build environment:
 
 ```shell
-atest simpleperf_report_test_scripts --host
+atest simpleperf_report_test_scripts
 ```
 
 #### Via Host Python (To test features with external dependencies)

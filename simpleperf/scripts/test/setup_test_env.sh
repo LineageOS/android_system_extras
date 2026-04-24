@@ -27,4 +27,4 @@ printf "PYTHONPATH is now: $PYTHONPATH\n"
 printf "\n"
 
 printf "You can now run tests directly. Examples:\n"
-printf "python3 $SCRIPT_DIR/test/test.py\n"
+printf "python3 $SCRIPT_DIR/test.py\n"

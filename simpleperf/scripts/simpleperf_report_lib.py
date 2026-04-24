@@ -29,7 +29,7 @@ import struct
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from simpleperf_utils import (bytes_to_str, get_host_binary_path, is_windows, log_exit,
-                              str_to_bytes, ReportLibOptions)
+                              str_to_bytes, Log, ReportLibOptions)
 
 
 def _is_null(p: Optional[ct._Pointer]) -> bool:
@@ -407,6 +407,10 @@ class ReportLib(object):
         self.record_cmd: Optional[str] = None
         self.callback: Optional[ct._FuncPointer] = None
 
+        if Log.initialized:
+            level: int = Log.logger.getEffectiveLevel()
+            self.SetLogSeverity(Log.get_level_name(level))
+
     def Close(self):
         if self._instance:
             self._DestroyReportLibFunc(self._instance)
@@ -416,7 +420,7 @@ class ReportLib(object):
         """ Set report options in one call. """
         SetReportOptionsForReportLib(self, options)
 
-    def SetLogSeverity(self, log_level: str = 'info'):
+    def SetLogSeverity(self, log_level: str):
         """ Set log severity of native lib, can be verbose,debug,info,error,fatal."""
         cond: bool = self._SetLogSeverityFunc(self.getInstance(), _char_pt(log_level))
         _check(cond, 'Failed to set log level')
@@ -803,6 +807,10 @@ class ProtoFileReportLib:
         self.offcpu_samples = {}
         self.has_proguard_mapping = False
 
+        if Log.initialized:
+            level: int = Log.logger.getEffectiveLevel()
+            self.SetLogSeverity(Log.get_level_name(level))
+
     def Close(self):
         """Releases the native report_util instance."""
         if self._instance:
@@ -813,7 +821,7 @@ class ProtoFileReportLib:
         """ Set report options in one call. """
         SetReportOptionsForReportLib(self, options)
 
-    def SetLogSeverity(self, log_level: str = 'info'):
+    def SetLogSeverity(self, log_level: str):
         pass
 
     def SetSymfs(self, symfs_dir: str):
@@ -1055,5 +1063,6 @@ def GetReportLib(record_file: str) -> Union[ReportLib, ProtoFileReportLib]:
         lib = ProtoFileReportLib()
     else:
         lib = ReportLib()
+
     lib.SetRecordFile(record_file)
     return lib

@@ -1,2 +1,3 @@
 *.pyc
 .gemini/
+test_dir/
