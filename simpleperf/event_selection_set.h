@@ -180,6 +180,8 @@ class EventSelectionSet {
   bool EnableETMEvents();
   bool DisableETMEvents();
 
+  std::optional<TimeConvRecord> CreateTimeConvRecord();
+
  private:
   struct EventSelection {
     EventTypeAndModifier event_type_modifier;

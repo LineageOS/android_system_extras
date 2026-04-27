@@ -1217,4 +1217,20 @@ bool EventSelectionSet::EnableETMEvents() {
   return true;
 }
 
+std::optional<TimeConvRecord> EventSelectionSet::CreateTimeConvRecord() {
+  for (auto& group : groups_) {
+    for (auto& sel : group.selections) {
+      for (auto& fd : sel.event_fds) {
+        if (fd->HasMappedBuffer()) {
+          if (auto tc = fd->GetTimeConv()) {
+            return TimeConvRecord(tc->time_shift, tc->time_mult, tc->time_zero, tc->time_cycles,
+                                  tc->time_mask, tc->cap_user_time_zero, tc->cap_user_time_short);
+          }
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace simpleperf

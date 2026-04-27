@@ -44,6 +44,7 @@ enum user_record_type {
 
   PERF_RECORD_AUXTRACE_INFO = 70,
   PERF_RECORD_AUXTRACE = 71,
+  PERF_RECORD_TIME_CONV = 79,
   PERF_RECORD_COMPRESSED = 81,
 
   SIMPLE_PERF_RECORD_TYPE_START = 32768,
@@ -584,6 +585,28 @@ struct AuxTraceRecord : public Record {
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
   uint32_t Cpu() const override { return data->cpu; }
   static size_t Size() { return sizeof(perf_event_header) + sizeof(DataType); }
+
+ protected:
+  void DumpData(size_t indent) const override;
+};
+
+struct TimeConvRecord : public Record {
+  struct DataType {
+    uint64_t time_shift;
+    uint64_t time_mult;
+    uint64_t time_zero;
+    uint64_t time_cycles;
+    uint64_t time_mask;
+    uint8_t cap_user_time_zero;
+    uint8_t cap_user_time_short;
+    uint8_t reserved[6];
+  }* data;
+
+  TimeConvRecord() {}
+  TimeConvRecord(uint64_t time_shift, uint64_t time_mult, uint64_t time_zero, uint64_t time_cycles,
+                 uint64_t time_mask, uint8_t cap_user_time_zero, uint8_t cap_user_time_short);
+
+  bool Parse(const perf_event_attr& attr, char* p, char* end) override;
 
  protected:
   void DumpData(size_t indent) const override;

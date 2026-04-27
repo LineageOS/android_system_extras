@@ -421,6 +421,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   bool DumpTracingData();
   bool DumpMaps();
   bool DumpAuxTraceInfo();
+  bool DumpTimeConv();
 
   // recording functions
   bool ProcessRecord(Record* record);
@@ -1471,7 +1472,16 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     can_dump_kernel_symbols_ = false;
   }
   if (clockid_.empty()) {
-    clockid_ = IsSettingClockIdSupported() ? "monotonic" : "perf";
+    clockid_ =
+        IsSettingClockIdSupported() && !event_selection_set_.HasAuxTrace() ? "monotonic" : "perf";
+  } else if (event_selection_set_.HasAuxTrace() && clockid_ != "perf") {
+    for (auto event : event_selection_set_.GetEvents()) {
+      if (event->IsEtmEvent() || event->IsSpeEvent()) {
+        LOG(WARNING) << "Using event " << event->name << " with --clockid " << clockid_
+                     << " will make timestamp conversions fail.";
+        break;
+      }
+    }
   }
   return true;
 }
@@ -1586,8 +1596,8 @@ bool RecordCommand::CreateAndInitRecordFile() {
   map_record_reader_.emplace(dumping_attr_id_.attr, dumping_attr_id_.ids[0],
                              event_selection_set_.RecordNotExecutableMaps());
   map_record_reader_->SetCallback([this](Record* r) { return ProcessRecord(r); });
-
-  return DumpKernelSymbol() && DumpTracingData() && DumpMaps() && DumpAuxTraceInfo();
+  return DumpKernelSymbol() && DumpTracingData() && DumpMaps() && DumpTimeConv() &&
+         DumpAuxTraceInfo();
 }
 
 std::unique_ptr<RecordFileWriter> RecordCommand::CreateRecordFile(const std::string& filename,
@@ -1720,6 +1730,13 @@ bool RecordCommand::DumpAuxTraceInfo() {
   } else if (event_selection_set_.HasAuxTraceSpe()) {
     AuxTraceInfoRecord auxtrace_info = SPERecorder::GetInstance().CreateAuxTraceInfoRecord();
     return ProcessRecord(&auxtrace_info);
+  }
+  return true;
+}
+
+bool RecordCommand::DumpTimeConv() {
+  if (auto time_conv = event_selection_set_.CreateTimeConvRecord()) {
+    return ProcessRecord(&*time_conv);
   }
   return true;
 }

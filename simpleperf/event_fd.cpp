@@ -347,6 +347,40 @@ bool EventFd::StopPolling() {
   return IOEventLoop::DelEvent(ioevent_ref_);
 }
 
+std::optional<TimeConv> EventFd::GetTimeConv() {
+  CHECK(HasMappedBuffer());
+
+  // If cap_user_time_zero is not set, it is not possible to convert
+  // time.
+  if (!mmap_metadata_page_->cap_user_time_zero) return std::nullopt;
+
+  // Try reading out the values while observing the sequence lock.
+
+  // We have to cast away the volatile as libc++ does not support it:
+  // https://github.com/llvm/llvm-project/issues/118378
+  std::atomic_ref<uint32_t> lock{const_cast<uint32_t&>(mmap_metadata_page_->lock)};
+  for (int limit = 10000; limit > 0; --limit) {
+    uint32_t lock_value = lock.load(std::memory_order_seq_cst);
+
+    TimeConv result;
+    result.time_shift = mmap_metadata_page_->time_shift;
+    result.time_mult = mmap_metadata_page_->time_mult;
+    result.time_zero = mmap_metadata_page_->time_zero;
+    result.time_cycles = mmap_metadata_page_->time_cycles;
+    result.time_mask = mmap_metadata_page_->time_mask;
+    result.cap_user_time_zero = mmap_metadata_page_->cap_user_time_zero;
+    result.cap_user_time_short = mmap_metadata_page_->cap_user_time_short;
+
+    // If lock was odd, there was an update in place. We only check for it here, hoping that the
+    // loads above gave the writer some time to finish before we try again.
+    if (lock_value % 2 == 1) continue;
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (lock_value == lock.load(std::memory_order_relaxed)) return result;
+  }
+  return std::nullopt;
+}
+
 bool IsEventAttrSupported(const perf_event_attr& attr, const std::string& event_name) {
   return EventFd::OpenEventFile(attr, getpid(), -1, nullptr, event_name, false) != nullptr;
 }

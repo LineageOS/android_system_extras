@@ -38,6 +38,16 @@ struct PerfCounter {
   uint64_t id;            // The id of the perf_event_file.
 };
 
+struct TimeConv {
+  uint64_t time_shift;
+  uint64_t time_mult;
+  uint64_t time_zero;
+  uint64_t time_cycles;
+  uint64_t time_mask;
+  uint8_t cap_user_time_zero;
+  uint8_t cap_user_time_short;
+};
+
 // EventFd represents an opened perf_event_file.
 class EventFd {
  public:
@@ -111,6 +121,8 @@ class EventFd {
   // [callback] is called when there is data available in the mapped buffer.
   virtual bool StartPolling(IOEventLoop& loop, const std::function<bool()>& callback);
   virtual bool StopPolling();
+
+  std::optional<TimeConv> GetTimeConv();
 
  protected:
   EventFd(const perf_event_attr& attr, int perf_event_fd, const std::string& event_name, pid_t tid,

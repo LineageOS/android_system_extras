@@ -68,6 +68,7 @@ static std::string RecordTypeToString(int record_type) {
       {PERF_RECORD_TRACING_DATA, "tracing_data"},
       {PERF_RECORD_AUXTRACE_INFO, "auxtrace_info"},
       {PERF_RECORD_AUXTRACE, "auxtrace"},
+      {PERF_RECORD_TIME_CONV, "time_conv"},
       {PERF_RECORD_ITRACE_START, "itrace_start"},
       {SIMPLE_PERF_RECORD_KERNEL_SYMBOL, "kernel_symbol"},
       {SIMPLE_PERF_RECORD_DSO, "dso"},
@@ -1319,6 +1320,46 @@ void AuxTraceRecord::DumpData(size_t indent) const {
   PrintIndented(indent, "location.file_offset {}\n", location.file_offset);
 }
 
+TimeConvRecord::TimeConvRecord(uint64_t time_shift, uint64_t time_mult, uint64_t time_zero,
+                               uint64_t time_cycles, uint64_t time_mask, uint8_t cap_user_time_zero,
+                               uint8_t cap_user_time_short) {
+  SetTypeAndMisc(PERF_RECORD_TIME_CONV, 0);
+  SetSize(header_size() + sizeof(DataType));
+  char* new_binary = new char[size()];
+  char* p = new_binary;
+  MoveToBinaryFormat(header, p);
+  data = reinterpret_cast<DataType*>(p);
+  data->time_shift = time_shift;
+  data->time_mult = time_mult;
+  data->time_zero = time_zero;
+  data->time_cycles = time_cycles;
+  data->time_mask = time_mask;
+  data->cap_user_time_zero = cap_user_time_zero;
+  data->cap_user_time_short = cap_user_time_short;
+  memset(data->reserved, 0, sizeof(data->reserved));
+  UpdateBinary(new_binary);
+}
+
+bool TimeConvRecord::Parse(const perf_event_attr&, char* p, char* end) {
+  if (!ParseHeader(p, end)) {
+    return false;
+  }
+  data = reinterpret_cast<DataType*>(p);
+  CHECK_SIZE(p, end, sizeof(*data));
+  p += sizeof(*data);
+  return p == end;
+}
+
+void TimeConvRecord::DumpData(size_t indent) const {
+  PrintIndented(indent, "time_shift {}\n", data->time_shift);
+  PrintIndented(indent, "time_mult {}\n", data->time_mult);
+  PrintIndented(indent, "time_zero {}\n", data->time_zero);
+  PrintIndented(indent, "time_cycles {}\n", data->time_cycles);
+  PrintIndented(indent, "time_mask 0x{:x}\n", data->time_mask);
+  PrintIndented(indent, "cap_user_time_zero {}\n", data->cap_user_time_zero);
+  PrintIndented(indent, "cap_user_time_short {}\n", data->cap_user_time_short);
+}
+
 bool KernelSymbolRecord::Parse(const perf_event_attr&, char* p, char* end) {
   if (!ParseHeader(p, end)) {
     return false;
@@ -1790,6 +1831,9 @@ std::unique_ptr<Record> ReadRecordFromBuffer(const perf_event_attr& attr, uint32
       break;
     case PERF_RECORD_AUXTRACE:
       r.reset(new AuxTraceRecord);
+      break;
+    case PERF_RECORD_TIME_CONV:
+      r.reset(new TimeConvRecord);
       break;
     case SIMPLE_PERF_RECORD_KERNEL_SYMBOL:
       r.reset(new KernelSymbolRecord);
