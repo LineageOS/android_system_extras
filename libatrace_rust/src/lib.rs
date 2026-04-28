@@ -106,7 +106,7 @@ pub fn begin_scoped_event(tag: AtraceTag, name: &str) -> ScopedEvent {
 /// Creates a scoped event with the current method name.
 #[macro_export]
 macro_rules! trace_method {
-    {$tag:expr} => {
+    {$tag:expr_2021} => {
         let mut _atrace_trace_method_name: &'static str = "";
         {
             // Declares function f inside current function.

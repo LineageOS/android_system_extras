@@ -148,7 +148,7 @@ where
 }
 
 fn generate_random_node_id() -> MacAddr6 {
-    let mut node_id = rand::thread_rng().gen::<[u8; 6]>();
+    let mut node_id = rand::thread_rng().r#gen::<[u8; 6]>();
     node_id[0] |= 0x1;
     MacAddr6::from(node_id)
 }
