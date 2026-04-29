@@ -657,8 +657,9 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
     return false;
   }
   if (!add_counters_.empty()) {
-    if (child_inherit_) {
-      LOG(ERROR) << "--no-inherit is needed when using --add-counter.";
+    if (auto version = GetKernelVersion();
+        child_inherit_ && !(version && version.value() >= std::make_pair(6, 12))) {
+      LOG(ERROR) << "--no-inherit is needed when using --add-counter on kernels <6.12.";
       return false;
     }
     if (!event_selection_set_.AddCounters(add_counters_)) {
