@@ -39,6 +39,7 @@ struct ETMPerCpu {
   uint32_t trcidr8;
   uint32_t trcauthstatus;
   uint32_t trcdevarch;
+  uint64_t ts_source;
 
   int GetMajorVersion() const;
   bool IsContextIDSupported() const;

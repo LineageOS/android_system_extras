@@ -508,6 +508,7 @@ struct AuxTraceInfoRecord : public Record {
   static constexpr uint64_t MAGIC_ETE = 0x5050505050505050ULL;
   static constexpr uint64_t MAGIC_SPE = 0x1010101010101010ULL;
 
+  template <size_t N>
   struct ETM4Info {
     uint64_t magic;
     uint64_t cpu;
@@ -519,8 +520,14 @@ struct AuxTraceInfoRecord : public Record {
     uint64_t trcidr2;
     uint64_t trcidr8;
     uint64_t trcauthstatus;
+    uint64_t optional_fields[N];
+
+    std::optional<uint64_t> ts_source() const {
+      return (nrtrcparams > 7) ? std::optional(optional_fields[0]) : std::nullopt;
+    }
   };
 
+  template <size_t N>
   struct ETEInfo {
     uint64_t magic;
     uint64_t cpu;
@@ -533,6 +540,11 @@ struct AuxTraceInfoRecord : public Record {
     uint64_t trcidr8;
     uint64_t trcauthstatus;
     uint64_t trcdevarch;
+    uint64_t optional_fields[N];
+
+    std::optional<uint64_t> ts_source() const {
+      return (nrtrcparams > 8) ? std::optional(optional_fields[0]) : std::nullopt;
+    }
   };
 
   struct SPEInfo {
@@ -554,7 +566,7 @@ struct AuxTraceInfoRecord : public Record {
   }* data;
 
   AuxTraceInfoRecord() {}
-  AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo>& ete_info);
+  AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo<1>>& ete_info);
   AuxTraceInfoRecord(const DataType& data, const std::vector<SPEInfo>& spe_info);
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
 

@@ -209,6 +209,9 @@ bool ETMRecorder::ReadEtmInfo() {
       if (!ReadValueInEtmDir(name + "/mgmt/trcdevarch", &cpu_info.trcdevarch, false)) {
         cpu_info.trcdevarch = 0;
       }
+      if (!ReadValueInEtmDir(name + "/ts_source", &cpu_info.ts_source, false)) {
+        cpu_info.ts_source = -1;
+      }
       if (!success) {
         return false;
       }
@@ -347,16 +350,16 @@ AuxTraceInfoRecord ETMRecorder::CreateAuxTraceInfoRecord() {
   data.version = 1;
   data.nr_cpu = etm_info_.size();
   data.pmu_type = GetEtmEventType();
-  std::vector<AuxTraceInfoRecord::ETEInfo> ete(etm_info_.size());
+  std::vector<AuxTraceInfoRecord::ETEInfo<1>> ete(etm_info_.size());
   size_t pos = 0;
   for (auto& p : etm_info_) {
     auto& e = ete[pos++];
     if (p.second.trcdevarch == 0) {
       e.magic = AuxTraceInfoRecord::MAGIC_ETM4;
-      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETM4Info) / sizeof(uint64_t) - 3;
+      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETM4Info<1>) / sizeof(uint64_t) - 3;
     } else {
       e.magic = AuxTraceInfoRecord::MAGIC_ETE;
-      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETEInfo) / sizeof(uint64_t) - 3;
+      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETEInfo<1>) / sizeof(uint64_t) - 3;
     }
     e.cpu = p.first;
     e.trcconfigr = etm_config_reg_;
@@ -367,6 +370,7 @@ AuxTraceInfoRecord ETMRecorder::CreateAuxTraceInfoRecord() {
     e.trcidr8 = p.second.trcidr8;
     e.trcauthstatus = p.second.trcauthstatus;
     e.trcdevarch = p.second.trcdevarch;
+    e.optional_fields[0] = p.second.ts_source;
   }
   return AuxTraceInfoRecord(data, ete);
 }

@@ -1163,8 +1163,10 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
     CHECK_SIZE(p, end, sizeof(uint64_t));
     uint64_t magic = *reinterpret_cast<uint64_t*>(p);
     if (magic == MAGIC_ETM4) {
-      CHECK_SIZE(p, end, sizeof(ETM4Info));
-      ETM4Info& e = *reinterpret_cast<ETM4Info*>(p);
+      CHECK_SIZE(p, end, sizeof(ETM4Info<0>));
+      ETM4Info<0>& e = *reinterpret_cast<ETM4Info<0>*>(p);
+      // We expect at least 7 trcparams for ETM4.
+      if (e.nrtrcparams < 7) return false;
       uint64_t size;
       if (__builtin_add_overflow(e.nrtrcparams, 3, &size) ||
           __builtin_mul_overflow(size, sizeof(uint64_t), &size)) {
@@ -1173,8 +1175,10 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
       CHECK_SIZE(p, end, size);
       p += size;
     } else if (magic == MAGIC_ETE) {
-      CHECK_SIZE(p, end, sizeof(ETEInfo));
-      ETEInfo& e = *reinterpret_cast<ETEInfo*>(p);
+      CHECK_SIZE(p, end, sizeof(ETEInfo<0>));
+      ETEInfo<0>& e = *reinterpret_cast<ETEInfo<0>*>(p);
+      // We expect at least 8 trcparams for ETE.
+      if (e.nrtrcparams < 8) return false;
       uint64_t size;
       if (__builtin_add_overflow(e.nrtrcparams, 3, &size) ||
           __builtin_mul_overflow(size, sizeof(uint64_t), &size)) {
@@ -1192,12 +1196,13 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
   return p == end;
 }
 
-AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo>& ete_info) {
+AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data,
+                                       const std::vector<ETEInfo<1>>& ete_info) {
   SetTypeAndMisc(PERF_RECORD_AUXTRACE_INFO, 0);
 
   uint32_t size = header_size() + sizeof(DataType);
   for (auto& ete : ete_info) {
-    size += (ete.trcdevarch == 0) ? sizeof(ETM4Info) : sizeof(ETEInfo);
+    size += (ete.trcdevarch == 0) ? sizeof(ETM4Info<1>) : sizeof(ETEInfo<1>);
   }
   SetSize(size);
   char* new_binary = new char[size];
@@ -1207,11 +1212,23 @@ AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data, const std::vector<E
   MoveToBinaryFormat(data, p);
   for (auto& ete : ete_info) {
     if (ete.trcdevarch == 0) {
-      ETM4Info etm4;
-      static_assert(sizeof(ETM4Info) + sizeof(uint64_t) == sizeof(ETEInfo));
-      memcpy(&etm4, &ete, sizeof(ETM4Info));
+      CHECK_EQ(ete.nrtrcparams, 8);
+      ETM4Info<1> etm4;
+      static_assert(sizeof(ETM4Info<1>) + sizeof(uint64_t) == sizeof(ETEInfo<1>));
+      etm4.magic = ete.magic;
+      etm4.cpu = ete.cpu;
+      etm4.nrtrcparams = ete.nrtrcparams;
+      etm4.trcconfigr = ete.trcconfigr;
+      etm4.trctraceidr = ete.trctraceidr;
+      etm4.trcidr0 = ete.trcidr0;
+      etm4.trcidr1 = ete.trcidr1;
+      etm4.trcidr2 = ete.trcidr2;
+      etm4.trcidr8 = ete.trcidr8;
+      etm4.trcauthstatus = ete.trcauthstatus;
+      etm4.optional_fields[0] = ete.optional_fields[0];
       MoveToBinaryFormat(etm4, p);
     } else {
+      CHECK_EQ(ete.nrtrcparams, 9);
       MoveToBinaryFormat(ete, p);
     }
   }
@@ -1244,7 +1261,7 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
 
   for (int i = 0; i < data->nr_cpu; i++) {
     if (info[0] == MAGIC_ETM4) {
-      ETM4Info& e = *reinterpret_cast<ETM4Info*>(info);
+      ETM4Info<0>& e = *reinterpret_cast<ETM4Info<0>*>(info);
       PrintIndented(indent, "magic 0x{:x}\n", e.magic);
       PrintIndented(indent, "cpu {}\n", e.cpu);
       PrintIndented(indent, "nrtrcparams {}\n", e.nrtrcparams);
@@ -1255,9 +1272,10 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "trcidr2 0x{:x}\n", e.trcidr2);
       PrintIndented(indent, "trcidr8 0x{:x}\n", e.trcidr8);
       PrintIndented(indent, "trcauthstatus 0x{:x}\n", e.trcauthstatus);
+      if (auto ts_source = e.ts_source()) PrintIndented(indent, "ts_source 0x{:x}\n", *ts_source);
       info += e.nrtrcparams + 3;
     } else if (info[0] == MAGIC_ETE) {
-      ETEInfo& e = *reinterpret_cast<ETEInfo*>(info);
+      ETEInfo<0>& e = *reinterpret_cast<ETEInfo<0>*>(info);
       PrintIndented(indent, "magic 0x{:x}\n", e.magic);
       PrintIndented(indent, "cpu {}\n", e.cpu);
       PrintIndented(indent, "nrtrcparams {}\n", e.nrtrcparams);
@@ -1269,6 +1287,7 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "trcidr8 0x{:x}\n", e.trcidr8);
       PrintIndented(indent, "trcauthstatus 0x{:x}\n", e.trcauthstatus);
       PrintIndented(indent, "trcdevarch 0x{:x}\n", e.trcdevarch);
+      if (auto ts_source = e.ts_source()) PrintIndented(indent, "ts_source 0x{:x}\n", *ts_source);
       info += e.nrtrcparams + 3;
     } else {
       CHECK_EQ(info[0], MAGIC_SPE);
