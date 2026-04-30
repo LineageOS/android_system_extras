@@ -229,7 +229,12 @@ class AdbUtils():
 
 def parse_atrace_line(line, pagecache_stats, app_name):
   # Find a mm_filemap_add_to_page_cache entry
-  m = re.match('.* (mm_filemap_add_to_page_cache|mm_filemap_delete_from_page_cache): dev (\d+):(\d+) ino ([0-9a-z]+) page=([0-9a-z]+) pfn=([0-9a-z]+) ofs=(\d+).*', line)
+  m = re.match(
+      r'.* (mm_filemap_add_to_page_cache|mm_filemap_delete_from_page_cache):'
+      r' dev (\d+):(\d+) ino ([0-9a-z]+) page=([0-9a-z]+) pfn=([0-9a-z]+)'
+      r' ofs=(\d+).*',
+      line,
+  )
   if m != None:
     # Get filename
     device_number = int(m.group(2)) << 8 | int(m.group(3))
@@ -262,8 +267,10 @@ def get_inode_data(datafile, dumpfile, adb_serial):
     # Build inode maps if we were tracing page cache
     print('Downloading inode data from device')
     stat_dump = AdbUtils.do_preprocess_adb_cmd(
-        'find /apex /system /system_ext /product /data /vendor ' +
-        '-exec stat -c "%d %i %s %n" {} \;', adb_serial)
+        r'find /apex /system /system_ext /product /data /vendor -exec stat -c'
+        r' "%d %i %s %n" {} \;',
+        adb_serial,
+    )
     if stat_dump is None:
       print('Could not retrieve inode data from device.')
       sys.exit(1)
