@@ -860,3 +860,8 @@ genrule {
         dir: "simpleperf",
     },
 }
+
+filegroup {
+    name: "simpleperf_testdata",
+    srcs: ["testdata/**/*"],
+}

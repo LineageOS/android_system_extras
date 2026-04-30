@@ -31,7 +31,7 @@ from simpleperf_report_lib import (
     SymbolStruct,
 )
 from simpleperf_utils import get_host_binary_path, ReadElf
-from . test_utils import TestBase, TestHelper
+from test.test_utils import TestBase, TestHelper, run_unit_tests
 
 
 class TestReportLib(TestBase):
@@ -412,7 +412,7 @@ class TestReportLib(TestBase):
         record_file = TestHelper.testdata_path('perf_test_vmlinux.data')
         # Create a symfs_dir.
         symfs_dir = Path('symfs_dir')
-        symfs_dir.mkdir()
+        symfs_dir.mkdir(exist_ok=True)
         shutil.copy(TestHelper.testdata_path('vmlinux'), symfs_dir)
         kernel_build_id = ReadElf(TestHelper.ndk_path).get_build_id(symfs_dir / 'vmlinux')
         (symfs_dir / 'build_id_list').write_text('%s=vmlinux' % kernel_build_id)
@@ -600,3 +600,7 @@ class TestProtoFileReportLib(TestBase):
 
         report_lib.Close()
         proto_report_lib.Close()
+
+
+if __name__ == "__main__":
+    run_unit_tests("report_lib_test")

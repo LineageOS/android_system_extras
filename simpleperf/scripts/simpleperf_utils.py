@@ -43,6 +43,12 @@ def get_script_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def get_android_top() -> Path | None:
+    """Returns the Android build top directory as a Path object."""
+    top = os.environ.get('ANDROID_BUILD_TOP')
+    return Path(top) if top else None
+
+
 def is_windows() -> bool:
     return sys.platform == 'win32' or sys.platform == 'cygwin'
 
@@ -90,6 +96,7 @@ def get_host_binary_path(binary_name: str, check: bool = True) -> Optional[str]:
             binary_name = binary_name[0:-3] + '.dll'
         elif '.' not in binary_name:
             binary_name += '.exe'
+
         in_dir_path = in_dir_path / 'windows'
     elif sys.platform == 'darwin':  # OSX
         if binary_name.endswith('.so'):
@@ -97,18 +104,28 @@ def get_host_binary_path(binary_name: str, check: bool = True) -> Optional[str]:
         in_dir_path = in_dir_path / 'darwin'
     else:
         in_dir_path = in_dir_path / 'linux'
+
     in_dir_path = in_dir_path / ('x86_64' if sys.maxsize > 2 ** 32 else 'x86') / binary_name
+    script_dir = Path(get_script_dir())
+
     # First search in <script_dir>/bin directory.
-    path1 = Path(get_script_dir()) / in_dir_path
-    if path1.is_file():
-        return str(path1)
+    path1 = script_dir / in_dir_path
     # Then check sys.path[0]. When we are built into binaries like pprof_proto_generator,
     # the bin directory is put in sys.path[0].
     path2 = Path(sys.path[0]) / in_dir_path
-    if path2.is_file():
-        if not os.access(path2, os.X_OK):
-            path2.chmod(path2.stat().st_mode | stat.S_IXUSR)
-        return str(path2)
+    # Then check the parent of <script_dir> (useful in Soong sandbox where data is at root).
+    path_parent = script_dir.parent / in_dir_path
+
+    for p in [path1, path2, path_parent]:
+        if p.is_file():
+            if not os.access(p, os.X_OK):
+                path2.chmod(p.stat().st_mode | stat.S_IXUSR)
+            return str(p)
+
+    # If binary is in the path use it.
+    if shutil.which(binary_name):
+        return binary_name
+
     if check:
         log_fatal(f"can't find binary: {path1}")
     return None
@@ -209,8 +226,16 @@ class ToolFinder:
 
         if toolname.startswith('llvm-') and platform == 'linux':
             # Search for the tool in the Android platform clang prebuilts directory.
+            search_dirs = []
             if get_script_dir().endswith('system/extras/simpleperf/scripts'):
-                path = str(Path(get_script_dir()).parents[3] / 'prebuilts' / 'clang' / 'host' /
+                search_dirs.append(Path(get_script_dir()).parents[3])
+
+            android_top = get_android_top()
+            if android_top and android_top not in search_dirs:
+                search_dirs.append(android_top)
+
+            for base_dir in search_dirs:
+                path = str(base_dir / 'prebuilts' / 'clang' / 'host' /
                            'linux-x86' / 'llvm-binutils-stable' / toolname)
                 if is_executable_available(path, test_option):
                     return path
@@ -370,7 +395,7 @@ class AdbHelper(object):
             android_version = parse_version(s)
         if android_version == 0:
             s = self.get_property('ro.build.version.sdk')
-            if int(s) >= 35:
+            if s and int(s) >= 35:
                 android_version = 15
         return android_version
 
@@ -1133,17 +1158,42 @@ class LogFormatter(logging.Formatter):
 
 
 class Log:
-    initialized = False
+    initialized: bool = False
+    logger: logging.RootLogger | None = None
 
     @classmethod
-    def init(cls, log_level: str = 'info'):
+    def init(cls, log_level: str) -> None:
         assert not cls.initialized
+
         cls.initialized = True
         cls.logger = logging.root
-        cls.logger.setLevel(log_level.upper())
+
+        cls.logger.setLevel(Log.string_to_level(log_level))
+
         handler = logging.StreamHandler()
         handler.setFormatter(LogFormatter())
         cls.logger.addHandler(handler)
+
+    @staticmethod
+    def get_level_name(effective_level: int) -> str:
+        # getLevel() returns the integer (e.g., 20)
+        # Converts integer to string (e.g., "info")
+        return logging.getLevelName(effective_level).lower()
+
+    @staticmethod
+    def string_to_level(level_name: str) -> int:
+        """Converts a string like 'debug' to logging.DEBUG (10)."""
+        level_name_up: str = level_name.upper()
+
+        # Use getattr to find the constant
+        # Returns None if the string isn't a valid logging attribute
+        level = getattr(logging, level_name_up, None)
+
+        # Validation check
+        if not isinstance(level, int):
+            raise ValueError(f"Invalid log level: {level_name}")
+
+        return level
 
 
 class ArgParseFormatter(

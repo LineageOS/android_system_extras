@@ -108,3 +108,43 @@ python_binary_host {
         "simpleperf_report_lib",
     ],
 }
+
+python_test_host {
+    name: "simpleperf_test_scripts",
+    pkg_path: "scripts",
+    main: "test/run_test_scripts.py",
+    srcs: [
+        "*.py",
+        "test/*_test.py",
+        "test/__init__.py",
+        "test/run_test_scripts.py",
+        "test/test_utils.py",
+    ],
+    exclude_srcs: [
+        "test/do_test.py",
+        "test/test.py",
+    ],
+    target: {
+        linux: {
+            data: [
+                ":simpleperf_linux_x86_64_binutils",
+            ],
+        },
+    },
+    data: [
+        ":simpleperf_ndk",
+        ":simpleperf_testdata",
+        "bin/linux/x86_64/libsimpleperf_report.so",
+        "test/script_testdata/**/*",
+    ],
+    libs: [
+        "profile_py_pb2",
+        "simpleperf_report_lib",
+    ],
+    test_suites: [
+        "general-tests",
+    ],
+    test_options: {
+        unit_test: false,
+    },
+}
