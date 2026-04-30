@@ -512,7 +512,7 @@ void EventTypeManager::SetScopedFinder(std::unique_ptr<EventTypeFinder>&& finder
 }
 
 bool EventType::SupportsExtensionRegs() const {
-#if defined(__aarch64__)
+#if defined(__linux__) && defined(__aarch64__)
   if (!IsKernelSupportVgRegister()) {
     return false;
   }
