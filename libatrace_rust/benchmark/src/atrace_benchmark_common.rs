@@ -19,17 +19,14 @@ use criterion::Criterion;
 // We could use bindgen to generate these bindings automatically but the signatures are simple and
 // we don't expect them to change much (if at all). So we specify them manually and skip having an
 // intermediate target.
-extern "C" {
-    fn disable_app_atrace();
-    fn enable_atrace_for_single_app(name: *const std::os::raw::c_char);
+unsafe extern "C" {
+    safe fn disable_app_atrace();
+    unsafe fn enable_atrace_for_single_app(name: *const std::os::raw::c_char);
 }
 
 /// Disables ATrace for all apps (ATRACE_TAG_APP).
 pub fn turn_tracing_off() {
-    // SAFETY: This call is always safe.
-    unsafe {
-        disable_app_atrace();
-    }
+    disable_app_atrace();
 }
 
 /// Enables ATrace for this app.
@@ -43,11 +40,18 @@ pub fn turn_tracing_on() {
 }
 
 /// Creates a new configured instance of Criterion for benchmarking.
-pub fn new_criterion() -> Criterion {
+///
+/// # Safety
+///
+/// Must only be called from a single-threaded context.
+pub unsafe fn new_criterion() -> Criterion {
     let path = "/data/local/tmp/criterion/benchmarks";
     std::fs::create_dir_all(path).unwrap_or_else(|e| {
         panic!("The criterion folder should be possible to create at {path}: {e}")
     });
-    std::env::set_var("CRITERION_HOME", path);
+    // SAFETY: The caller promises that the program is single-threaded.
+    unsafe {
+        std::env::set_var("CRITERION_HOME", path);
+    }
     Criterion::default()
 }

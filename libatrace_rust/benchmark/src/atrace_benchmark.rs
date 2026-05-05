@@ -47,7 +47,8 @@ fn bench_tracing_on_end(c: &mut Criterion) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut criterion = new_criterion();
+    // SAFETY: This is the first thing we do, so there are no other threads at this point.
+    let mut criterion = unsafe { new_criterion() };
 
     bench_tracing_off_begin(&mut criterion, 10);
     bench_tracing_off_begin(&mut criterion, 1000);
