@@ -26,7 +26,7 @@ using namespace simpleperf;
 // @CddTest = 6.1/C-0-2
 TEST(ETMRecorder, etr_sinks) {
   ETMRecorder& recorder = ETMRecorder::GetInstance();
-  if (!recorder.CheckEtmSupport().ok()) {
+  if (!recorder.CheckEtmSupport().has_value()) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
