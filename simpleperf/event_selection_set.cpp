@@ -374,6 +374,8 @@ bool EventSelectionSet::AddEventGroup(const std::vector<std::string>& event_name
     if (IsSpeEventName(event_name)) {
       has_aux_trace_spe_ = true;
       SPERecorder::GetInstance().ReadSpeMidrInfo(selection.allowed_cpus);
+    } else if (!event_type.IsEtmEvent()) {
+      has_sample_event_ = true;
     }
     first_event = false;
     first_in_group = false;

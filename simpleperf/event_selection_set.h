@@ -101,6 +101,7 @@ class EventSelectionSet {
   bool HasAuxTrace() const { return (has_aux_trace_etm_ || has_aux_trace_spe_); }
   bool HasAuxTraceEtm() const { return has_aux_trace_etm_; }
   bool HasAuxTraceSpe() const { return has_aux_trace_spe_; }
+  bool HasSampleEvent() const { return has_sample_event_; }
   EventAttrIds GetEventAttrWithId() const;
   std::unordered_map<uint64_t, std::string> GetEventNamesById() const;
   std::unordered_map<uint64_t, int> GetCpusById() const;
@@ -226,6 +227,7 @@ class EventSelectionSet {
 
   bool has_aux_trace_etm_ = false;
   bool has_aux_trace_spe_ = false;
+  bool has_sample_event_ = false;
   std::vector<AddrFilter> addr_filters_;
   std::optional<SampleRate> sample_rate_;
   std::optional<std::vector<int>> cpus_;

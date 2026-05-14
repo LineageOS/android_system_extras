@@ -699,7 +699,8 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
   } else {
     need_to_check_targets = true;
   }
-  if (delay_in_ms_ != 0 || event_selection_set_.HasAuxTraceEtm()) {
+  if (delay_in_ms_ != 0 ||
+      (event_selection_set_.HasAuxTrace() && !event_selection_set_.IsEnabledOnExec())) {
     event_selection_set_.SetEnableCondition(false, false);
   }
 
@@ -822,10 +823,10 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
       }
     }
   }
-  if (event_selection_set_.HasAuxTraceEtm()) {
-    // ETM events can only be enabled successfully after MmapEventFiles().
+  if (event_selection_set_.HasAuxTrace()) {
+    // Events with aux trace can only be enabled successfully after MmapEventFiles().
     if (delay_in_ms_ == 0 && !event_selection_set_.IsEnabledOnExec()) {
-      if (!event_selection_set_.EnableETMEvents()) {
+      if (!event_selection_set_.SetEnableEvents(true)) {
         return false;
       }
     }
@@ -949,7 +950,8 @@ bool RecordCommand::PostProcessRecording(const std::vector<std::string>& args) {
                 << ", consider increasing userspace buffer size(--user-buffer-size).";
     }
     report_compression_stat();
-  } else {
+  }
+  if (event_selection_set_.HasSampleEvent()) {
     // Here we report all lost records as samples. This isn't accurate. Because records like
     // MmapRecords are not samples. But It's easier for users to understand.
     size_t userspace_lost_samples =
@@ -2266,7 +2268,8 @@ bool RecordCommand::DumpFileFeature() {
   // To parse ETM/SPE data for kernel modules, we need to dump memory address for kernel modules.
   if (event_selection_set_.HasAuxTrace() && !event_selection_set_.ExcludeKernel()) {
     for (Dso* dso : dso_v) {
-      if (dso->type() == DSO_KERNEL_MODULE) {
+      // Some dsos might already have a dump id from samples.
+      if (dso->type() == DSO_KERNEL_MODULE && !dso->HasDumpId()) {
         dso->CreateDumpId();
       }
     }
