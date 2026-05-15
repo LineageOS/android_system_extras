@@ -126,7 +126,7 @@ def get_test_type(test: str) -> Optional[str]:
         return 'device_serialized_test'
     if testcase_name in (
         'TestApiProfiler', 'TestNativeProfiling', 'TestNativeLibDownloader',
-            'TestRecordingRealApps', 'TestRunSimpleperfOnDevice'):
+            'TestRecordingRealApps', 'TestRunSimpleperfOnDevice', 'TestDeviceTools'):
         return 'device_test'
     if testcase_name.startswith('TestExample'):
         return 'device_test'

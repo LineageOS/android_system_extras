@@ -305,7 +305,10 @@ class AdbHelper(object):
         if log_output and stdout_data:
             logging.debug(stdout_data)
         if log_stderr and stderr_data:
-            logging.warning(stderr_data)
+            if result:
+                logging.debug(stderr_data)
+            else:
+                logging.warning(stderr_data)
         logging.debug('run adb cmd: %s  [result %s]' % (adb_args, result))
         return (result, stdout_data)
 
