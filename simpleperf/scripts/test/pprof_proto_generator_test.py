@@ -299,6 +299,9 @@ class TestPprofProtoGenerator(TestBase):
         # path.
         self.assertIn('testdata/perf_with_interpreter_frames.data', comments)
         self.assertIn('Architecture:\naarch64', comments)
+        self.assertIn('Android Version:\nP', comments)
+        self.assertIn('Product Props:\nGoogle:Pixel XL:marlin', comments)
+        self.assertIn('Simpleperf Version:\n1.e67919c7566d', comments)
 
     def test_sample_filters(self):
         def get_threads_for_filter(filter: str) -> Set[int]:
