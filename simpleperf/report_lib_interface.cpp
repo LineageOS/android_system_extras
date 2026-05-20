@@ -282,7 +282,7 @@ class ReportLib {
   bool ProcessAuxData(std::unique_ptr<Record> r);
   void AddSampleRecordToQueue(SampleRecord* r);
   bool SetCurrentSample(std::unique_ptr<SampleRecord> sample_record);
-  void SetEventCounters(const SampleRecord& r);
+  bool SetEventCounters(const SampleRecord& r);
   const EventInfo& FindEvent(const SampleRecord& r);
   void CreateEvents();
 
@@ -655,14 +655,19 @@ bool ReportLib::SetCurrentSample(std::unique_ptr<SampleRecord> sample_record) {
   } else {
     current_tracing_data_.clear();
   }
-  SetEventCounters(r);
+  if (!SetEventCounters(r)) {
+    return false;
+  }
   return true;
 }
 
-void ReportLib::SetEventCounters(const SampleRecord& r) {
+bool ReportLib::SetEventCounters(const SampleRecord& r) {
   const std::vector<uint64_t>& ids = r.read_data.ids;
   const std::vector<uint64_t>& counts = r.read_data.counts;
-  CHECK_EQ(ids.size(), counts.size());
+  if (ids.size() != counts.size()) {
+    LOG(ERROR) << "mismatched ids and counts size";
+    return false;
+  }
 
   event_counters_.clear();
   for (size_t i = 0; i < ids.size(); i++) {
@@ -676,6 +681,7 @@ void ReportLib::SetEventCounters(const SampleRecord& r) {
 
     event_counters_.emplace_back(events_[*attr_index].name.c_str(), event_id, count);
   }
+  return true;
 }
 
 const EventInfo& ReportLib::FindEvent(const SampleRecord& r) {
