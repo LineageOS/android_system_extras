@@ -27,6 +27,7 @@ import logging
 import os
 import os.path
 from pathlib import Path
+import platform
 import re
 import shutil
 import stat
@@ -56,13 +57,17 @@ def is_windows() -> bool:
 def is_darwin() -> bool:
     return sys.platform == 'darwin'
 
+def is_linux_arm64() -> bool:
+    return sys.platform == 'linux' and platform.machine() == 'aarch64'
 
 def get_platform() -> str:
     if is_windows():
-        return 'windows'
+        return 'windows-x86_64'
     if is_darwin():
-        return 'darwin'
-    return 'linux'
+        return 'darwin-x86_64'
+    if is_linux_arm64():
+        return 'linux-arm64'
+    return 'linux-x86_64'
 
 
 def str_to_bytes(str_value: str) -> bytes:
@@ -105,7 +110,12 @@ def get_host_binary_path(binary_name: str, check: bool = True) -> Optional[str]:
     else:
         in_dir_path = in_dir_path / 'linux'
 
-    in_dir_path = in_dir_path / ('x86_64' if sys.maxsize > 2 ** 32 else 'x86') / binary_name
+    if platform.machine() == 'aarch64':
+        arch_dir = 'arm64'
+    else:
+        arch_dir = 'x86_64' if sys.maxsize > 2 ** 32 else 'x86'
+
+    in_dir_path = in_dir_path / arch_dir / binary_name
     script_dir = Path(get_script_dir())
 
     # First search in <script_dir>/bin directory.
@@ -145,9 +155,15 @@ def is_executable_available(executable: str, option='--help') -> bool:
 class ToolFinder:
     """ Find tools in ndk or sdk. """
     DEFAULT_SDK_PATH = {
-        'darwin': 'Library/Android/sdk',
-        'linux': 'Android/Sdk',
-        'windows': 'AppData/Local/Android/sdk',
+        'darwin-x86_64': 'Library/Android/sdk',
+        'linux-x86_64': 'Android/Sdk',
+        'linux-arm64': 'Android/Sdk',
+        'windows-x86_64': 'AppData/Local/Android/sdk',
+    }
+
+    CLANG_DIR = {
+        'linux-x86_64': 'linux-x86',
+        'linux-arm64': 'linux-arm64',
     }
 
     EXPECTED_TOOLS = {
@@ -157,19 +173,19 @@ class ToolFinder:
         },
         'llvm-objdump': {
             'path_in_ndk':
-                lambda platform: 'toolchains/llvm/prebuilt/%s-x86_64/bin/llvm-objdump' % platform,
+                lambda platform: 'toolchains/llvm/prebuilt/%s/bin/llvm-objdump' % platform,
         },
         'llvm-readelf': {
             'path_in_ndk':
-                lambda platform: 'toolchains/llvm/prebuilt/%s-x86_64/bin/llvm-readelf' % platform,
+                lambda platform: 'toolchains/llvm/prebuilt/%s/bin/llvm-readelf' % platform,
         },
         'llvm-symbolizer': {
             'path_in_ndk':
-                lambda platform: 'toolchains/llvm/prebuilt/%s-x86_64/bin/llvm-symbolizer' % platform,
+                lambda platform: 'toolchains/llvm/prebuilt/%s/bin/llvm-symbolizer' % platform,
         },
         'llvm-strip': {
             'path_in_ndk':
-                lambda platform: 'toolchains/llvm/prebuilt/%s-x86_64/bin/llvm-strip' % platform,
+                lambda platform: 'toolchains/llvm/prebuilt/%s/bin/llvm-strip' % platform,
         },
     }
 
@@ -224,7 +240,7 @@ class ToolFinder:
         test_option = tool_info.get('test_option', '--help')
         platform = get_platform()
 
-        if toolname.startswith('llvm-') and platform == 'linux':
+        if toolname.startswith('llvm-') and platform.startswith('linux'):
             # Search for the tool in the Android platform clang prebuilts directory.
             search_dirs = []
             if get_script_dir().endswith('system/extras/simpleperf/scripts'):
@@ -236,7 +252,7 @@ class ToolFinder:
 
             for base_dir in search_dirs:
                 path = str(base_dir / 'prebuilts' / 'clang' / 'host' /
-                           'linux-x86' / 'llvm-binutils-stable' / toolname)
+                           cls.CLANG_DIR[platform] / 'llvm-binutils-stable' / toolname)
                 if is_executable_available(path, test_option):
                     return path
             # Search for the tool in the host binary directory. It works for python host binaries
