@@ -20,6 +20,28 @@
           "range": [2200, 2999]
         }
       ]
+    },
+    {
+      "scope": "perfetto.protos.TracePacket",
+      "range": [116, 116],
+      "allocations": [
+        {
+          "name": "frameworks_base",
+          "ranges": [[116, 116]],
+          "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+        }
+      ]
+    },
+    {
+      "scope": "perfetto.protos.InternedData",
+      "range": [42, 42],
+      "allocations": [
+        {
+          "name": "frameworks_base",
+          "ranges": [[42, 42]],
+          "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+        }
+      ]
     }
   ]
 }
