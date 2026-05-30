@@ -261,7 +261,7 @@ class TestBase(unittest.TestCase):
 
         if args[0].endswith('.py'):
             python_exe = sys.executable if sys.executable else 'python3'
-            module_name = 'scripts.' + args[0][:-3].replace('/', '.').replace('\\', '.')
+            module_name = args[0][:-3].replace('/', '.').replace('\\', '.')
             args = [python_exe, '-m', module_name] + args[1:]
 
         env = os.environ.copy()
