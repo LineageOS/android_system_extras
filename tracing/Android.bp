@@ -24,7 +24,7 @@ genrule {
         "system_tracing_protos.json",
         ":frameworks-base-tracing-protos",
         ":frameworks-native-tracing-protos",
-        "//external/perfetto:perfetto_protos_perfetto_trace_track_event_cpp",
+        "//external/perfetto:perfetto_protos_perfetto_trace_non_minimal_protos",
     ],
     out: [
         "tracing_descriptors.gz",
