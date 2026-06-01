@@ -15,6 +15,7 @@
  */
 
 #include <time.h>
+#include <algorithm>
 
 #include <android-base/file.h>
 #include <android-base/properties.h>
@@ -84,6 +85,13 @@ static std::vector<std::string> ConvertArgs(const char** args, int arg_count) {
   return cmd_args;
 }
 
+static std::optional<android::wakelock::WakeLock> GetWakeLock(bool system_wide) {
+  if (system_wide) {
+    return android::wakelock::WakeLock::tryGet("profcollectd");
+  }
+  return std::nullopt;
+}
+
 bool RunRecordCmd(const char** args, int arg_count) {
   std::vector<std::string> cmd_args = ConvertArgs(args, arg_count);
   // If TRBE is available, only record ETM data on cpus having TRBE.
@@ -99,8 +107,9 @@ bool RunRecordCmd(const char** args, int arg_count) {
   LOG(INFO) << "Record " << android::base::Join(cmd_args, " ");
   // The kernel may panic when trying to hibernate or hotplug CPUs while collecting
   // ETM data. So get wakelock to keep the CPUs on.
-  auto wakelock = android::wakelock::WakeLock::tryGet("profcollectd");
-  if (!wakelock) {
+  bool system_wide_recording = std::find(cmd_args.begin(), cmd_args.end(), "-a") != cmd_args.end();
+  auto wakelock = GetWakeLock(system_wide_recording);
+  if (system_wide_recording && !wakelock) {
     LOG(ERROR) << "Record failed: Failed to request wakelock.";
     return false;
   }
