@@ -353,6 +353,8 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 #if 0
 // Below options are only used internally and shouldn't be visible to the public.
 "--out-fd <fd>    Write perf.data to a file descriptor.\n"
+"--restricted-env  Run in a restricted environment (e.g. profcollectd on user build). Skip\n"
+"                  system-wide resource adjustments and certain privileged features.\n"
 "--stop-signal-fd <fd>  Stop recording when fd is readable.\n"
 #endif
             // clang-format on
@@ -379,6 +381,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
         callchain_joiner_min_matching_nodes_(1u),
         last_record_timestamp_(0u),
         record_filter_(thread_tree_),
+        restricted_env_(false),
         background_(false) {
     // If we run `adb shell simpleperf record xxx` and stop profiling by ctrl-c, adb closes
     // sockets connecting simpleperf. After that, simpleperf will receive SIGPIPE when writing
@@ -495,6 +498,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   std::unordered_set<pid_t> dumped_processes_;
   bool exclude_perf_ = false;
   RecordFilter record_filter_;
+  bool restricted_env_;
 
   std::optional<MapRecordReader> map_record_reader_;
 
@@ -536,11 +540,6 @@ void RecordCommand::Run(const std::vector<std::string>& args, int* exit_code) {
   time_stat_.prepare_recording_time = GetSystemClock();
   ScopedCurrentArch scoped_arch(GetMachineArch());
 
-  if (!CheckPerfEventLimit()) {
-    return;
-  }
-  AllowMoreOpenedFiles();
-
   std::vector<std::string> workload_args;
   ProbeEvents probe_events(event_selection_set_);
   if (!ParseOptions(args, &workload_args, probe_events)) {
@@ -549,8 +548,10 @@ void RecordCommand::Run(const std::vector<std::string>& args, int* exit_code) {
   if (background_ && ForkBackgroundProcess(exit_code)) {
     return;
   }
-  if (!AdjustPerfEventLimit()) {
-    return;
+  if (!restricted_env_) {
+    if (!AdjustPerfEventLimit()) {
+      return;
+    }
   }
   std::unique_ptr<ScopedTempFiles> scoped_temp_files =
       ScopedTempFiles::Create(android::base::Dirname(record_filename_));
@@ -621,8 +622,10 @@ bool RecordCommand::ForkBackgroundProcess(int* exit_code) {
 }
 
 bool RecordCommand::PrepareRecording(Workload* workload) {
-  // 1. Prepare in other modules.
-  PrepareVdsoFile();
+  // 1. Dump VDSO to a temporary file for unwinding and symbolization.
+  if (!restricted_env_) {
+    PrepareVdsoFile();
+  }
 
   // 2. Add default event type.
   if (event_selection_set_.empty()) {
@@ -706,7 +709,7 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
 
   // Profiling JITed/interpreted Java code is supported starting from Android P.
   // Also support profiling art interpreter on host.
-  if (GetAndroidVersion() >= kAndroidVersionP || GetAndroidVersion() == 0) {
+  if (!restricted_env_ && (GetAndroidVersion() >= kAndroidVersionP || GetAndroidVersion() == 0)) {
     // JIT symfiles are stored in temporary files, and are deleted after recording. But if
     // `-g --no-unwind` option is used, we want to keep symfiles to support unwinding in
     // the debug-unwind cmd.
@@ -1165,6 +1168,13 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   }
 
   in_app_context_ = options.PullBoolValue("--in-app");
+  restricted_env_ = options.PullBoolValue("--restricted-env");
+  if (!restricted_env_) {
+    if (!CheckPerfEventLimit()) {
+      return false;
+    }
+    AllowMoreOpenedFiles();
+  }
 
   for (const OptionValue& value : options.PullValues("-j")) {
     std::vector<std::string> branch_sampling_types = android::base::Split(value.str_value, ",");
@@ -2130,7 +2140,7 @@ bool RecordCommand::DumpAdditionalFeatures(const std::vector<std::string>& args)
     if (r->type() == PERF_RECORD_SAMPLE) {
       auto sample = reinterpret_cast<const SampleRecord*>(r);
       // Symbol map files are available after recording. Load one for the process.
-      if (loaded_symbol_maps.insert(sample->tid_data.pid).second) {
+      if (!restricted_env_ && loaded_symbol_maps.insert(sample->tid_data.pid).second) {
         LoadSymbolMapFile(sample->tid_data.pid, app_package_name_, &thread_tree_);
       }
       if (failed_unwinding_sample) {

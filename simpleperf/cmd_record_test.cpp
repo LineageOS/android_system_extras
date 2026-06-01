@@ -97,6 +97,11 @@ TEST(record_cmd, no_options) {
 }
 
 // @CddTest = 6.1/C-0-2
+TEST(record_cmd, restricted_env_option) {
+  ASSERT_TRUE(RunRecordCmd({"--restricted-env"}));
+}
+
+// @CddTest = 6.1/C-0-2
 TEST(record_cmd, system_wide_option) {
   TEST_IN_ROOT(ASSERT_TRUE(RunRecordCmd({"-a"})));
 }
