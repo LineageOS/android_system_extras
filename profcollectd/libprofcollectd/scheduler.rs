@@ -24,9 +24,11 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::config::{get_sampling_period, Config, LOG_FILE, PROFILE_OUTPUT_DIR, TRACE_OUTPUT_DIR};
+use crate::config::{Config, LOG_FILE, PROFILE_OUTPUT_DIR, TRACE_OUTPUT_DIR, get_sampling_period};
 use crate::trace_provider::{self, TraceProvider};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
+
+const PER_USER_RANGE: i32 = 100_000;
 
 pub struct Scheduler {
     /// The preferred trace provider for the system.
@@ -80,6 +82,35 @@ impl Scheduler {
                 &duration,
                 processes,
             );
+        }
+        Ok(())
+    }
+
+    pub fn trace_app(
+        &self,
+        config: &Config,
+        tag: &str,
+        package_name: &str,
+        user_id: i32,
+        sampling_period: i32,
+    ) -> Result<()> {
+        let pids = get_pids_for_package(package_name, user_id)?;
+        if pids.is_empty() {
+            return Err(anyhow!(
+                "No running processes found for {} (user {})",
+                package_name,
+                user_id
+            ));
+        }
+        let pids_str = pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+
+        let trace_provider = self.trace_provider.clone();
+        let duration = match sampling_period {
+            0 => get_sampling_period(),
+            _ => Duration::from_millis(sampling_period as u64),
+        };
+        if check_space_limit(&TRACE_OUTPUT_DIR, config)? {
+            trace_provider.lock().unwrap().trace_app(&TRACE_OUTPUT_DIR, tag, &duration, &pids_str);
         }
         Ok(())
     }
@@ -171,4 +202,136 @@ fn check_space_limit(path: &Path, config: &Config) -> Result<bool> {
         return Ok(false);
     }
     Ok(true)
+}
+
+fn get_pids_for_package(package_name: &str, user_id: i32) -> Result<Vec<i32>> {
+    get_pids_for_package_internal(Path::new("/proc"), package_name, user_id)
+}
+
+fn get_pids_for_package_internal(
+    proc_path: &Path,
+    package_name: &str,
+    user_id: i32,
+) -> Result<Vec<i32>> {
+    let mut pids = Vec::new();
+    for entry in fs::read_dir(proc_path)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let filename = path.file_name().and_then(|s| s.to_str());
+        let pid = match filename {
+            Some(s) => match s.parse::<i32>() {
+                Ok(p) => p,
+                Err(_) => continue,
+            },
+            None => continue,
+        };
+
+        // Check command line
+        let cmdline_path = path.join("cmdline");
+        let cmdline = match fs::read_to_string(cmdline_path) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        // cmdline is null-terminated, we only care about the first part (argv[0])
+        let process_name = cmdline.split('\0').next().unwrap_or("");
+        if process_name.is_empty() {
+            continue;
+        }
+        // Extract package name from process name (remove :argv parts if any)
+        let pkg = process_name.split(':').next().unwrap_or("");
+        if pkg != package_name {
+            continue;
+        }
+
+        // Check UID
+        let status_path = path.join("status");
+        let status = match fs::read_to_string(status_path) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let mut uid = None;
+        for line in status.lines() {
+            if line.starts_with("Uid:") {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    if let Ok(u) = parts[1].parse::<i32>() {
+                        uid = Some(u);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(u) = uid {
+            // UID = user_id * PER_USER_RANGE + app_id
+            if u / PER_USER_RANGE == user_id {
+                pids.push(pid);
+            }
+        }
+    }
+    Ok(pids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{create_dir, write};
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_get_pids_for_package() {
+        let dir = tempdir().unwrap();
+        let proc_path = dir.path();
+
+        // Create fake process 100: com.example.app, uid 10123 (user 0)
+        let pid100_dir = proc_path.join("100");
+        create_dir(&pid100_dir).unwrap();
+        write(pid100_dir.join("cmdline"), "com.example.app\0").unwrap();
+        write(pid100_dir.join("status"), "Name:   app\nUid:    10123   10123   10123   10123\n")
+            .unwrap();
+
+        // Create fake process 200: com.example.app:remote, uid 10123 (user 0)
+        let pid200_dir = proc_path.join("200");
+        create_dir(&pid200_dir).unwrap();
+        write(pid200_dir.join("cmdline"), "com.example.app:remote\0").unwrap();
+        write(
+            pid200_dir.join("status"),
+            "Name:   app:remote\nUid:    10123   10123   10123   10123\n",
+        )
+        .unwrap();
+
+        // Create fake process 300: com.example.other, uid 10123 (user 0)
+        let pid300_dir = proc_path.join("300");
+        create_dir(&pid300_dir).unwrap();
+        write(pid300_dir.join("cmdline"), "com.example.other\0").unwrap();
+        write(pid300_dir.join("status"), "Name:   other\nUid:    10123   10123   10123   10123\n")
+            .unwrap();
+
+        // Create fake process 400: com.example.app, uid 210123 (user 2)
+        let pid400_dir = proc_path.join("400");
+        create_dir(&pid400_dir).unwrap();
+        write(pid400_dir.join("cmdline"), "com.example.app\0").unwrap();
+        let uid400 = 2 * PER_USER_RANGE + 10123;
+        write(
+            pid400_dir.join("status"),
+            format!("Name:   app\nUid:    {uid400}   {uid400}   {uid400}   {uid400}\n"),
+        )
+        .unwrap();
+
+        // Test user 0
+        let pids = get_pids_for_package_internal(proc_path, "com.example.app", 0).unwrap();
+        assert_eq!(pids.len(), 2);
+        assert!(pids.contains(&100));
+        assert!(pids.contains(&200));
+
+        // Test user 2
+        let pids = get_pids_for_package_internal(proc_path, "com.example.app", 2).unwrap();
+        assert_eq!(pids, vec![400]);
+
+        // Test non-existent package
+        let pids = get_pids_for_package_internal(proc_path, "com.example.nonexistent", 0).unwrap();
+        assert!(pids.is_empty());
+    }
 }
