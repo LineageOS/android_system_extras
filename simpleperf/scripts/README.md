@@ -25,6 +25,19 @@ export PYTHONPATH=$PYTHONPATH:$ANDROID_BUILD_TOP/external/protobuf/python
 export PYTHONPATH=$PYTHONPATH:$ANDROID_BUILD_TOP/system/extras/simpleperf/scripts
 ```
 
+## Testing Setup
+
+If you want to use `test.py` you can use the `setup_test_env.sh` to create a virtual
+env, install all dependencies and setup the PYTHONPATH.
+
+Note for Windows you may need to turn off the alais that tries to install python.
+You can do that in the setting section "Manage app execution aliases" look for
+App installer for Python.
+
+```shell
+source ./test/setup_test_env.sh
+```
+
 ## Capturing Kernel Symbols
 
 To ensure kernel symbols are captured in your profiles, you must disable certain

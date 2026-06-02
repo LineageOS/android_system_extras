@@ -1,6 +1,6 @@
 # Simpleperf
 
-Android Studio includes a graphical front end to Simpleperf, documented in
+Android Studio includes a graphical frontend to Simpleperf, documented in
 [Inspect CPU activity with CPU Profiler](https://developer.android.com/studio/profile/cpu-profiler).
 Most users will prefer to use that instead of using Simpleperf directly.
 
@@ -13,9 +13,10 @@ There is also [user documentation](doc/README.md).
 
 ## Updating the prebuilts in system/extras/simpleperf
 
-Find the latest green build of simpleperf targets in ab/git_main-without-vendor.
-Once you have the build id (a 7-digit number) and the build is complete, run the
-update script from within the `system/extras/simpleperf` directory:
+Find the latest green build of simpleperf targets in
+`ab/git_main-without-vendor`. Once you have the build id (a 7-digit number) and
+the build is complete, run the update script from within the
+`system/extras/simpleperf` directory:
 
 ```sh
 $ ./scripts/update.py --build <build id>
@@ -30,65 +31,87 @@ For testing, we usually only run python host tests as below:
 $ ./scripts/test/test.py --only-host-test
 ```
 
-To test all scripts, please use python 3.8+ and install below packages:
+To test all scripts, please use Python 3.8+ and install the following packages:
 
 ```sh
-$ pip install bokeh jinja2 pandas protobuf textable
+$ pip install bokeh jinja2 pandas protobuf texttable
+```
+
+Or you can use the `setup_test_env.sh` to setup the test environment.
+
+```sh
+$ source ./test/setup_test_env.sh
 ```
 
 ## Updating the prebuilts in prebuilts/simpleperf (for NDK)
 
-Find the latest green build of simpleperf targets in ab/git_main-without-vendor.
+Find the latest green build of simpleperf targets in
+`ab/git_main-without-vendor`.
 
 ```sh
-$ git clone https://googleplex-android.googlesource.com/platform/prebuilts/simpleperf
-$ cd simpleperf
+$ mkdir main-ndk && cd main-ndk
+$ REPO_ALLOW_SHALLOW=0 repo init -c -u sso://googleplex-android/platform/manifest \
+    -b main-ndk --use-superproject --partial-clone --clone-filter=blob:limit=10k && \
+   repo sync -c -j32 && /google/bin/releases/repomon/repomon.par install -y $PWD
 $ ./update --build <build id>
 ```
 
-Then manually edit `ChangeLog` or use Gemini to generate it.
-This will create a new change that we can upload for review.
+```sh
+# You need to use git for testing Windows.
+$ git clone https://googleplex-android.googlesource.com/platform/prebuilts/simpleperf
+$ cd simpleperf
+```
+
+Then manually edit `ChangeLog` or use Gemini to generate it. This will create a
+new change that we can upload for review.
 
 ```sh
+$ repo upload .
+```
+
+```sh
+# If you are working on Windows
 $ git push origin HEAD:refs/for/main
 ```
 
-For testing, we need to test if the scripts run on Darwin/Linux/Windows for different Android
-versions in 4 steps:
+For testing, we verify that the scripts run on Darwin, Linux, and Windows for
+Android versions from Q to the current release in four steps:
 
-1. Test on Android emulators running on a Linux x86_64 host, for Android version N to current.
-
-```sh
-$ ./test/test.py -d <devices> -r 3
-```
-
-The scripts support Android >= N. But it's easier to test old versions on emulators. So we only test
-Android N on emulators.
-
-Currently, the tests have problems in clean up. So tests on emulators may fail and take too long to
-run. And there are a few known failed cases. Hopefully they will be fixed soon.
-
-2. Test on Android devices connected to a Linux x86_64 host, for Android version O to current.
+1.  Test on Android emulators running on a Linux x86_64 host. You should use the
+    [Android Command-line tools](https://developer.android.com/tools) to
+    download and run prebuilt images.
 
 ```sh
 $ ./test/test.py -d <devices> -r 3
 ```
 
-3. Test on an Android device connected to a Darwin x86_64 host, for one of Android version O to
-   current.
+The scripts support Android Q and above. Since testing older versions is easier
+on emulators, we only test Android Q on them.
+
+Currently, emulator tests may experience cleanup issues, which can cause them to
+fail or take longer to run. There are also a few known test failures that are
+being investigated.
+
+1.  Test on Android devices connected to a Linux x86_64 host.
+
+```sh
+$ ./test/test.py -d <devices> -r 3
+```
+
+1.  Test on an Android device connected to a Darwin x86_64 host.
 
 ```sh
 $ ./test/test.py -d <devices> -r 1
 ```
 
-4. Test on an Android device connected to a Windows x86_64 host, for one of Android version O to
-   current.
+1.  Test on an Android device connected to a Windows x86_64 host.
 
 ```sh
 $ ./test/test.py -d <devices> -r 1
 ```
 
-To check simpleperf contents released in NDK, we can build the NDK package in an NDK branch.
+To check simpleperf contents released in NDK, we can build the NDK package in an
+NDK branch.
 
 ```sh
 $ repo init -u persistent-https://android.git.corp.google.com/platform/manifest -b master-ndk
@@ -98,4 +121,5 @@ $ ndk/checkbuild.py --package --system linux --module simpleperf
 
 The NDK package is generated in the `out/` directory.
 
-After merging the prebuilt update, the CL can be cherry-picked to NDK release branches.
+After merging the prebuilt update, the CL can be cherry-picked to NDK release
+branches.
