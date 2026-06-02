@@ -18,12 +18,20 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
+// Builds the gzipped FileDescriptorSet for the out-of-tree tracing protos (track_event +
+// winscope), driven by the registry JSONs listed in system_tracing_protos.json.
+//  - :libprotobuf-internal-protos + --proto_path=external/protobuf/src: google/protobuf/
+//    descriptor.proto, required because the winscope typedef/privacy protos use custom options;
 genrule {
     name: "system-tracing-protos-descriptor-gen",
     srcs: [
         "system_tracing_protos.json",
         ":frameworks-base-tracing-protos",
         ":frameworks-native-tracing-protos",
+        ":frameworks-base-tracing-winscope-protos",
+        ":frameworks-native-tracing-winscope-protos",
+        ":frameworks-native-tracing-winscope-common-protos",
+        ":libprotobuf-internal-protos",
         "//external/perfetto:perfetto_protos_perfetto_trace_non_minimal_protos",
     ],
     out: [
@@ -34,6 +42,7 @@ genrule {
     ],
     cmd: "$(location tracing_proto_extensions) " +
         "--proto_path=. " +
+        "--proto_path=external/protobuf/src " +
         "--proto_path=external/perfetto " +
         "--gzip " +
         "--descriptor-out=$(out) " +
