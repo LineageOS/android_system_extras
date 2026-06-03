@@ -34,14 +34,18 @@ $ ./scripts/test/test.py --only-host-test
 To test all scripts, please use Python 3.8+ and install the following packages:
 
 ```sh
+$ pip install -r scripts/test/requirements.txt
+# or
 $ pip install bokeh jinja2 pandas protobuf texttable
 ```
 
-Or you can use the `setup_test_env.sh` to setup the test environment.
+Or you can use `setup_test_env.py` to setup the test environment.
 
 ```sh
-$ source ./test/setup_test_env.sh
+$ python3 scripts/test/setup_test_env.py
 ```
+
+Then activate the virtual environment and set `PYTHONPATH` using the commands printed by the script.
 
 ## Updating the prebuilts in prebuilts/simpleperf (for NDK)
 

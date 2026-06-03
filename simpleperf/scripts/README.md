@@ -9,6 +9,8 @@ The scripts depend on the Python protobuf library, and assume it's been
 installed.
 
 ```shell
+pip install -r requirements.txt
+# or
 pip install protobuf
 ```
 
@@ -20,23 +22,27 @@ from the Android source tree.
 python3 -m venv venv
 source venv/bin/activate
 
-# Add protobuf and simpleperf scripts to PYTHONPATH
-export PYTHONPATH=$PYTHONPATH:$ANDROID_BUILD_TOP/external/protobuf/python
+# Install dependencies
+pip install -r requirements.txt
+
+# Add simpleperf scripts to PYTHONPATH
 export PYTHONPATH=$PYTHONPATH:$ANDROID_BUILD_TOP/system/extras/simpleperf/scripts
 ```
 
 ## Testing Setup
 
-If you want to use `test.py` you can use the `setup_test_env.sh` to create a virtual
+If you want to use `test.py` you can use `setup_test_env.py` to create a virtual
 env, install all dependencies and setup the PYTHONPATH.
 
-Note for Windows you may need to turn off the alais that tries to install python.
+Note for Windows you may need to turn off the alias that tries to install python.
 You can do that in the setting section "Manage app execution aliases" look for
 App installer for Python.
 
 ```shell
-source ./test/setup_test_env.sh
+python3 ./test/setup_test_env.py
 ```
+
+Then activate the virtual environment and set `PYTHONPATH` using the commands printed by the script.
 
 ## Capturing Kernel Symbols
 
@@ -94,10 +100,16 @@ virtual environment and install dependencies:
 1.  Set up environment (installs dependencies and sets `PYTHONPATH`):
 
 ```shell
-source ./setup_test_env.sh
+python3 test/setup_test_env.py
 ```
 
-*Note: You can use `source ./setup_test_env.sh clean` to reset the virtual
+Then activate the virtual environment and set `PYTHONPATH` using the commands printed by the script.
+
+*Note: You can use `python3 test/setup_test_env.py clean` to reset the virtual
 environment.*
 
-1.  Run tests directly with Python: `bash python3 test/purgatorio_test.py`
+2.  Run tests directly with Python:
+
+```shell
+python3 test/purgatorio_test.py
+```
