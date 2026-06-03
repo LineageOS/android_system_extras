@@ -29,6 +29,7 @@ __all__ = [
     "kotlin_app_test",
     "pprof_proto_generator_test",
     "purgatorio_test",
+    "report_etm_test",
     "report_html_test",
     "report_lib_test",
     "report_sample_test",
