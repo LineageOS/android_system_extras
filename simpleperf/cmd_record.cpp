@@ -949,7 +949,7 @@ bool RecordCommand::PostProcessRecording(const std::vector<std::string>& args) {
       LOG(INFO) << "Aux data lost in user space: " << ReadableCount(record_stat.lost_aux_data_size)
                 << ", consider increasing userspace buffer size(--user-buffer-size).";
     }
-    report_compression_stat();
+    if (!event_selection_set_.HasSampleEvent()) report_compression_stat();
   }
   if (event_selection_set_.HasSampleEvent()) {
     // Here we report all lost records as samples. This isn't accurate. Because records like
