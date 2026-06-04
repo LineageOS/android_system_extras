@@ -34,11 +34,11 @@
     },
     {
       "scope": "perfetto.protos.InternedData",
-      "range": [42, 42],
+      "ranges": [[42, 42], [44, 44]],
       "allocations": [
         {
           "name": "frameworks_base",
-          "ranges": [[42, 42]],
+          "ranges": [[42, 42], [44, 44]],
           "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
         }
       ]
