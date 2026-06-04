@@ -56,6 +56,7 @@ from . java_app_test import *
 from . kotlin_app_test import *
 from . pprof_proto_generator_test import *
 from . purgatorio_test import *
+from . report_etm_test import *
 from . report_html_test import *
 from . report_lib_test import *
 from . report_sample_test import *
@@ -138,6 +139,7 @@ def get_test_type(test: str) -> Optional[str]:
                          'TestPprofProtoGenerator',
                          'TestProtoFileReportLib',
                          'TestPurgatorio',
+                         'TestReportETM',
                          'TestReportHtml',
                          'TestReportLib',
                          'TestReportSample',
