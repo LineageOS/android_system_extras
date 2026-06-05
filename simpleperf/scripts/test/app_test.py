@@ -172,7 +172,8 @@ class TestExampleBase(TestBase):
         self.run_cmd(["report.py"])
         self.run_cmd(["report.py", "-i", "perf.data"])
         self.run_cmd(["report.py", "-g"])
-        self.run_cmd(["report.py", "--self-kill-for-testing", "-g", "--gui"])
+        if TestHelper.is_gui_supported():
+            self.run_cmd(["report.py", "--self-kill-for-testing", "-g", "--gui"])
 
     def common_test_annotate(self):
         self.run_cmd(["annotate.py", "-h"])

@@ -119,6 +119,8 @@ class TestHelper:
         cls.browser_option = [] if use_browser else ['--no_browser']
         cls.ndk_path = ndk_path
         cls.progress_conn = progress_conn
+        cls.min_android_version = 10
+        cls._gui_supported = None
 
         # Logs can come from multiple processes. So use append mode to avoid overwrite.
         if IS_ATEST:
@@ -137,6 +139,8 @@ class TestHelper:
             cls.adb = AdbHelper(enable_switch_to_root=True)
             cls.android_version = cls.adb.get_android_version()
             cls.device_features = None
+            cls.adb.run(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'])
+            cls.adb.run(['shell', 'wm', 'dismiss-keyguard'])
 
     @classmethod
     def log(cls, s: str):
@@ -212,6 +216,22 @@ class TestHelper:
     def write_progress(cls, progress: str):
         if cls.progress_conn:
             cls.progress_conn.send(progress)
+
+    @classmethod
+    def meets_min_android_version(cls) -> bool:
+        return cls.android_version >= cls.min_android_version
+
+    @classmethod
+    def is_gui_supported(cls) -> bool:
+        if cls._gui_supported is None:
+            try:
+                import tkinter
+                root = tkinter.Tk()
+                root.destroy()
+                cls._gui_supported = True
+            except Exception:
+                cls._gui_supported = False
+        return cls._gui_supported
 
 
 class TestBase(unittest.TestCase):
@@ -343,3 +363,46 @@ class TestBase(unittest.TestCase):
 
         if failed_entries:
             self.fail('failed in below entries: %s' % (failed_entries,))
+
+    def wait_for_pid(self,
+                     package_name: str,
+                     timeout: float = 10.0,
+                     to_exit: bool = False,
+                     poll_interval: float = 0.5,
+                     ) -> int:
+        """
+        Waits for a specific Android process to either start or exit.
+
+        Args:
+            package_name: The name of the package/process to check.
+            timeout: Maximum time to wait in seconds. Defaults to 10.0.
+            to_exit: If True, waits for the process to terminate. If False, waits for it to start.
+            poll_interval: Time in seconds to sleep between polls. Defaults to 0.5.
+
+        Returns:
+            int: The PID of the process if waiting to start, or -1 if waiting to exit.
+        """
+        start_time = time.time()
+
+        while time.time() - start_time < timeout:
+            success, output = TestHelper.adb.run_and_return_output(['shell', 'pidof', package_name])
+
+            if not to_exit:
+                # We are waiting for the process to START
+                if success and output:
+                    pids: list[str] = output.strip().split()
+                    if pids:
+                        try:
+                            return int(pids[0])
+                        except ValueError:
+                            # Ignore non-integer output (e.g., adb warnings) and keep polling
+                            pass
+            else:
+                # We are waiting for the process to EXIT
+                if not success:
+                    return -1
+
+            time.sleep(poll_interval)
+
+        action: str = 'exit' if to_exit else 'start'
+        self.fail(f"Timed out after {timeout}s waiting for process '{package_name}' to {action}")
