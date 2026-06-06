@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <print>
 
 #include <algorithm>
 #include <map>
@@ -60,7 +61,7 @@ void OneTimeFreeAllocator::Clear() {
 
 const char* OneTimeFreeAllocator::AllocateString(std::string_view s) {
   size_t size = s.size() + 1;
-  if (cur_ + size > end_) {
+  if (size > static_cast<size_t>(end_ - cur_)) {
     size_t alloc_size = std::max(size, unit_size_);
     char* p = new char[alloc_size];
     v_.push_back(p);
@@ -157,26 +158,6 @@ bool ArchiveHelper::GetEntryData(ZipEntry& entry, std::vector<uint8_t>* data) {
 
 int ArchiveHelper::GetFd() {
   return GetFileDescriptor(handle_);
-}
-
-void PrintIndented(size_t indent, const char* fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  printf("%*s", static_cast<int>(indent * 2), "");
-  vprintf(fmt, ap);
-  va_end(ap);
-}
-
-void FprintIndented(FILE* fp, size_t indent, const char* fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  fprintf(fp, "%*s", static_cast<int>(indent * 2), "");
-  vfprintf(fp, fmt, ap);
-  va_end(ap);
-}
-
-bool IsPowerOfTwo(uint64_t value) {
-  return (value != 0 && ((value & (value - 1)) == 0));
 }
 
 std::vector<std::string> GetEntriesInDir(const std::string& dirpath) {
@@ -494,7 +475,7 @@ std::optional<std::set<pid_t>> GetPidsFromStrings(const std::vector<std::string>
         continue;
       }
       for (const auto& reg : regs) {
-        if (reg->Search(process_name)) {
+        if (reg->ThreadUnsafeSearch(process_name)) {
           pids.insert(pid);
           break;
         }
@@ -516,21 +497,6 @@ size_t SafeStrlen(const char* s, const char* end) {
   return p - s;
 }
 
-OverflowResult SafeAdd(uint64_t a, uint64_t b) {
-  OverflowResult result;
-  if (__builtin_add_overflow(a, b, &result.value)) {
-    result.overflow = true;
-  }
-  return result;
-}
-
-void OverflowSafeAdd(uint64_t& dest, uint64_t add) {
-  if (__builtin_add_overflow(dest, add, &dest)) {
-    LOG(WARNING) << "Branch count overflow happened.";
-    dest = UINT64_MAX;
-  }
-}
-
 // Convert big numbers to human friendly mode. For example,
 // 1000000 will be converted to 1,000,000.
 std::string ReadableCount(uint64_t count) {
@@ -547,12 +513,21 @@ std::string ReadableCount(uint64_t count) {
 // Convert bytes to human friendly mode.
 std::string ReadableBytes(uint64_t bytes) {
   if (bytes >= kMegabyte) {
-    return StringPrintf("%.2f MB", static_cast<double>(bytes) / kMegabyte);
+    return std::format("{:.2f} MB", static_cast<double>(bytes) / kMegabyte);
   }
   if (bytes >= kKilobyte) {
-    return StringPrintf("%.2f KB", static_cast<double>(bytes) / kKilobyte);
+    return std::format("{:.2f} KB", static_cast<double>(bytes) / kKilobyte);
   }
-  return StringPrintf("%" PRIu64 " B", bytes);
+  return std::format("{} B", bytes);
+}
+
+std::string BitsToString(const std::vector<bool>& bits) {
+  std::string s = "0b";
+  s.reserve(bits.size() + 2);
+  for (auto it = bits.rbegin(); it != bits.rend(); ++it) {
+    s.push_back(*it ? '1' : '0');
+  }
+  return s;
 }
 
 }  // namespace simpleperf

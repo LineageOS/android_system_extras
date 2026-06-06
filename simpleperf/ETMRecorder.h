@@ -20,6 +20,7 @@
 
 #include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 
 #include <android-base/expected.h>
@@ -43,6 +44,7 @@ struct ETMPerCpu {
   bool IsContextIDSupported() const;
   bool IsTimestampSupported() const;
   bool IsCycAccSupported() const;
+  bool IsRetStackSupported() const;
   bool IsEnabled() const;
 };
 
@@ -62,15 +64,20 @@ class ETMRecorder {
   bool IsETMDriverAvailable();
   // If need_etr is true, then return true only if ETR is ready.
   // Otherwise, return true if either ETR or TRBE is ready.
-  android::base::expected<bool, std::string> CheckEtmSupport(bool need_etr = true);
-  void SetEtmPerfEventAttr(const EventType& event_type, perf_event_attr& attr);
+  android::base::expected<bool, std::string> CheckEtmSupport(bool need_etr = false);
+  bool SetEtmPerfEventAttr(const EventType& event_type, perf_event_attr& attr);
   AuxTraceInfoRecord CreateAuxTraceInfoRecord();
   size_t GetAddrFilterPairs();
   void SetRecordTimestamp(bool record);
+  void SetTimestampInterval(size_t interval);
   void SetRecordCycles(bool record);
   void SetCycleThreshold(size_t threshold);
   bool IsUsingTRBE(const perf_event_attr& attr, int cpu) const;
   const std::set<int>& GetCPUsHavingTRBESink() const { return trbe_supported_cpus_; }
+  void SetUseRetStack(bool use);
+
+  const std::map<std::string, uint32_t> GetETRSinksForTesting() const { return etr_sink_configs_; }
+  void SetTRBESinkForTesting(bool has_trbe_sink) { this->has_trbe_sink = has_trbe_sink; }
 
  private:
   bool ReadEtmInfo();
@@ -79,13 +86,15 @@ class ETMRecorder {
 
   int event_type_ = 0;
   bool etm_supported_ = false;
-  bool has_etr_sink = false;
   bool has_trbe_sink = false;
-  // select ETR device, setting in perf_event_attr->config2
-  uint32_t etr_sink_config_ = 0;
+  // mapping from etr sink name to setting in perf_event_attr->config2
+  std::map<std::string, uint32_t> etr_sink_configs_;
   std::set<int> trbe_supported_cpus_;
   // use EL2 PID tracing or not
   bool use_contextid2_ = false;
+  // timestamp bits in etm_event_config_
+  int timestamp_format_bit_ = 0;
+  uint64_t timestamp_format_mask_ = 0x0;
   // select etm options (timestamp, context_id, ...), setting in perf_event_attr->config
   uint64_t etm_event_config_ = 0;
   // set cycle count threshold using perf_event_attr->config3
@@ -96,6 +105,8 @@ class ETMRecorder {
 
   bool record_timestamp_ = false;
   bool record_cycles_ = false;
+  bool use_retstack_ = false;
+  uint64_t timestamp_interval_ = 1;
   uint64_t cycle_threshold_ = 0;
 };
 

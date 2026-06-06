@@ -39,6 +39,10 @@ int RunMteCtrl() {
   std::string arg = android::base::GetProperty("arm64.memtag.test_bootctl", "none");
   arg += " ";
   arg += android::base::GetProperty("arm64.memtag.test_bootctl_override", "default");
+  std::string launcher = android::base::GetProperty("arm64.memtag.test_bootctl_launcher", "");
+  if (!launcher.empty()) {
+    arg += " " + launcher;
+  }
   return mtectrl(arg);
 }
 
@@ -72,6 +76,11 @@ void SetOverrideProp(const std::string& s) {
   RunMteCtrl();
 }
 
+void SetLauncherProp(const std::string& s) {
+  android::base::SetProperty("arm64.memtag.test_bootctl_launcher", s);
+  RunMteCtrl();
+}
+
 std::string GetMisc() {
   std::string data;
   CHECK(android::base::ReadFileToString("/data/local/tmp/misc_memtag", &data, false));
@@ -95,6 +104,7 @@ class MteCtrlTest : public ::testing::Test {
     close(fd);
     android::base::SetProperty("arm64.memtag.test_bootctl", "INVALID");
     android::base::SetProperty("arm64.memtag.test_bootctl_override", "");
+    android::base::SetProperty("arm64.memtag.test_bootctl_launcher", "");
     android::base::SetProperty("arm64.memtag.test_bootctl_loaded", "0");
   }
   void TearDown() override {
@@ -312,4 +322,42 @@ TEST_F(MteCtrlTest, mode_invalid_override) {
   SetOverrideProp("default");
   Reboot();
   EXPECT_EQ(TestProperty(), "memtag");
+}
+
+TEST_F(MteCtrlTest, launcher_override_true) {
+  // Verifies that setting the launcher override to true forces MTE on.
+  Boot({});
+  SetMemtagProp("none");
+  SetLauncherProp("true");
+  Reboot();
+  EXPECT_EQ(TestProperty(), "memtag,forced");
+
+  // Verifies that setting the launcher override to false restores the default state.
+  SetLauncherProp("false");
+  Reboot();
+  EXPECT_EQ(TestProperty(), "none");
+}
+
+TEST_F(MteCtrlTest, launcher_override_true_with_force_off) {
+  // Verifies that the launcher override is ignored if the device is forced off.
+  Boot({});
+  SetMemtagProp("none");
+  SetOverrideProp("force_off");
+  SetLauncherProp("true");
+  Reboot();
+  EXPECT_EQ(TestProperty(), "memtag-off,forced");
+
+  // Verifies that removing the force_off override allows the launcher override to take effect.
+  SetOverrideProp("default");
+  Reboot();
+  EXPECT_EQ(TestProperty(), "memtag,forced");
+}
+
+TEST_F(MteCtrlTest, launcher_override_invalid) {
+  // Verifies that an invalid launcher override is ignored.
+  Boot({});
+  SetMemtagProp("none");
+  SetLauncherProp("invalid");
+  Reboot();
+  EXPECT_EQ(TestProperty(), "none");
 }

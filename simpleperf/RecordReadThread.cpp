@@ -20,9 +20,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <bit>
 #include <unordered_map>
 
-#include "ETMRecorder.h"
 #include "environment.h"
 #include "event_type.h"
 #include "record.h"
@@ -107,12 +107,15 @@ void RecordBuffer::MoveToNextRecord() {
 }
 
 RecordParser::RecordParser(const perf_event_attr& attr)
-    : sample_type_(attr.sample_type),
-      read_format_(attr.read_format),
-      sample_regs_count_(__builtin_popcountll(attr.sample_regs_user)) {
+    : sample_type_(attr.sample_type), read_format_(attr.read_format) {
   size_t pos = sizeof(perf_event_header);
+
+  if (sample_type_ & PERF_SAMPLE_IDENTIFIER) {
+    event_id_pos_for_sample_records_ = pos;
+  }
+
   uint64_t mask = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_IP;
-  pos += __builtin_popcountll(sample_type_ & mask) * sizeof(uint64_t);
+  pos += std::popcount(sample_type_ & mask) * sizeof(uint64_t);
   if (sample_type_ & PERF_SAMPLE_TID) {
     pid_pos_in_sample_records_ = pos;
     pos += sizeof(uint64_t);
@@ -121,14 +124,22 @@ RecordParser::RecordParser(const perf_event_attr& attr)
     time_pos_in_sample_records_ = pos;
     pos += sizeof(uint64_t);
   }
+
+  if (!(sample_type_ & PERF_SAMPLE_IDENTIFIER) && (sample_type_ & PERF_SAMPLE_ID)) {
+    size_t id_pos = sizeof(perf_event_header);
+    uint64_t before_id_mask =
+        PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ADDR;
+    id_pos += std::popcount(sample_type_ & before_id_mask) * sizeof(uint64_t);
+    event_id_pos_for_sample_records_ = id_pos;
+  }
+
   mask = PERF_SAMPLE_ADDR | PERF_SAMPLE_ID | PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_CPU |
          PERF_SAMPLE_PERIOD;
-  pos += __builtin_popcountll(sample_type_ & mask) * sizeof(uint64_t);
+  pos += std::popcount(sample_type_ & mask) * sizeof(uint64_t);
   read_pos_in_sample_records_ = pos;
   if ((sample_type_ & PERF_SAMPLE_TIME) && attr.sample_id_all) {
     mask = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_CPU | PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_ID;
-    time_rpos_in_non_sample_records_ =
-        (__builtin_popcountll(sample_type_ & mask) + 1) * sizeof(uint64_t);
+    time_rpos_in_non_sample_records_ = (std::popcount(sample_type_ & mask) + 1) * sizeof(uint64_t);
   }
 }
 
@@ -144,7 +155,8 @@ size_t RecordParser::GetTimePos(const perf_event_header& header) const {
 }
 
 size_t RecordParser::GetStackSizePos(
-    const std::function<void(size_t, size_t, void*)>& read_record_fn) const {
+    const std::function<void(size_t, size_t, void*)>& read_record_fn,
+    uint64_t sample_regs_user) const {
   size_t pos = read_pos_in_sample_records_;
   if (sample_type_ & PERF_SAMPLE_READ) {
     uint64_t nr = 1;
@@ -176,7 +188,8 @@ size_t RecordParser::GetStackSizePos(
   if (sample_type_ & PERF_SAMPLE_REGS_USER) {
     uint64_t abi;
     read_record_fn(pos, sizeof(abi), &abi);
-    pos += (1 + (abi == 0 ? 0 : sample_regs_count_)) * sizeof(uint64_t);
+    size_t sample_regs_count = std::popcount(sample_regs_user);
+    pos += (1 + (abi == 0 ? 0 : sample_regs_count)) * sizeof(uint64_t);
   }
   return (sample_type_ & PERF_SAMPLE_STACK_USER) ? pos : 0;
 }
@@ -184,6 +197,7 @@ size_t RecordParser::GetStackSizePos(
 KernelRecordReader::KernelRecordReader(EventFd* event_fd) : event_fd_(event_fd) {
   size_t buffer_size;
   buffer_ = event_fd_->GetMappedBuffer(buffer_size);
+  CHECK(IsPowerOfTwo(buffer_size)) << "buffer_size is not power of 2: " << buffer_size;
   buffer_mask_ = buffer_size - 1;
 }
 
@@ -254,9 +268,6 @@ RecordReadThread::RecordReadThread(size_t record_buffer_size, const perf_event_a
       // max_size_per_second is based on the ETM data generation rate from ETR-based ETM events.
       etm_data_rate_limiter_(aux_buffer_size * 1000 / etm_flush_interval.count(),
                              etm_flush_interval, GetSystemClock()) {
-  if (attr.sample_type & PERF_SAMPLE_STACK_USER) {
-    stack_size_in_sample_record_ = attr.sample_stack_user;
-  }
   record_buffer_low_level_ = std::min(record_buffer_size / 4, kDefaultLowBufferLevel);
   record_buffer_critical_level_ = std::min(record_buffer_size / 6, kDefaultCriticalBufferLevel);
   LOG(VERBOSE) << "user buffer size = " << record_buffer_size
@@ -342,7 +353,18 @@ std::unique_ptr<Record> RecordReadThread::GetRecord() {
   record_buffer_.MoveToNextRecord();
   char* p = record_buffer_.GetCurrentRecord();
   if (p != nullptr) {
-    std::unique_ptr<Record> r = ReadRecordFromBuffer(attr_, p, record_buffer_.BufferEnd());
+    const perf_event_attr* attr = &attr_;
+    perf_event_header* header = reinterpret_cast<perf_event_header*>(p);
+    if (header->type == PERF_RECORD_SAMPLE) {
+      size_t id_pos = record_parser_.GetEventIdPosInSampleRecord();
+      if (id_pos != 0 && id_pos + sizeof(uint64_t) <= header->size) {
+        uint64_t event_id = *reinterpret_cast<uint64_t*>(p + id_pos);
+        auto it = event_id_to_attr_.find(event_id);
+        CHECK(it != event_id_to_attr_.end()) << "Can't find attr for event_id " << event_id;
+        attr = &it->second;
+      }
+    }
+    std::unique_ptr<Record> r = ReadRecordFromBuffer(*attr, p, record_buffer_.BufferEnd());
     CHECK(r);
     if (r->type() == PERF_RECORD_AUXTRACE) {
       auto auxtrace = static_cast<AuxTraceRecord*>(r.get());
@@ -416,9 +438,17 @@ bool RecordReadThread::HandleCmd(IOEventLoop& loop) {
   return true;
 }
 
-bool RecordReadThread::HandleAddEventFds(IOEventLoop& loop,
-                                         const std::vector<EventFd*>& event_fds) {
+bool RecordReadThread::HandleAddEventFds(IOEventLoop& loop, std::vector<EventFd*>& event_fds) {
   std::unordered_map<int, EventFd*> cpu_map;
+  // Buffers are created only for the first event on every CPU, and since AuxBuffers are not shared,
+  // the ones that require AuxBuffer need to come first.
+  // Sort the events to fulfill this requirement.
+  auto comp = [](const EventFd* fd1, const EventFd* fd2) {
+    bool fd1_needs_aux = IsEtmEventName(fd1->EventName()) || IsSpeEventName(fd1->EventName());
+    bool fd2_needs_aux = IsEtmEventName(fd2->EventName()) || IsSpeEventName(fd2->EventName());
+    return (fd1_needs_aux && !fd2_needs_aux);
+  };
+  std::sort(event_fds.begin(), event_fds.end(), comp);
   for (size_t pages = max_mmap_pages_; pages >= min_mmap_pages_; pages >>= 1) {
     bool success = true;
     bool report_error = pages == min_mmap_pages_;
@@ -429,21 +459,24 @@ bool RecordReadThread::HandleAddEventFds(IOEventLoop& loop,
           success = false;
           break;
         }
-        if (IsEtmEventName(fd->EventName())) {
+        if (IsEtmEventName(fd->EventName()) || IsSpeEventName(fd->EventName())) {
           if (!fd->CreateAuxBuffer(aux_buffer_size_, report_error)) {
             fd->DestroyMappedBuffer();
             success = false;
             break;
           }
-          has_etm_events_ = true;
-          // Ideally we only need to periodically disable and enable event fds to flush ETM data
-          // for ETR. Because TRBE has an interrupt to move ETM data automatically on buffer
-          // overflow. However, TRBE driver lacks a patch of handling CPU idle. As a result, TRBE
-          // can lose power in CPU idle, and we can no longer get ETM data after that. So before
-          // the kernel patch is available (which is currently in review in
-          // https://lists.infradead.org/pipermail/linux-arm-kernel/2025-May/1028966.html), we need
-          // a workaround to also periodically disable and enable event fds for TRBE.
-          etm_with_etr_fds_.push_back(fd);
+          has_aux_events_ = true;
+          if (IsEtmEventName(fd->EventName())) {
+            // Ideally we only need to periodically disable and enable event fds to flush ETM data
+            // for ETR. Because TRBE has an interrupt to move ETM data automatically on buffer
+            // overflow. However, TRBE driver lacks a patch of handling CPU idle. As a result, TRBE
+            // can lose power in CPU idle, and we can no longer get ETM data after that. So before
+            // the kernel patch is available (which is currently in review in
+            // https://lists.infradead.org/pipermail/linux-arm-kernel/2025-May/1028966.html), we
+            // need a workaround to also periodically disable and enable event fds for TRBE.
+            etm_with_etr_fds_.push_back(fd);
+            has_etm_events_ = true;
+          }
         }
         cpu_map[fd->Cpu()] = fd;
       } else {
@@ -482,6 +515,9 @@ bool RecordReadThread::HandleAddEventFds(IOEventLoop& loop,
         return false;
       }
     }
+  }
+  for (EventFd* fd : event_fds) {
+    event_id_to_attr_[fd->Id()] = fd->attr();
   }
   return true;
 }
@@ -572,7 +608,19 @@ void RecordReadThread::PushRecordToRecordBuffer(KernelRecordReader* kernel_recor
       return;
     }
   }
-  if (header.type == PERF_RECORD_SAMPLE && stack_size_in_sample_record_ > 1024) {
+  const perf_event_attr* attr = &attr_;
+  if (header.type == PERF_RECORD_SAMPLE) {
+    uint64_t event_id;
+    size_t id_pos = record_parser_.GetEventIdPosInSampleRecord();
+    if (id_pos != 0) {
+      kernel_record_reader->ReadRecord(id_pos, sizeof(uint64_t), &event_id);
+      auto it = event_id_to_attr_.find(event_id);
+      CHECK(it != event_id_to_attr_.end()) << "Can't find attr for event_id " << event_id;
+      attr = &it->second;
+    }
+  }
+
+  if (header.type == PERF_RECORD_SAMPLE && attr->sample_stack_user > 1024) {
     size_t free_size = record_buffer_.GetFreeSize();
     if (free_size < record_buffer_critical_level_) {
       // When the free size in record buffer is below critical level, drop sample records to save
@@ -580,17 +628,18 @@ void RecordReadThread::PushRecordToRecordBuffer(KernelRecordReader* kernel_recor
       stat_.userspace_lost_samples++;
       return;
     }
-    size_t stack_size_limit = stack_size_in_sample_record_;
+    size_t stack_size_limit = attr->sample_stack_user;
     if (free_size < record_buffer_low_level_) {
       // When the free size in record buffer is below low level, truncate the stack data in sample
       // records to 1K. This makes the unwinder unwind only part of the callchains, but hopefully
       // the call chain joiner can complete the callchains.
       stack_size_limit = 1024;
     }
-    size_t stack_size_pos =
-        record_parser_.GetStackSizePos([&](size_t pos, size_t size, void* dest) {
+    size_t stack_size_pos = record_parser_.GetStackSizePos(
+        [&](size_t pos, size_t size, void* dest) {
           return kernel_record_reader->ReadRecord(pos, size, dest);
-        });
+        },
+        attr->sample_regs_user);
     uint64_t stack_size;
     kernel_record_reader->ReadRecord(stack_size_pos, sizeof(stack_size), &stack_size);
     if (stack_size > 0) {
@@ -664,7 +713,7 @@ void RecordReadThread::PushRecordToRecordBuffer(KernelRecordReader* kernel_recor
 }
 
 void RecordReadThread::ReadAuxDataFromKernelBuffer(bool* has_data) {
-  if (!has_etm_events_) {
+  if (!has_aux_events_) {
     return;
   }
   for (auto& reader : kernel_record_readers_) {
@@ -707,9 +756,9 @@ void RecordReadThread::ReadAuxDataFromKernelBuffer(bool* has_data) {
 
 bool RecordReadThread::SendDataNotificationToMainThread() {
   if (has_etm_events_) {
-    // For ETM recording, the default buffer size is large enough to hold ETM data for several
-    // seconds. To reduce impact of processing ETM data (especially when --decode-etm is used),
-    // delay processing ETM data until the buffer is half full.
+    // For ETM recording, the default buffer size is large enough to hold ETM data for
+    // several seconds. To reduce impact of processing ETM data (especially when --decode-etm is
+    // used), delay processing ETM data until the buffer is half full.
     if (record_buffer_.GetFreeSize() >= record_buffer_.size() / 2) {
       return true;
     }

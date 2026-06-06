@@ -21,6 +21,7 @@
 
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <string>
 
 #include <android-base/expected.h>
@@ -83,6 +84,10 @@ bool ETMPerCpu::IsCycAccSupported() const {
   return GetBits(trcidr0, 7, 7);
 }
 
+bool ETMPerCpu::IsRetStackSupported() const {
+  return GetBits(trcidr0, 9, 9);
+}
+
 bool ETMPerCpu::IsEnabled() const {
   return GetBits(trcauthstatus, 0, 3) == 0xc;
 }
@@ -106,9 +111,14 @@ void ETMRecorder::BuildEventTypes(std::set<EventType>& event_types) {
   if (etm_event_type == -1) {
     return;
   }
-  event_types.emplace("cs-etm", etm_event_type, 0, "Coresight ETM instruction tracing", "arm");
-  event_types.emplace("cs-etm/@tmc_etr0/", etm_event_type, 0,
-                      "Coresight ETM instruction tracing (via ETR)", "arm");
+  event_types.emplace("cs-etm", etm_event_type, 0, 0, 0, "Coresight ETM instruction tracing",
+                      "arm");
+  if (CheckSinkSupport() && !etr_sink_configs_.empty()) {
+    for (const auto& sink_name : std::views::keys(etr_sink_configs_)) {
+      event_types.emplace("cs-etm/@" + sink_name + "/", etm_event_type, 0, 0, 0,
+                          "Coresight ETM instruction tracing (via " + sink_name + ")", "arm");
+    }
+  }
 }
 
 bool ETMRecorder::IsETMDriverAvailable() {
@@ -134,7 +144,7 @@ expected<bool, std::string> ETMRecorder::CheckEtmSupport(bool need_etr) {
     }
   }
   bool has_sink = CheckSinkSupport();
-  if (!has_sink || (need_etr && !has_etr_sink)) {
+  if (!has_sink || (need_etr && etr_sink_configs_.empty())) {
     // Trigger a manual ETR probe under the following two cases:
     // 1. No ETR or TRBE sinks were found.
     // 2. An ETR sink is required but no ETR sinks were found.
@@ -145,7 +155,7 @@ expected<bool, std::string> ETMRecorder::CheckEtmSupport(bool need_etr) {
     }
     usleep(200000);  // Wait for 200ms.
     has_sink = CheckSinkSupport();
-    if (need_etr && !has_etr_sink) {
+    if (need_etr && etr_sink_configs_.empty()) {
       return unexpected("can't find etr device, which moves etm data to memory");
     }
   }
@@ -160,6 +170,19 @@ bool ETMRecorder::ReadEtmInfo() {
   int contextid_value;
   use_contextid2_ = ReadValueInEtmDir("/format/contextid", &contextid_value, false, "config:") &&
                     contextid_value == ETM_OPT_CTXTID2;
+
+  std::string timestamp_format;
+  int ts_lsb, ts_msb;
+  android::base::ReadFileToString(ETM_DIR + "/format/timestamp", &timestamp_format);
+  if (sscanf(timestamp_format.c_str(), "config:%d-%d", &ts_lsb, &ts_msb) == 2) {
+    timestamp_format_bit_ = ts_lsb;
+    timestamp_format_mask_ = ((uint64_t(1) << (ts_msb + 1)) - 1) >> ts_lsb;
+  } else {
+    // Fallback values for old systems that do not support setting the
+    // timestamp interval.
+    timestamp_format_mask_ = 0x1;
+    timestamp_format_bit_ = ETM_OPT_TS;
+  }
 
   std::vector<int> online_cpus = GetOnlineCpus();
   for (const auto& name : GetEntriesInDir(ETM_DIR)) {
@@ -189,15 +212,14 @@ bool ETMRecorder::ReadEtmInfo() {
 }
 
 bool ETMRecorder::CheckSinkSupport() {
-  has_etr_sink = false;
   has_trbe_sink = false;
-  etr_sink_config_ = 0;
   trbe_supported_cpus_.clear();
-
+  etr_sink_configs_.clear();
   for (const auto& name : GetEntriesInDir(ETM_DIR + "sinks")) {
     if (name.find("etr") != -1) {
-      if (ReadValueInEtmDir("sinks/" + name, &etr_sink_config_)) {
-        has_etr_sink = true;
+      uint32_t etr_sink_config = 0;
+      if (ReadValueInEtmDir("sinks/" + name, &etr_sink_config)) {
+        etr_sink_configs_[name] = etr_sink_config;
       }
     } else if (name.find("trbe") != -1) {
       int cpu;
@@ -207,21 +229,48 @@ bool ETMRecorder::CheckSinkSupport() {
       }
     }
   }
-  return has_trbe_sink || has_etr_sink;
+  return has_trbe_sink || !etr_sink_configs_.empty();
 }
 
-void ETMRecorder::SetEtmPerfEventAttr(const EventType& event_type, perf_event_attr& attr) {
+static std::string ExtractETRName(const std::string& event_name) {
+  // Parse "tmc_etr0" from "cs-etm/@tmc_etr0/".
+  auto start = event_name.find("/@");
+  if (start != std::string::npos) {
+    start += 2;
+    auto end = event_name.find("/", start);
+    if (end != std::string::npos) {
+      return event_name.substr(start, end - start);
+    }
+  }
+  return "";
+}
+
+bool ETMRecorder::SetEtmPerfEventAttr(const EventType& event_type, perf_event_attr& attr) {
   CHECK(etm_supported_);
   BuildEtmConfig();
   attr.config = etm_event_config_;
-  if (has_trbe_sink && event_type.name.find("@tmc_etr0") == std::string::npos) {
-    // When TRBE is present and user doesn't explicitly choose ETR, let the driver choose the most
-    // suitable configuration.
-    attr.config2 = 0;
+  std::string etr_name = ExtractETRName(event_type.name);
+  if (!etr_name.empty()) {
+    // User explicitly chooses an ETR.
+    auto it = etr_sink_configs_.find(etr_name);
+    if (it == etr_sink_configs_.end()) {
+      LOG(ERROR) << "Unable to find etr sink for " << event_type.name;
+      return false;
+    }
+    attr.config2 = it->second;
   } else {
-    attr.config2 = etr_sink_config_;
+    // User doesn't explicitly choose an ETR.
+    if (has_trbe_sink) {
+      // Prefer using TRBE if it is available.
+      attr.config2 = 0;
+    } else {
+      // Use the first ETR sink.
+      CHECK(!etr_sink_configs_.empty());
+      attr.config2 = etr_sink_configs_.begin()->second;
+    }
   }
   attr.config3 = cc_threshold_config_;
+  return true;
 }
 
 void ETMRecorder::BuildEtmConfig() {
@@ -241,7 +290,16 @@ void ETMRecorder::BuildEtmConfig() {
         ts_supported &= p.second.IsTimestampSupported();
       }
       if (ts_supported) {
-        etm_event_config_ |= 1ULL << ETM_OPT_TS;
+        if ((timestamp_interval_ & timestamp_format_mask_) != timestamp_interval_) {
+          LOG(WARNING) << "requested timestamp interval " << timestamp_interval_
+                       << " does not fit into config register (mask: " << timestamp_format_mask_
+                       << ")";
+          // Possibly an old kernel that does not support setting the interval. Fall back to a
+          // value of 1, as 0 would disable timestamps overall.
+          timestamp_interval_ = 1;
+        }
+        etm_event_config_ |= (timestamp_interval_ & timestamp_format_mask_)
+                             << timestamp_format_bit_;
         etm_config_reg_ |= 1U << ETM4_CFG_BIT_TS;
       }
     }
@@ -253,11 +311,24 @@ void ETMRecorder::BuildEtmConfig() {
       }
       if (cycles_supported) {
         etm_event_config_ |= 1ULL << ETM_OPT_CYCACC;
-        etm_config_reg_ |= 1U << ETM4_CFG_BIT_CCI;
+        etm_config_reg_ |= 1U << ETM4_CFG_BIT_CYCACC;
 
         if (cycle_threshold_) {
           cc_threshold_config_ |= cycle_threshold_;
         }
+      }
+    }
+
+    if (use_retstack_) {
+      bool retstack_supported = true;
+      for (auto& p : etm_info_) {
+        retstack_supported &= p.second.IsRetStackSupported();
+      }
+      if (retstack_supported) {
+        etm_event_config_ |= 1ULL << ETM_OPT_RETSTK;
+        etm_config_reg_ |= 1U << ETM4_CFG_BIT_RETSTK;
+      } else {
+        LOG(WARNING) << "return stack optimization won't be enabled due to unsupported core";
       }
     }
   }
@@ -310,6 +381,10 @@ void ETMRecorder::SetRecordTimestamp(bool record) {
   record_timestamp_ = record;
 }
 
+void ETMRecorder::SetTimestampInterval(size_t interval) {
+  timestamp_interval_ = interval;
+}
+
 void ETMRecorder::SetRecordCycles(bool record) {
   record_cycles_ = record;
 }
@@ -323,6 +398,10 @@ bool ETMRecorder::IsUsingTRBE(const perf_event_attr& attr, int cpu) const {
     return false;
   }
   return trbe_supported_cpus_.find(cpu) != trbe_supported_cpus_.end();
+}
+
+void ETMRecorder::SetUseRetStack(bool use) {
+  use_retstack_ = use;
 }
 
 }  // namespace simpleperf

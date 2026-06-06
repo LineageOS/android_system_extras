@@ -117,9 +117,50 @@ TEST(utils, LineReader) {
 }
 
 // @CddTest = 6.1/C-0-2
+TEST(utils, OneTimeFreeAllocator) {
+  OneTimeFreeAllocator allocator(1024);
+  const char* s1 = allocator.AllocateString("hello");
+  ASSERT_STREQ(s1, "hello");
+  const char* s2 = allocator.AllocateString(std::string(1000, 'a'));
+  ASSERT_EQ(strlen(s2), 1000);
+  const char* s3 = allocator.AllocateString("world");
+  ASSERT_STREQ(s3, "world");
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(utils, OneTimeFreeAllocator_overflow) {
+  OneTimeFreeAllocator allocator(1024);
+  // Test with a size that would cause overflow if size_t wraps.
+  // We use a large size that is still somewhat manageable or just test the logic.
+  // Since we can't easily allocate SIZE_MAX, we check if a large size > unit_size_ works.
+  std::string long_string(2000, 'a');
+  const char* s = allocator.AllocateString(long_string);
+  ASSERT_EQ(strlen(s), 2000);
+  ASSERT_EQ(s[0], 'a');
+  ASSERT_EQ(s[1999], 'a');
+}
+
+// @CddTest = 6.1/C-0-2
 TEST(utils, ReadableCount) {
   ASSERT_EQ(ReadableCount(0), "0");
   ASSERT_EQ(ReadableCount(204), "204");
   ASSERT_EQ(ReadableCount(1000), "1,000");
   ASSERT_EQ(ReadableCount(123456789), "123,456,789");
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(utils, BitsToString) {
+  // Verifies correct behavior for an empty vector.
+  ASSERT_EQ(BitsToString({}), "0b");
+
+  // Verifies correct behavior for a single bit.
+  ASSERT_EQ(BitsToString({true}), "0b1");
+  ASSERT_EQ(BitsToString({false}), "0b0");
+
+  // Verifies that bits are appended in reverse order (from rbegin to rend).
+  ASSERT_EQ(BitsToString({true, false}), "0b01");
+  ASSERT_EQ(BitsToString({false, true}), "0b10");
+
+  // Verifies correct behavior for a longer sequence.
+  ASSERT_EQ(BitsToString({true, false, true, false, true}), "0b10101");
 }

@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
+#include <fcntl.h>
 #include <inttypes.h>
 #include <libgen.h>
 #include <signal.h>
+#include <stdio.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/utsname.h>
@@ -25,6 +27,7 @@
 #include <chrono>
 #include <filesystem>
 #include <optional>
+#include <print>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -57,6 +60,7 @@
 #include "OfflineUnwinder.h"
 #include "ProbeEvents.h"
 #include "RecordFilter.h"
+#include "SPERecorder.h"
 #include "cmd_record_impl.h"
 #include "command.h"
 #include "environment.h"
@@ -301,16 +305,18 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 "--addr-filter filter_str1,filter_str2,...\n"
 "                Provide address filters for cs-etm instruction tracing.\n"
 "                filter_str accepts below formats:\n"
-"                  'filter  <addr-range>'  -- trace instructions in a range\n"
+"                  'filter <addr-range>'   -- trace instructions in a range\n"
 "                  'start <addr>'          -- start tracing when ip is <addr>\n"
 "                  'stop <addr>'           -- stop tracing when ip is <addr>\n"
 "                <addr-range> accepts below formats:\n"
-"                  <file_path>                            -- code sections in a binary file\n"
-"                  <vaddr_start>-<vaddr_end>@<file_path>  -- part of a binary file\n"
-"                  <kernel_addr_start>-<kernel_addr_end>  -- part of kernel space\n"
+"                  <file_path>                             -- the whole binary or apk file\n"
+"                  <vaddr_start>-<vaddr_end>@<binary_path> -- part of a binary file\n"
+"                  <offset_start>-<offset_end>@<apk_path>  -- part of an apk file\n"
+"                  <kernel_addr_start>-<kernel_addr_end>   -- part of kernel space\n"
 "                <addr> accepts below formats:\n"
-"                  <vaddr>@<file_path>      -- virtual addr in a binary file\n"
-"                  <kernel_addr>            -- a kernel address\n"
+"                  <vaddr>@<binary_path>   -- virtual addr in a binary file\n"
+"                  <offset>@<apk_path>     -- file offset in an apk file\n"
+"                  <kernel_addr>           -- a kernel address\n"
 "                Examples:\n"
 "                  'filter 0x456-0x480@/system/lib/libc.so'\n"
 "                  'start 0x456@/system/lib/libc.so,stop 0x480@/system/lib/libc.so'\n"
@@ -322,12 +328,19 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 "--binary binary_name             Used with --decode-etm to only generate data for binaries\n"
 "                                 matching binary_name regex.\n"
 "--record-timestamp               Generate timestamp packets in ETM stream.\n"
+"--timestamp-interval <interval>  Set interval of timestamps in ETM stream.\n"
 "--record-cycles                  Generate cycle count packets in ETM stream.\n"
 "--cycle-threshold <threshold>    Set cycle count counter threshold for ETM cycle count packets.\n"
+"--use-ret-stack                  Enable return stack optimization in ETM stream. This reduces\n"
+"                                 the size of the generated trace, but is not compatible with\n"
+"                                 branch lists.\n"
 "--etm-flush-interval <interval>  Set the interval between ETM data flushes from the ETR buffer\n"
 "                                 to the perf event buffer (in milliseconds). Default is 100 ms.\n"
 "\n"
 "Other options:\n"
+"--background                  Run simpleperf in the background. Print simpleperf's pid and exit.\n"
+"                              Useful for profiling long-running services or when you don't want\n"
+"                              to block the terminal.\n"
 "--exit-with-parent            Stop recording when the thread starting simpleperf dies.\n"
 "--use-cmd-exit-code           Exit with the same exit code as the monitored cmdline.\n"
 "--start_profiling_fd fd_no    After starting profiling, write \"STARTED\" to\n"
@@ -365,7 +378,8 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
         allow_callchain_joiner_(true),
         callchain_joiner_min_matching_nodes_(1u),
         last_record_timestamp_(0u),
-        record_filter_(thread_tree_) {
+        record_filter_(thread_tree_),
+        background_(false) {
     // If we run `adb shell simpleperf record xxx` and stop profiling by ctrl-c, adb closes
     // sockets connecting simpleperf. After that, simpleperf will receive SIGPIPE when writing
     // to stdout/stderr, which is a problem when we use '--app' option. So ignore SIGPIPE to
@@ -388,6 +402,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   bool PrepareRecording(Workload* workload);
   bool DoRecording(Workload* workload);
   bool PostProcessRecording(const std::vector<std::string>& args);
+  bool ForkBackgroundProcess(int* exit_code);
   // pre recording functions
   bool TraceOffCpu();
   bool SetEventSelectionFlags();
@@ -424,7 +439,6 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   bool DumpDebugUnwindFeature(const std::unordered_set<Dso*>& dso_set);
   void CollectHitFileInfo(const SampleRecord& r, std::unordered_set<Dso*>* dso_set);
   bool DumpETMBranchListFeature();
-  bool DumpInitMapFeature();
 
   bool system_wide_collection_;
   uint64_t branch_sampling_;
@@ -483,7 +497,6 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   RecordFilter record_filter_;
 
   std::optional<MapRecordReader> map_record_reader_;
-  std::optional<MapRecordThread> map_record_thread_;
 
   std::unordered_map<std::string, std::string> extra_meta_info_;
   bool use_cmd_exit_code_ = false;
@@ -494,6 +507,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   std::chrono::milliseconds etm_flush_interval_{kDefaultEtmDataFlushIntervalInMs};
 
   size_t compression_level_ = 0;
+  bool background_;
 };
 
 std::string RecordCommand::LongHelpString() const {
@@ -507,14 +521,14 @@ std::string RecordCommand::LongHelpString() const {
   }
   std::string buffer_size_str;
   if (process_buffer_size == system_wide_buffer_size) {
-    buffer_size_str = android::base::StringPrintf("%" PRIu64 "M", process_buffer_size);
+    buffer_size_str = std::format("{}M", process_buffer_size);
   } else {
-    buffer_size_str =
-        android::base::StringPrintf("%" PRIu64 "M for process recording and %" PRIu64
-                                    "M\n                                 for system wide recording",
-                                    process_buffer_size, system_wide_buffer_size);
+    buffer_size_str = std::format(
+        "{}M for process recording and {}M\n"
+        "                                 for system wide recording",
+        process_buffer_size, system_wide_buffer_size);
   }
-  return android::base::StringPrintf(long_help_string_.c_str(), buffer_size_str.c_str());
+  return std::vformat(long_help_string_, std::make_format_args(buffer_size_str));
 }
 
 void RecordCommand::Run(const std::vector<std::string>& args, int* exit_code) {
@@ -530,6 +544,9 @@ void RecordCommand::Run(const std::vector<std::string>& args, int* exit_code) {
   std::vector<std::string> workload_args;
   ProbeEvents probe_events(event_selection_set_);
   if (!ParseOptions(args, &workload_args, probe_events)) {
+    return;
+  }
+  if (background_ && ForkBackgroundProcess(exit_code)) {
     return;
   }
   if (!AdjustPerfEventLimit()) {
@@ -577,6 +594,32 @@ void RecordCommand::Run(const std::vector<std::string>& args, int* exit_code) {
   }
 }
 
+bool RecordCommand::ForkBackgroundProcess(int* exit_code) {
+  pid_t pid = fork();
+  if (pid == -1) {
+    PLOG(ERROR) << "fork() failed";
+    *exit_code = 1;
+    return true;
+  }
+  if (pid != 0) {
+    // In the parent process.
+    std::println("{}", pid);
+    *exit_code = 0;
+    return true;
+  }
+  // In the child process.
+  signal(SIGHUP, SIG_IGN);
+  setsid();
+  int null_fd = open("/dev/null", O_RDWR);
+  if (null_fd != -1) {
+    dup2(null_fd, STDIN_FILENO);
+    dup2(null_fd, STDOUT_FILENO);
+    dup2(null_fd, STDERR_FILENO);
+    close(null_fd);
+  }
+  return false;
+}
+
 bool RecordCommand::PrepareRecording(Workload* workload) {
   // 1. Prepare in other modules.
   PrepareVdsoFile();
@@ -584,8 +627,8 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
   // 2. Add default event type.
   if (event_selection_set_.empty()) {
     std::string event_type = default_measured_event_type;
-    if (GetTargetArch() == ARCH_X86_32 || GetTargetArch() == ARCH_X86_64 ||
-        GetTargetArch() == ARCH_RISCV64) {
+    if (GetTargetArch() == ArchType::X86_32 || GetTargetArch() == ArchType::X86_64 ||
+        GetTargetArch() == ArchType::RISCV64) {
       // Emulators may not support hardware events. So switch to cpu-clock when cpu-cycles isn't
       // available.
       if (!IsHardwareEventSupported()) {
@@ -614,8 +657,9 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
     return false;
   }
   if (!add_counters_.empty()) {
-    if (child_inherit_) {
-      LOG(ERROR) << "--no-inherit is needed when using --add-counter.";
+    if (auto version = GetKernelVersion();
+        child_inherit_ && !(version && version.value() >= std::make_pair(6, 12))) {
+      LOG(ERROR) << "--no-inherit is needed when using --add-counter on kernels <6.12.";
       return false;
     }
     if (!event_selection_set_.AddCounters(add_counters_)) {
@@ -655,7 +699,8 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
   } else {
     need_to_check_targets = true;
   }
-  if (delay_in_ms_ != 0 || event_selection_set_.HasAuxTrace()) {
+  if (delay_in_ms_ != 0 ||
+      (event_selection_set_.HasAuxTrace() && !event_selection_set_.IsEnabledOnExec())) {
     event_selection_set_.SetEnableCondition(false, false);
   }
 
@@ -689,9 +734,9 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
     }
     record_buffer_size = default_size.value();
   }
-  if (!event_selection_set_.MmapEventFiles(mmap_page_range_.first, mmap_page_range_.second,
-                                           aux_buffer_size_, record_buffer_size,
-                                           allow_truncating_samples_, exclude_perf_)) {
+  if (!event_selection_set_.MmapEventFiles(
+          mmap_page_range_.first, mmap_page_range_.second, aux_buffer_size_, record_buffer_size,
+          allow_truncating_samples_, exclude_perf_, etm_flush_interval_)) {
     return false;
   }
   auto callback = std::bind(&RecordCommand::ProcessRecord, this, std::placeholders::_1);
@@ -779,9 +824,9 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
     }
   }
   if (event_selection_set_.HasAuxTrace()) {
-    // ETM events can only be enabled successfully after MmapEventFiles().
+    // Events with aux trace can only be enabled successfully after MmapEventFiles().
     if (delay_in_ms_ == 0 && !event_selection_set_.IsEnabledOnExec()) {
-      if (!event_selection_set_.EnableETMEvents()) {
+      if (!event_selection_set_.SetEnableEvents(true)) {
         return false;
       }
     }
@@ -810,8 +855,8 @@ bool RecordCommand::DoRecording(Workload* workload) {
     start_profiling_fd_.reset();
   }
   if (stdio_controls_profiling_) {
-    printf("started\n");
-    fflush(stdout);
+    std::println("started");
+    std::fflush(stdout);
   }
   if (!event_selection_set_.GetIOEventLoop()->RunLoop()) {
     return false;
@@ -904,8 +949,9 @@ bool RecordCommand::PostProcessRecording(const std::vector<std::string>& args) {
       LOG(INFO) << "Aux data lost in user space: " << ReadableCount(record_stat.lost_aux_data_size)
                 << ", consider increasing userspace buffer size(--user-buffer-size).";
     }
-    report_compression_stat();
-  } else {
+    if (!event_selection_set_.HasSampleEvent()) report_compression_stat();
+  }
+  if (event_selection_set_.HasSampleEvent()) {
     // Here we report all lost records as samples. This isn't accurate. Because records like
     // MmapRecords are not samples. But It's easier for users to understand.
     size_t userspace_lost_samples =
@@ -985,6 +1031,7 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
                                  ProbeEvents& probe_events) {
   OptionValueMap options;
   std::vector<std::pair<OptionName, OptionValue>> ordered_options;
+  bool spe_event_present = false;
 
   if (!PreprocessOptions(args, GetRecordCmdOptionFormats(), &options, &ordered_options,
                          non_option_args)) {
@@ -1028,6 +1075,8 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     }
     aux_buffer_size_ = static_cast<size_t>(v);
   }
+
+  background_ = options.PullBoolValue("--background");
 
   if (options.PullValue("-b")) {
     branch_sampling_ = branch_sampling_type_map["any"];
@@ -1081,6 +1130,11 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     recorder.SetRecordCycles(true);
   }
 
+  if (options.PullBoolValue("--use-ret-stack")) {
+    ETMRecorder& recorder = ETMRecorder::GetInstance();
+    recorder.SetUseRetStack(true);
+  }
+
   if (!options.PullUintValue("--delay", &delay_in_ms_)) {
     return false;
   }
@@ -1089,6 +1143,12 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   if (options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
     ETMRecorder& recorder = ETMRecorder::GetInstance();
     recorder.SetCycleThreshold(cyc_threshold);
+  }
+
+  size_t ts_interval = 1;
+  if (options.PullUintValue("--timestamp-interval", &ts_interval, 0, 15)) {
+    ETMRecorder& recorder = ETMRecorder::GetInstance();
+    recorder.SetTimestampInterval(ts_interval);
   }
 
   if (!options.PullDoubleValue("--duration", &duration_in_sec_, 1e-9)) {
@@ -1321,6 +1381,17 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
         if (!probe_events.CreateProbeEventIfNotExist(event_type)) {
           return false;
         }
+#if defined(__aarch64__)
+        if (IsSpeEventName(event_type)) {
+          if (spe_event_present) {
+            LOG(ERROR) << "Only one SPE device can be used for record command!";
+            return false;
+          }
+          spe_event_present = true;
+          SPERecorder& recorder = SPERecorder::GetInstance();
+          event_type = recorder.ParseSpeTypes(event_type);
+        }
+#endif
         if (!event_selection_set_.AddEventType(event_type, check_event_type)) {
           return false;
         }
@@ -1362,7 +1433,7 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   }
 
   if (fp_callchain_sampling_) {
-    if (GetTargetArch() == ARCH_ARM) {
+    if (GetTargetArch() == ArchType::ARM) {
       LOG(WARNING) << "`--callgraph fp` option doesn't work well on arm architecture, "
                    << "consider using `-g` option or profiling on aarch64 architecture.";
     }
@@ -1379,8 +1450,9 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     return false;
   }
 
-  if (dump_symbols_ && can_dump_kernel_symbols_) {
+  if (dump_symbols_ && can_dump_kernel_symbols_ && !event_selection_set_.HasAuxTrace()) {
     // No need to dump kernel symbols as we will dump all required symbols.
+    // For Aux trace, we need kernel symbols to do address conversion for kernel modules.
     can_dump_kernel_symbols_ = false;
   }
   if (clockid_.empty()) {
@@ -1470,6 +1542,13 @@ bool RecordCommand::SetEventSelectionFlags() {
   if (clockid_ != "perf") {
     event_selection_set_.SetClockId(clockid_map[clockid_]);
   }
+  if (system_wide_collection_ && event_selection_set_.HasAuxTrace()) {
+    if (!IsSwitchRecordSupported()) {
+      LOG(WARNING) << "Kernel version is too low to get maps for system wide ETM recording";
+    }
+    // Enable switch records to know for which processes we should dump maps.
+    event_selection_set_.EnableSwitchRecord();
+  }
   return true;
 }
 
@@ -1546,25 +1625,13 @@ bool RecordCommand::DumpTracingData() {
 }
 
 bool RecordCommand::DumpMaps() {
-  if (system_wide_collection_) {
-    // For system wide recording:
-    //   If not aux tracing, only dump kernel maps. Maps of a process is dumped when needed (the
-    //   first time a sample hits that process).
-    //   If aux tracing with decoding etm data, the maps are dumped by etm_branch_list_generator.
-    //   If aux tracing without decoding etm data, we don't know which maps will be needed, so dump
-    //   all process maps. To reduce pre recording time, we dump process maps in map record thread
-    //   while recording.
-    if (event_selection_set_.HasAuxTrace() && !etm_branch_list_generator_) {
-      map_record_thread_.emplace(*map_record_reader_);
-      return true;
-    }
-    if (!event_selection_set_.ExcludeKernel()) {
-      return map_record_reader_->ReadKernelMaps();
-    }
-    return true;
-  }
   if (!event_selection_set_.ExcludeKernel() && !map_record_reader_->ReadKernelMaps()) {
     return false;
+  }
+  if (system_wide_collection_) {
+    // For system wide recording, maps of a process is dumped when needed. It happens the first time
+    // a sample or a SwitchCpuWideRecord (for ETM tracing) hits that process.
+    return true;
   }
   // Map from process id to a set of thread ids in that process.
   std::unordered_map<pid_t, std::unordered_set<pid_t>> process_map;
@@ -1632,8 +1699,11 @@ bool RecordCommand::ProcessRecord(Record* record) {
 }
 
 bool RecordCommand::DumpAuxTraceInfo() {
-  if (event_selection_set_.HasAuxTrace()) {
+  if (event_selection_set_.HasAuxTraceEtm()) {
     AuxTraceInfoRecord auxtrace_info = ETMRecorder::GetInstance().CreateAuxTraceInfoRecord();
+    return ProcessRecord(&auxtrace_info);
+  } else if (event_selection_set_.HasAuxTraceSpe()) {
+    AuxTraceInfoRecord auxtrace_info = SPERecorder::GetInstance().CreateAuxTraceInfoRecord();
     return ProcessRecord(&auxtrace_info);
   }
   return true;
@@ -1652,18 +1722,35 @@ bool RecordCommand::ShouldOmitRecord(Record* record) {
     // entries for unwinding, as in http://b/77236599. So it is better to remove
     // dalvik-jit-code-cache and other maps that only exist in memory.
     switch (record->type()) {
-      case PERF_RECORD_MMAP:
-        return MapOnlyExistInMemory(static_cast<MmapRecord*>(record));
-      case PERF_RECORD_MMAP2:
-        return MapOnlyExistInMemory(static_cast<Mmap2Record*>(record));
+      case PERF_RECORD_MMAP: {
+        if (MapOnlyExistInMemory(static_cast<MmapRecord*>(record))) {
+          return true;
+        }
+        break;
+      }
+      case PERF_RECORD_MMAP2: {
+        if (MapOnlyExistInMemory(static_cast<Mmap2Record*>(record))) {
+          return true;
+        }
+        break;
+      }
+    }
+  }
+  if (binary_name_regex_) {
+    // Remove unnecessary maps for ETM data. Only filter user-space maps based on binary name.
+    // Kernel maps are small enough to be always kept. User space maps should all use Mmap2Records.
+    if (record->type() == PERF_RECORD_MMAP2) {
+      const auto& r = static_cast<const Mmap2Record&>(*record);
+      if (!binary_name_regex_->ThreadUnsafeSearch(r.filename)) {
+        return true;
+      }
     }
   }
   return false;
 }
 
 bool RecordCommand::DumpMapsForRecord(Record* record) {
-  if (record->type() == PERF_RECORD_SAMPLE) {
-    pid_t pid = static_cast<SampleRecord*>(record)->tid_data.pid;
+  auto dump_maps_for_process = [&](pid_t pid) {
     if (dumped_processes_.find(pid) == dumped_processes_.end()) {
       // Dump map info and all thread names for that process.
       if (!map_record_reader_->ReadProcessMaps(pid, last_record_timestamp_)) {
@@ -1671,6 +1758,14 @@ bool RecordCommand::DumpMapsForRecord(Record* record) {
       }
       dumped_processes_.insert(pid);
     }
+    return true;
+  };
+  if (record->type() == PERF_RECORD_SAMPLE) {
+    pid_t pid = static_cast<SampleRecord*>(record)->tid_data.pid;
+    return dump_maps_for_process(pid);
+  } else if (record->type() == PERF_RECORD_SWITCH_CPU_WIDE) {
+    pid_t pid = static_cast<SwitchCpuWideRecord*>(record)->tid_data.pid;
+    return dump_maps_for_process(pid);
   }
   return true;
 }
@@ -1753,9 +1848,9 @@ bool RecordCommand::ProcessJITDebugInfo(std::vector<JITDebugInfo> debug_info,
     }
   }
   // We want to let samples see the most recent JIT maps generated before them, but no JIT maps
-  // generated after them. So process existing samples each time generating new JIT maps. We prefer
-  // to process samples after processing JIT maps. Because some of the samples may hit the new JIT
-  // maps, and we want to report them properly.
+  // generated after them. So process existing samples each time generating new JIT maps. We
+  // prefer to process samples after processing JIT maps. Because some of the samples may hit the
+  // new JIT maps, and we want to report them properly.
   if (sync_kernel_records && !event_selection_set_.SyncKernelBuffer()) {
     return false;
   }
@@ -1767,8 +1862,8 @@ bool RecordCommand::ProcessControlCmd(IOEventLoop* loop) {
   size_t line_length = 0;
   if (getline(&line, &line_length, stdin) == -1) {
     free(line);
-    // When the simpleperf Java API destroys the simpleperf process, it also closes the stdin pipe.
-    // So we may see EOF of stdin.
+    // When the simpleperf Java API destroys the simpleperf process, it also closes the stdin
+    // pipe. So we may see EOF of stdin.
     return loop->ExitLoop();
   }
   std::string cmd = android::base::Trim(line);
@@ -1782,8 +1877,8 @@ bool RecordCommand::ProcessControlCmd(IOEventLoop* loop) {
   } else {
     LOG(ERROR) << "unknown control cmd: " << cmd;
   }
-  printf("%s\n", result ? "ok" : "error");
-  fflush(stdout);
+  std::println("{}", result ? "ok" : "error");
+  std::fflush(stdout);
   return result;
 }
 
@@ -1864,8 +1959,8 @@ bool RecordCommand::UnwindRecord(SampleRecord& r) {
                                             r.GetValidStackSize(), &ips, &sps)) {
       return false;
     }
-    // The unwinding may fail if JIT debug info isn't the latest. In this case, read JIT debug info
-    // from the process and retry unwinding.
+    // The unwinding may fail if JIT debug info isn't the latest. In this case, read JIT debug
+    // info from the process and retry unwinding.
     if (jit_debug_reader_ && !post_unwind_ &&
         offline_unwinder_->IsCallChainBrokenForIncompleteJITDebugInfo()) {
       jit_debug_reader_->ReadProcess(r.tid_data.pid);
@@ -1915,9 +2010,9 @@ std::unique_ptr<RecordFileReader> RecordCommand::MoveRecordFile(const std::strin
   std::filesystem::rename(record_filename_, old_filename, ec);
   if (ec) {
     LOG(DEBUG) << "Failed to rename: " << ec.message();
-    // rename() fails on Android N x86 emulator, which uses kernel 3.10. Because rename() in bionic
-    // uses renameat2 syscall, which isn't support on kernel < 3.15. So add a fallback to mv
-    // command. The mv command can also work with other situations when rename() doesn't work.
+    // rename() fails on Android N x86 emulator, which uses kernel 3.10. Because rename() in
+    // bionic uses renameat2 syscall, which isn't support on kernel < 3.15. So add a fallback to
+    // mv command. The mv command can also work with other situations when rename() doesn't work.
     // So we'd like to keep it as a fallback to rename().
     if (!Workload::RunCmd({"mv", record_filename_, old_filename})) {
       return nullptr;
@@ -2049,18 +2144,7 @@ bool RecordCommand::DumpAdditionalFeatures(const std::vector<std::string>& args)
     }
   };
 
-  if (map_record_thread_) {
-    if (!map_record_thread_->Join()) {
-      return false;
-    }
-    // If not dumping build id, we only need to read kernel maps, to dump kernel module addresses
-    // in file feature section.
-    if (!map_record_thread_->ReadMapRecords(callback, !dump_build_id_)) {
-      return false;
-    }
-  }
-
-  // We don't need to read data section when recording ETM data and not need to dump build ids.
+  // We don't need to read data section when recording ETM/SPE data and not need to dump build ids.
   bool read_data_section = true;
   if (event_selection_set_.HasAuxTrace() && !dump_build_id_) {
     read_data_section = false;
@@ -2084,9 +2168,6 @@ bool RecordCommand::DumpAdditionalFeatures(const std::vector<std::string>& args)
     feature_count += 2;
   }
   if (etm_branch_list_generator_) {
-    feature_count++;
-  }
-  if (map_record_thread_) {
     feature_count++;
   }
   if (!record_file_writer_->BeginWriteFeatures(feature_count)) {
@@ -2134,9 +2215,6 @@ bool RecordCommand::DumpAdditionalFeatures(const std::vector<std::string>& args)
   if (etm_branch_list_generator_ && !DumpETMBranchListFeature()) {
     return false;
   }
-  if (map_record_thread_ && !DumpInitMapFeature()) {
-    return false;
-  }
 
   if (!record_file_writer_->EndWriteFeatures()) {
     return false;
@@ -2163,9 +2241,9 @@ bool RecordCommand::DumpBuildIdFeature() {
     }
   }
   if (event_selection_set_.HasAuxTrace()) {
-    // If [vdso]->GetDebugFilePath() exists, copy it to "./vdso.so". If it does exist, the build id
-    // of [vdso] was read out from it, and [vdso] itself was already added to the vector in the loop
-    // above.
+    // If [vdso]->GetDebugFilePath() exists, copy it to "./vdso.so". If it does exist, the build
+    // id of [vdso] was read out from it, and [vdso] itself was already added to the vector in the
+    // loop above.
     constexpr uint64_t force_64bit = (sizeof(size_t) == sizeof(uint64_t)) ? 1ULL << 32 : 1;
     Dso* vdso = thread_tree_.FindUserDsoOrNew("[vdso]", force_64bit);
     if (std::filesystem::exists(vdso->GetDebugFilePath())) {
@@ -2187,10 +2265,11 @@ bool RecordCommand::DumpBuildIdFeature() {
 
 bool RecordCommand::DumpFileFeature() {
   std::vector<Dso*> dso_v = thread_tree_.GetAllDsos();
-  // To parse ETM data for kernel modules, we need to dump memory address for kernel modules.
+  // To parse ETM/SPE data for kernel modules, we need to dump memory address for kernel modules.
   if (event_selection_set_.HasAuxTrace() && !event_selection_set_.ExcludeKernel()) {
     for (Dso* dso : dso_v) {
-      if (dso->type() == DSO_KERNEL_MODULE) {
+      // Some dsos might already have a dump id from samples.
+      if (dso->type() == DSO_KERNEL_MODULE && !dso->HasDumpId()) {
         dso->CreateDumpId();
       }
     }
@@ -2313,120 +2392,7 @@ bool RecordCommand::DumpETMBranchListFeature() {
                                            s.size());
 }
 
-bool RecordCommand::DumpInitMapFeature() {
-  if (!map_record_thread_->Join()) {
-    return false;
-  }
-  auto callback = [&](const char* data, size_t size) {
-    return record_file_writer_->WriteInitMapFeature(data, size);
-  };
-  return map_record_thread_->ReadMapRecordData(callback) &&
-         record_file_writer_->FinishWritingInitMapFeature();
-}
-
 }  // namespace
-
-static bool ConsumeStr(const char*& p, const char* s) {
-  if (strncmp(p, s, strlen(s)) == 0) {
-    p += strlen(s);
-    return true;
-  }
-  return false;
-}
-
-static bool ConsumeAddr(const char*& p, uint64_t* addr) {
-  errno = 0;
-  char* end;
-  *addr = strtoull(p, &end, 0);
-  if (errno == 0 && p != end) {
-    p = end;
-    return true;
-  }
-  return false;
-}
-
-// To reduce function length, not all format errors are checked.
-static bool ParseOneAddrFilter(const std::string& s, std::vector<AddrFilter>* filters) {
-  std::vector<std::string> args = android::base::Split(s, " ");
-  if (args.size() != 2) {
-    return false;
-  }
-
-  uint64_t addr1;
-  uint64_t addr2;
-  uint64_t off1;
-  uint64_t off2;
-  std::string path;
-
-  if (auto p = s.data(); ConsumeStr(p, "start") && ConsumeAddr(p, &addr1)) {
-    if (*p == '\0') {
-      // start <kernel_addr>
-      filters->emplace_back(AddrFilter::KERNEL_START, addr1, 0, "");
-      return true;
-    }
-    if (ConsumeStr(p, "@") && *p != '\0') {
-      // start <vaddr>@<file_path>
-      if (auto elf = ElfFile::Open(p); elf && elf->VaddrToOff(addr1, &off1) && Realpath(p, &path)) {
-        filters->emplace_back(AddrFilter::FILE_START, off1, 0, path);
-        return true;
-      }
-    }
-  }
-  if (auto p = s.data(); ConsumeStr(p, "stop") && ConsumeAddr(p, &addr1)) {
-    if (*p == '\0') {
-      // stop <kernel_addr>
-      filters->emplace_back(AddrFilter::KERNEL_STOP, addr1, 0, "");
-      return true;
-    }
-    if (ConsumeStr(p, "@") && *p != '\0') {
-      // stop <vaddr>@<file_path>
-      if (auto elf = ElfFile::Open(p); elf && elf->VaddrToOff(addr1, &off1) && Realpath(p, &path)) {
-        filters->emplace_back(AddrFilter::FILE_STOP, off1, 0, path);
-        return true;
-      }
-    }
-  }
-  if (auto p = s.data(); ConsumeStr(p, "filter") && ConsumeAddr(p, &addr1) && ConsumeStr(p, "-") &&
-                         ConsumeAddr(p, &addr2)) {
-    if (*p == '\0') {
-      // filter <kernel_addr_start>-<kernel_addr_end>
-      filters->emplace_back(AddrFilter::KERNEL_RANGE, addr1, addr2 - addr1, "");
-      return true;
-    }
-    if (ConsumeStr(p, "@") && *p != '\0') {
-      // filter <vaddr_start>-<vaddr_end>@<file_path>
-      if (auto elf = ElfFile::Open(p); elf && elf->VaddrToOff(addr1, &off1) &&
-                                       elf->VaddrToOff(addr2, &off2) && Realpath(p, &path)) {
-        filters->emplace_back(AddrFilter::FILE_RANGE, off1, off2 - off1, path);
-        return true;
-      }
-    }
-  }
-  if (auto p = s.data(); ConsumeStr(p, "filter") && *p != '\0') {
-    // filter <file_path>
-    path = android::base::Trim(p);
-    if (auto elf = ElfFile::Open(path); elf) {
-      for (const ElfSegment& seg : elf->GetProgramHeader()) {
-        if (seg.is_executable) {
-          filters->emplace_back(AddrFilter::FILE_RANGE, seg.file_offset, seg.file_size, path);
-        }
-      }
-      return true;
-    }
-  }
-  return false;
-}
-
-std::vector<AddrFilter> ParseAddrFilterOption(const std::string& s) {
-  std::vector<AddrFilter> filters;
-  for (const auto& str : android::base::Split(s, ",")) {
-    if (!ParseOneAddrFilter(str, &filters)) {
-      LOG(ERROR) << "failed to parse addr filter: " << str;
-      return {};
-    }
-  }
-  return filters;
-}
 
 void RegisterRecordCommand() {
   RegisterCommand("record", [] { return std::unique_ptr<Command>(new RecordCommand()); });

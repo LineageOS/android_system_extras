@@ -110,7 +110,7 @@ TEST(OfflineUnwinder, ARM64PackMask) {
   unwinder->LoadMetaInfo(info_map);
 
   RegSet fake_regs(0, 0, nullptr);
-  fake_regs.arch = ARCH_ARM64;
+  fake_regs.arch = ArchType::ARM64;
   unwindstack::Regs* regs = unwinder->GetBacktraceRegs(fake_regs);
   ASSERT_TRUE(regs != nullptr);
   auto& arm64 = *static_cast<unwindstack::RegsArm64*>(regs);

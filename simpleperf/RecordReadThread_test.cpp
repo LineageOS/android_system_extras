@@ -99,7 +99,8 @@ TEST(RecordParser, smoke) {
       ASSERT_EQ(record->Timestamp(), time);
       if (record->type() == PERF_RECORD_SAMPLE) {
         auto sr = static_cast<SampleRecord*>(record.get());
-        pos = parser.GetStackSizePos(read_record_fn);
+        pos =
+            parser.GetStackSizePos(read_record_fn, reader->AttrSection()[0].attr.sample_regs_user);
         ASSERT_NE(0u, pos);
         uint64_t stack_size;
         read_record_fn(pos, sizeof(stack_size), &stack_size);
@@ -130,24 +131,45 @@ TEST(RecordParser, GetStackSizePos_with_PerfSampleReadType) {
   uint64_t nr = 10;
   RecordParser parser(event_attr);
   size_t pos =
-      parser.GetStackSizePos([&](size_t, size_t size, void* dest) { memcpy(dest, &nr, size); });
+      parser.GetStackSizePos([&](size_t, size_t size, void* dest) { memcpy(dest, &nr, size); },
+                             event_attr.sample_regs_user);
   ASSERT_EQ(pos, sizeof(perf_event_header) + 4 * sizeof(uint64_t));
 
   event_attr.read_format |= PERF_FORMAT_GROUP;
   RecordParser parser2(event_attr);
-  pos = parser2.GetStackSizePos([&](size_t, size_t size, void* dest) { memcpy(dest, &nr, size); });
+  pos = parser2.GetStackSizePos([&](size_t, size_t size, void* dest) { memcpy(dest, &nr, size); },
+                                event_attr.sample_regs_user);
   ASSERT_EQ(pos, sizeof(perf_event_header) + (nr * 2 + 3) * sizeof(uint64_t));
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(RecordParser, GetEventIdPosInSampleRecord) {
+  perf_event_attr attr;
+  memset(&attr, 0, sizeof(attr));
+  attr.sample_type = PERF_SAMPLE_IDENTIFIER;
+  RecordParser parser(attr);
+  ASSERT_EQ(parser.GetEventIdPosInSampleRecord(), sizeof(perf_event_header));
+
+  attr.sample_type = PERF_SAMPLE_ID | PERF_SAMPLE_IP;
+  RecordParser parser2(attr);
+  ASSERT_EQ(parser2.GetEventIdPosInSampleRecord(), sizeof(perf_event_header) + sizeof(uint64_t));
+
+  attr.sample_type = PERF_SAMPLE_ID | PERF_SAMPLE_IP | PERF_SAMPLE_TID;
+  RecordParser parser3(attr);
+  ASSERT_EQ(parser3.GetEventIdPosInSampleRecord(),
+            sizeof(perf_event_header) + 2 * sizeof(uint64_t));
 }
 
 struct MockEventFd : public EventFd {
   MockEventFd(const perf_event_attr& attr, int cpu, char* buffer, size_t buffer_size,
-              bool mock_aux_buffer, const std::string& event_name = "")
+              bool mock_aux_buffer, const std::string& event_name = "", uint64_t id = 0)
       : EventFd(attr, -1, event_name, 0, cpu) {
     mmap_data_buffer_ = buffer;
     mmap_data_buffer_size_ = buffer_size;
     if (mock_aux_buffer) {
       aux_buffer_size_ = 1;  // Make HasAuxBuffer() return true.
     }
+    id_ = id;
   }
 
   MOCK_METHOD1(SetEnableEvent, bool(bool));
@@ -176,8 +198,8 @@ static std::vector<std::unique_ptr<Record>> CreateFakeRecords(const perf_event_a
                                                               size_t dyn_stack_size) {
   std::vector<std::unique_ptr<Record>> records;
   for (size_t i = 0; i < record_count; ++i) {
-    SampleRecord* r = new SampleRecord(attr, i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, {}, {},
-                                       std::vector<char>(stack_size), dyn_stack_size);
+    SampleRecord* r = new SampleRecord(attr, 0, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7, {},
+                                       {}, std::vector<char>(stack_size), dyn_stack_size);
     records.emplace_back(r);
   }
   return records;
@@ -479,9 +501,9 @@ TEST_F(RecordReadThreadTest, exclude_perf) {
   attr.sample_type |= PERF_SAMPLE_STACK_USER;
   size_t stack_size = 1024;
   attr.sample_stack_user = stack_size;
-  records_.emplace_back(new SampleRecord(attr, 0, 1, getpid(), 3, 4, 5, 6, {}, {},
+  records_.emplace_back(new SampleRecord(attr, 0, 1, getpid(), 3, 4, 5, 6, 7, {}, {},
                                          std::vector<char>(stack_size), stack_size));
-  records_.emplace_back(new SampleRecord(attr, 0, 1, getpid() + 1, 3, 4, 5, 6, {}, {},
+  records_.emplace_back(new SampleRecord(attr, 0, 1, getpid() + 1, 3, 4, 5, 6, 7, {}, {},
                                          std::vector<char>(stack_size), stack_size));
 
   auto read_records = [&](RecordReadThread& thread, std::vector<std::unique_ptr<Record>>& records) {
@@ -511,6 +533,80 @@ TEST_F(RecordReadThreadTest, exclude_perf) {
   read_records(thread2, received_records);
   ASSERT_EQ(received_records.size(), 1);
   CheckRecordEqual(*received_records[0], *records_[1]);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST_F(RecordReadThreadTest, support_multiple_attrs) {
+  perf_event_attr attr1 = CreateFakeEventAttr();
+  attr1.sample_type |= PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER;
+  attr1.sample_regs_user = 0x1;  // 1 reg
+
+  perf_event_attr attr2 = attr1;
+  attr2.sample_regs_user = 0x3;  // 2 regs
+
+  uint64_t id1 = 100;
+  uint64_t id2 = 200;
+
+  std::vector<uint64_t> regs1 = {10};
+  std::vector<uint64_t> regs2 = {20, 30};
+  std::vector<char> stack1(8, 'a');
+  std::vector<char> stack2(16, 'b');
+
+  std::vector<std::unique_ptr<Record>> records;
+  records.emplace_back(new SampleRecord(attr1, id1, 1, 2, 3, 4, 5, 6, 7, {}, {}, stack1,
+                                        stack1.size(), false, 0, regs1));
+  records.emplace_back(new SampleRecord(attr2, id2, 1, 2, 3, 4, 5, 6, 7, {}, {}, stack2,
+                                        stack2.size(), false, 0, regs2));
+
+  size_t record_size1 = records[0]->size();
+  size_t record_size2 = records[1]->size();
+
+  std::vector<char> buffer1(4096, 0);
+  std::vector<char> buffer2(4096, 0);
+  memcpy(buffer1.data(), records[0]->Binary(), record_size1);
+  memcpy(buffer2.data(), records[1]->Binary(), record_size2);
+
+  MockEventFd event_fd1(attr1, 0, buffer1.data(), buffer1.size(), false, "", id1);
+  MockEventFd event_fd2(attr2, 1, buffer2.data(), buffer2.size(), false, "", id2);
+
+  RecordReadThread thread(128 * 1024, attr1, 1, 1, 0, true);
+
+  IOEventLoop loop;
+  ASSERT_TRUE(thread.RegisterDataCallback(loop, []() { return true; }));
+
+  std::vector<EventFd*> event_fds = {&event_fd1, &event_fd2};
+
+  EXPECT_CALL(event_fd1, CreateMappedBuffer(_, _)).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd1, StartPolling(_, _)).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd1, GetAvailableMmapDataSize(Truly(SetArg(0))))
+      .WillOnce(testing::Return(record_size1))
+      .WillRepeatedly(testing::Return(0));
+  EXPECT_CALL(event_fd1, DiscardMmapData(_)).Times(testing::AnyNumber());
+  EXPECT_CALL(event_fd1, StopPolling()).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd1, DestroyMappedBuffer()).Times(testing::AnyNumber());
+  EXPECT_CALL(event_fd1, DestroyAuxBuffer()).Times(testing::AnyNumber());
+
+  EXPECT_CALL(event_fd2, CreateMappedBuffer(_, _)).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd2, StartPolling(_, _)).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd2, GetAvailableMmapDataSize(Truly(SetArg(0))))
+      .WillOnce(testing::Return(record_size2))
+      .WillRepeatedly(testing::Return(0));
+  EXPECT_CALL(event_fd2, DiscardMmapData(_)).Times(testing::AnyNumber());
+  EXPECT_CALL(event_fd2, StopPolling()).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd2, DestroyMappedBuffer()).Times(testing::AnyNumber());
+  EXPECT_CALL(event_fd2, DestroyAuxBuffer()).Times(testing::AnyNumber());
+
+  ASSERT_TRUE(thread.AddEventFds(event_fds));
+  ASSERT_TRUE(thread.SyncKernelBuffer());
+  ASSERT_TRUE(thread.RemoveEventFds(event_fds));
+
+  std::unique_ptr<Record> r1 = thread.GetRecord();
+  ASSERT_TRUE(r1);
+  CheckRecordEqual(*r1, *records[0]);
+
+  std::unique_ptr<Record> r2 = thread.GetRecord();
+  ASSERT_TRUE(r2);
+  CheckRecordEqual(*r2, *records[1]);
 }
 
 struct FakeAuxData {

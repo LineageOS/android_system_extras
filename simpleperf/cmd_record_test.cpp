@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <filesystem>
@@ -36,12 +37,14 @@
 #include "ETMRecorder.h"
 #include "JITDebugReader.h"
 #include "ProbeEvents.h"
+#include "SPERecorder.h"
 #include "cmd_record_impl.h"
 #include "command.h"
 #include "environment.h"
 #include "event_selection_set.h"
 #include "get_test_data.h"
 #include "kallsyms.h"
+#include "perf_arch.h"
 #include "record.h"
 #include "record_file.h"
 #include "test_util.h"
@@ -204,19 +207,19 @@ TEST(record_cmd, rN_event) {
   TEST_REQUIRE_HW_COUNTER();
   OMIT_TEST_ON_NON_NATIVE_ABIS();
   size_t event_number;
-  if (GetTargetArch() == ARCH_ARM64 || GetTargetArch() == ARCH_ARM) {
+  if (GetTargetArch() == ArchType::ARM64 || GetTargetArch() == ArchType::ARM) {
     // As in D5.10.2 of the ARMv8 manual, ARM defines the event number space for PMU. part of the
     // space is for common event numbers (which will stay the same for all ARM chips), part of the
     // space is for implementation defined events. Here 0x08 is a common event for instructions.
     event_number = 0x08;
-  } else if (GetTargetArch() == ARCH_X86_32 || GetTargetArch() == ARCH_X86_64) {
+  } else if (GetTargetArch() == ArchType::X86_32 || GetTargetArch() == ArchType::X86_64) {
     // As in volume 3 chapter 19 of the Intel manual, 0x00c0 is the event number for instruction.
     event_number = 0x00c0;
-  } else if (GetTargetArch() == ARCH_RISCV64) {
+  } else if (GetTargetArch() == ArchType::RISCV64) {
     // RISCV_PMU_INSTRET = 1
     event_number = 0x1;
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   std::string event_name = android::base::StringPrintf("r%zx:u", event_number);
@@ -261,7 +264,7 @@ TEST(record_cmd, fp_callchain_sampling) {
 
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, fp_callchain_sampling_warning_on_arm) {
-  if (GetTargetArch() != ARCH_ARM) {
+  if (GetTargetArch() != ArchType::ARM) {
     GTEST_LOG_(INFO) << "This test does nothing as it only tests on arm arch.";
     return;
   }
@@ -1077,6 +1080,50 @@ TEST(record_cmd, no_cut_samples_option) {
   ASSERT_TRUE(RunRecordCmd({"--no-cut-samples"}));
 }
 
+TEST(record_cmd, arm_spe_event) {
+  const simpleperf::EventType* type = simpleperf::FindEventTypeByName("arm_spe", false);
+  if (type == nullptr) {
+    GTEST_LOG_(INFO) << "Omit this test since SPE isn't supported on this device";
+    return;
+  }
+  std::vector<int> cpus = type->GetPmuCpumask();
+  if (cpus.empty()) {
+    GTEST_LOG_(INFO) << "Omit this test since SPE cpumask is empty, no supported CPUs";
+    return;
+  }
+  // Just use the first CPU from the CPU list.
+  std::string cpumask = std::format("{:x}", (1 << cpus[0]));
+  TemporaryFile tmpfile;
+  ASSERT_TRUE(RecordCmd()->Run(
+      {"-e", "arm_spe//", "-o", tmpfile.path, "taskset", cpumask, "sleep", SLEEP_SEC}));
+  std::unique_ptr<RecordFileReader> reader = RecordFileReader::CreateInstance(tmpfile.path);
+  ASSERT_TRUE(reader);
+
+  // ARM SPE uses sample period instead of sample freq.
+  ASSERT_EQ(reader->AttrSection().size(), 1u);
+  const perf_event_attr& attr = reader->AttrSection()[0].attr;
+  ASSERT_EQ(attr.freq, 0);
+  ASSERT_EQ(attr.sample_period, 1024);
+
+  bool has_auxtrace_info = false;
+  bool has_auxtrace = false;
+  bool has_aux = false;
+  ASSERT_TRUE(reader->ReadDataSection([&](std::unique_ptr<Record> r) {
+    if (r->type() == PERF_RECORD_AUXTRACE_INFO) {
+      has_auxtrace_info = true;
+    } else if (r->type() == PERF_RECORD_AUXTRACE) {
+      has_auxtrace = true;
+    } else if (r->type() == PERF_RECORD_AUX) {
+      has_aux = true;
+    }
+    return true;
+  }));
+  ASSERT_TRUE(has_auxtrace_info);
+  ASSERT_TRUE(has_auxtrace);
+  ASSERT_TRUE(has_aux);
+  ASSERT_TRUE(!reader->ReadBuildIdFeature().empty());
+}
+
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, cs_etm_event) {
   if (!ETMRecorder::GetInstance().CheckEtmSupport().ok()) {
@@ -1084,7 +1131,7 @@ TEST(record_cmd, cs_etm_event) {
     return;
   }
   TemporaryFile tmpfile;
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm"}, tmpfile.path));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u"}, tmpfile.path));
   std::unique_ptr<RecordFileReader> reader = RecordFileReader::CreateInstance(tmpfile.path);
   ASSERT_TRUE(reader);
 
@@ -1111,11 +1158,6 @@ TEST(record_cmd, cs_etm_event) {
   ASSERT_TRUE(has_auxtrace);
   ASSERT_TRUE(has_aux);
   ASSERT_TRUE(!reader->ReadBuildIdFeature().empty());
-  // Reset reader to avoid interfering with next event type detection for cs-etm/@tmc_etr0/.
-  reader.reset();
-
-  // We can explicitly use ETR. Because ETR is ready after CheckEtmSupport().
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm/@tmc_etr0/"}, tmpfile.path));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1140,6 +1182,17 @@ TEST(record_cmd, cs_etm_system_wide) {
   }
   ASSERT_TRUE(has_kernel_build_id);
 
+  // Check if kernel symbols are dumped.
+  bool has_kernel_symbols = false;
+  auto process_record = [&](std::unique_ptr<Record> r) {
+    if (r->type() == SIMPLE_PERF_RECORD_KERNEL_SYMBOL) {
+      has_kernel_symbols = true;
+    }
+    return true;
+  };
+  ASSERT_TRUE(reader->ReadDataSection(process_record));
+  ASSERT_TRUE(has_kernel_symbols);
+
   // build ids are not dumped if --no-dump-build-id is used.
   ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "-a", "--no-dump-build-id"}, tmpfile.path));
   reader = RecordFileReader::CreateInstance(tmpfile.path);
@@ -1153,11 +1206,11 @@ TEST(record_cmd, aux_buffer_size_option) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--aux-buffer-size", "1m"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--aux-buffer-size", "1m"}));
   // not page size aligned
-  ASSERT_FALSE(RunRecordCmd({"-e", "cs-etm", "--aux-buffer-size", "1024"}));
+  ASSERT_FALSE(RunRecordCmd({"-e", "cs-etm:u", "--aux-buffer-size", "1024"}));
   // not power of two
-  ASSERT_FALSE(RunRecordCmd({"-e", "cs-etm", "--aux-buffer-size", "12k"}));
+  ASSERT_FALSE(RunRecordCmd({"-e", "cs-etm:u", "--aux-buffer-size", "12k"}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1167,67 +1220,80 @@ TEST(record_cmd, addr_filter_option) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  FILE* fp = popen("which sleep", "r");
-  ASSERT_TRUE(fp != nullptr);
-  std::string path;
-  ASSERT_TRUE(android::base::ReadFdToString(fileno(fp), &path));
-  pclose(fp);
-  path = android::base::Trim(path);
-  std::string sleep_exec_path;
-  ASSERT_TRUE(Realpath(path, &sleep_exec_path));
+  // 1. Run sleep command, read its /proc/<pid>/maps, check which linker is it using.
+  std::string linker_path;
+  std::unique_ptr<Workload> workload = Workload::CreateWorkload({"sleep", "5"});
+  ASSERT_TRUE(workload != nullptr);
+  ASSERT_TRUE(workload->Start());
+  // Sleep for a while to let the child process finish execvp().
+  usleep(200000);
+  std::vector<ThreadMmap> maps;
+  ASSERT_TRUE(GetThreadMmapsInProcess(workload->GetPid(), &maps));
+  for (const auto& map : maps) {
+    if ((map.prot & PROT_EXEC) && map.name.find("linker") != std::string::npos &&
+        android::base::StartsWith(map.name, "/")) {
+      linker_path = map.name;
+      break;
+    }
+  }
+  ASSERT_FALSE(linker_path.empty());
+
+  // 2. Use Realpath() to get the executable path of the linker used by sleep command.
+  std::string linker_exec_path;
+  ASSERT_TRUE(Realpath(linker_path, &linker_exec_path));
+
   // --addr-filter doesn't apply to cpu-cycles.
-  ASSERT_FALSE(RunRecordCmd({"--addr-filter", "filter " + sleep_exec_path}));
+  ASSERT_FALSE(RunRecordCmd({"--addr-filter", "filter " + linker_exec_path}));
+
+  // 3. Start a new sleep command, do ETM record and inject. Check if linker_path is in the data.
   TemporaryFile record_file;
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--addr-filter", "filter " + sleep_exec_path},
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--addr-filter", "filter " + linker_exec_path},
                            record_file.path));
   TemporaryFile inject_file;
   ASSERT_TRUE(
       CreateCommandInstance("inject")->Run({"-i", record_file.path, "-o", inject_file.path}));
   std::string data;
   ASSERT_TRUE(android::base::ReadFileToString(inject_file.path, &data));
-  // Trace should ideally be limited to sleep_exec_path. However, due to potential early child
-  // command execution before filter setup, some other binary ETM data might exist. Thus, only
-  // checking for the presence of sleep_exec_path traces.
-  bool seen_sleep = false;
+
+  // 4. Use linker_path to replace sleep_exec_path to make the test not flaky.
+  // The linker is always executed during process startup and provides consistent
+  // instruction flow, making it a reliable target for ETM traces.
+  bool seen_linker = false;
   for (auto& line : android::base::Split(data, "\n")) {
-    if (android::base::StartsWith(line, "// ")) {
-      if (android::base::StartsWith(line, "// build_id: ")) {
-        continue;
-      }
-      std::string dso = line.substr(strlen("// "), sleep_exec_path.size());
-      if (dso == sleep_exec_path) {
-        seen_sleep = true;
-      }
+    if (android::base::StartsWith(line, "// ") &&
+        line.find(linker_exec_path) != std::string::npos) {
+      seen_linker = true;
+      break;
     }
   }
-  ASSERT_TRUE(seen_sleep);
+  ASSERT_TRUE(seen_linker);
 
   // Test if different filter types are accepted by the kernel.
-  auto elf = ElfFile::Open(sleep_exec_path);
+  auto elf = ElfFile::Open(linker_exec_path);
   uint64_t off;
   uint64_t addr = elf->ReadMinExecutableVaddr(&off);
   // file start
-  std::string filter = StringPrintf("start 0x%" PRIx64 "@%s", addr, sleep_exec_path.c_str());
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--addr-filter", filter}));
+  std::string filter = StringPrintf("start 0x%" PRIx64 "@%s", addr, linker_exec_path.c_str());
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--addr-filter", filter}));
   // file stop
-  filter = StringPrintf("stop 0x%" PRIx64 "@%s", addr, sleep_exec_path.c_str());
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--addr-filter", filter}));
+  filter = StringPrintf("stop 0x%" PRIx64 "@%s", addr, linker_exec_path.c_str());
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--addr-filter", filter}));
   // file range
   filter = StringPrintf("filter 0x%" PRIx64 "-0x%" PRIx64 "@%s", addr, addr + 4,
-                        sleep_exec_path.c_str());
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--addr-filter", filter}));
+                        linker_exec_path.c_str());
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--addr-filter", filter}));
   // If kernel panic, try backporting "perf/core: Fix crash when using HW tracing kernel
   // filters".
   // kernel start
   uint64_t fake_kernel_addr = (1ULL << 63);
   filter = StringPrintf("start 0x%" PRIx64, fake_kernel_addr);
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--addr-filter", filter}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--addr-filter", filter}));
   // kernel stop
   filter = StringPrintf("stop 0x%" PRIx64, fake_kernel_addr);
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--addr-filter", filter}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--addr-filter", filter}));
   // kernel range
   filter = StringPrintf("filter 0x%" PRIx64 "-0x%" PRIx64, fake_kernel_addr, fake_kernel_addr + 4);
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--addr-filter", filter}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--addr-filter", filter}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1236,8 +1302,8 @@ TEST(record_cmd, decode_etm_option) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--decode-etm"}));
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--decode-etm", "--exclude-perf"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--decode-etm"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--decode-etm", "--exclude-perf"}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1246,7 +1312,7 @@ TEST(record_cmd, record_timestamp) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--record-timestamp"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--record-timestamp"}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1255,7 +1321,7 @@ TEST(record_cmd, record_cycles) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--record-cycles"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--record-cycles"}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1264,7 +1330,7 @@ TEST(record_cmd, cycle_threshold) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--record-cycles", "--cycle-threshold", "8"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--record-cycles", "--cycle-threshold", "8"}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1273,7 +1339,7 @@ TEST(record_cmd, binary_option) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--decode-etm", "--binary", ".*"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--decode-etm", "--binary", ".*"}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1282,7 +1348,7 @@ TEST(record_cmd, etm_flush_interval_option) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm", "--etm-flush-interval", "10"}));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--etm-flush-interval", "10"}));
 }
 
 TEST(record_cmd, etm_uses_vdso) {
@@ -1291,7 +1357,7 @@ TEST(record_cmd, etm_uses_vdso) {
     return;
   }
   TemporaryFile record_file;
-  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm"}, record_file.path));
+  ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u"}, record_file.path));
   TemporaryFile inject_file;
   ASSERT_TRUE(CreateCommandInstance("inject")->Run(
       {"-i", record_file.path, "-o", inject_file.path, "--binary", "\\[vdso\\]"}));
@@ -1313,12 +1379,12 @@ TEST(record_cmd, pmu_event_option) {
   TEST_REQUIRE_PMU_COUNTER();
   TEST_REQUIRE_HW_COUNTER();
   std::string event_string;
-  if (GetTargetArch() == ARCH_X86_64) {
+  if (GetTargetArch() == ArchType::X86_64) {
     event_string = "cpu/cpu-cycles/";
-  } else if (GetTargetArch() == ARCH_ARM64) {
+  } else if (GetTargetArch() == ArchType::ARM64) {
     event_string = "armv8_pmuv3/cpu_cycles/";
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   TEST_IN_ROOT(ASSERT_TRUE(RunRecordCmd({"-e", event_string})));
@@ -1364,39 +1430,6 @@ TEST(record_cmd, tp_filter_option) {
     // to record unless running as root.
     ASSERT_EQ(data.find("prev_comm: sleep"), std::string::npos) << filter;
   }
-}
-
-// @CddTest = 6.1/C-0-2
-TEST(record_cmd, ParseAddrFilterOption) {
-  auto option_to_str = [](const std::string& option) {
-    auto filters = ParseAddrFilterOption(option);
-    std::string s;
-    for (auto& filter : filters) {
-      if (!s.empty()) {
-        s += ',';
-      }
-      s += filter.ToString();
-    }
-    return s;
-  };
-  std::string path;
-  ASSERT_TRUE(Realpath(GetTestData(ELF_FILE), &path));
-
-  // Test file filters.
-  ASSERT_EQ(option_to_str("filter " + path), "filter 0x0/0x73c@" + path);
-  ASSERT_EQ(option_to_str("filter 0x400502-0x400527@" + path), "filter 0x502/0x25@" + path);
-  ASSERT_EQ(option_to_str("start 0x400502@" + path + ",stop 0x400527@" + path),
-            "start 0x502@" + path + ",stop 0x527@" + path);
-
-  // Test '-' in file path. Create a temporary file with '-' in name.
-  TemporaryDir tmpdir;
-  fs::path tmpfile = fs::path(tmpdir.path) / "elf-with-hyphen";
-  ASSERT_TRUE(fs::copy_file(path, tmpfile));
-  ASSERT_EQ(option_to_str("filter " + tmpfile.string()), "filter 0x0/0x73c@" + tmpfile.string());
-
-  // Test kernel filters.
-  ASSERT_EQ(option_to_str("filter 0x12345678-0x1234567a"), "filter 0x12345678/0x2");
-  ASSERT_EQ(option_to_str("start 0x12345678,stop 0x1234567a"), "start 0x12345678,stop 0x1234567a");
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1462,7 +1495,7 @@ TEST(record_cmd, kernel_address_warning) {
   TEST_REQUIRE_KERNEL_EVENTS();
   TEST_REQUIRE_NON_ROOT();
   const std::string warning_msg = "Access to kernel symbol addresses is restricted.";
-  CapturedStderr capture;
+  android::base::CapturedStderr capture;
 
   // When excluding kernel samples, no kernel address warning is printed.
   ResetKernelAddressWarning();
@@ -1597,4 +1630,24 @@ TEST(record_cmd, child_process) {
   ASSERT_TRUE(Workload::RunCmd({"/system/bin/simpleperf", "record", "-e", GetDefaultEvent(), "-o",
                                 tmpfile.path, "sleep", SLEEP_SEC},
                                true));
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(record_cmd, background_option) {
+  TemporaryFile tmpfile;
+  CaptureStdout capture;
+  ASSERT_TRUE(capture.Start());
+  ASSERT_TRUE(Workload::RunCmd({"/system/bin/simpleperf", "record", "-o", tmpfile.path, "-e",
+                                GetDefaultEvent(), "--background", "sleep", SLEEP_SEC}));
+  std::string output = capture.Finish();
+  int pid = 0;
+  ASSERT_EQ(sscanf(output.c_str(), "%d", &pid), 1);
+  ASSERT_GT(pid, 0);
+  // Wait for the background process to finish.
+  sleep(2);
+  // Check if the file was created and has content.
+  std::unique_ptr<RecordFileReader> reader = RecordFileReader::CreateInstance(tmpfile.path);
+  ASSERT_TRUE(reader);
+  std::vector<std::unique_ptr<Record>> records = reader->DataSection();
+  ASSERT_GT(records.size(), 0U);
 }

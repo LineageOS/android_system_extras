@@ -15,11 +15,13 @@
  */
 
 #include <time.h>
+#include <algorithm>
 
 #include <android-base/file.h>
 #include <android-base/properties.h>
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
+#include <cmd.h>
 
 #include <wakelock/wakelock.h>
 #include <include/simpleperf_profcollect.hpp>
@@ -57,7 +59,7 @@ bool IsETMDriverAvailable() {
 
 bool IsETMDeviceAvailable() {
   auto result = ETMRecorder::GetInstance().CheckEtmSupport(false);
-  if (!result.ok()) {
+  if (!result.has_value()) {
     LOG(INFO) << "HasDeviceSupport check failed: " << result.error();
     return false;
   }
@@ -83,6 +85,13 @@ static std::vector<std::string> ConvertArgs(const char** args, int arg_count) {
   return cmd_args;
 }
 
+static std::optional<android::wakelock::WakeLock> GetWakeLock(bool system_wide) {
+  if (system_wide) {
+    return android::wakelock::WakeLock::tryGet("profcollectd");
+  }
+  return std::nullopt;
+}
+
 bool RunRecordCmd(const char** args, int arg_count) {
   std::vector<std::string> cmd_args = ConvertArgs(args, arg_count);
   // If TRBE is available, only record ETM data on cpus having TRBE.
@@ -98,8 +107,9 @@ bool RunRecordCmd(const char** args, int arg_count) {
   LOG(INFO) << "Record " << android::base::Join(cmd_args, " ");
   // The kernel may panic when trying to hibernate or hotplug CPUs while collecting
   // ETM data. So get wakelock to keep the CPUs on.
-  auto wakelock = android::wakelock::WakeLock::tryGet("profcollectd");
-  if (!wakelock) {
+  bool system_wide_recording = std::find(cmd_args.begin(), cmd_args.end(), "-a") != cmd_args.end();
+  auto wakelock = GetWakeLock(system_wide_recording);
+  if (system_wide_recording && !wakelock) {
     LOG(ERROR) << "Record failed: Failed to request wakelock.";
     return false;
   }
@@ -148,4 +158,32 @@ void SetLogFile(const char* filename) {
 void ResetLogFile() {
   log_fd.reset();
   SetLogger(std::move(saved_log_func));
+}
+
+const char* RunDeviceConfigCmd(const char** args, int arg_count) {
+  std::vector<std::string> cmd_args = ConvertArgs(args, arg_count);
+  std::vector<std::string_view> argv;
+  for (auto& arg : cmd_args) {
+    argv.push_back(arg);
+  }
+  // Use static allocation to keep string content.
+  static std::string cmd_output;
+  int stdin_pipe[2];
+  int stdout_pipe[2];
+  if (pipe2(stdin_pipe, O_CLOEXEC) != 0 || pipe2(stdout_pipe, O_CLOEXEC) != 0) {
+    PLOG(ERROR) << "pipe2() failed";
+    return "";
+  }
+  close(stdin_pipe[0]);
+  int ret = cmdMain(argv, android::aout, android::aerr, stdin_pipe[1], stdout_pipe[1],
+                    stdout_pipe[1], RunMode::kLibrary);
+  close(stdin_pipe[1]);
+  close(stdout_pipe[1]);
+  if (ret != 0) {
+    LOG(ERROR) << "RunDeviceConfigCmd failed";
+  } else if (!android::base::ReadFdToString(stdout_pipe[0], &cmd_output)) {
+    LOG(ERROR) << "Failed to read device_config output";
+  }
+  close(stdout_pipe[0]);
+  return cmd_output.c_str();
 }

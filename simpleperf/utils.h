@@ -21,9 +21,12 @@
 #include <stdio.h>
 #include <time.h>
 
+#include <expected>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <optional>
+#include <print>
 #include <set>
 #include <string>
 #include <vector>
@@ -64,13 +67,32 @@ class OneTimeFreeAllocator {
   explicit OneTimeFreeAllocator(size_t unit_size = 8192u)
       : unit_size_(unit_size), cur_(nullptr), end_(nullptr) {}
 
+  OneTimeFreeAllocator(OneTimeFreeAllocator&& other) noexcept
+      : unit_size_(other.unit_size_), v_(std::move(other.v_)), cur_(other.cur_), end_(other.end_) {
+    other.cur_ = nullptr;
+    other.end_ = nullptr;
+  }
+
+  OneTimeFreeAllocator& operator=(OneTimeFreeAllocator&& other) noexcept {
+    if (this != &other) {
+      Clear();
+      unit_size_ = other.unit_size_;
+      v_ = std::move(other.v_);
+      cur_ = other.cur_;
+      end_ = other.end_;
+      other.cur_ = nullptr;
+      other.end_ = nullptr;
+    }
+    return *this;
+  }
+
   ~OneTimeFreeAllocator() { Clear(); }
 
   void Clear();
   const char* AllocateString(std::string_view s);
 
  private:
-  const size_t unit_size_;
+  size_t unit_size_;
   std::vector<char*> v_;
   char* cur_;
   char* end_;
@@ -227,10 +249,21 @@ struct BinaryReader {
   bool error;
 };
 
-void PrintIndented(size_t indent, const char* fmt, ...);
-void FprintIndented(FILE* fp, size_t indent, const char* fmt, ...);
+template <typename... Args>
+void PrintIndented(size_t indent, std::format_string<Args...> fmt, Args&&... args) {
+  std::print("{:>{}}", "", indent * 2);
+  std::print(fmt, std::forward<Args>(args)...);
+}
 
-bool IsPowerOfTwo(uint64_t value);
+template <typename... Args>
+void FprintIndented(std::FILE* fp, size_t indent, std::format_string<Args...> fmt, Args&&... args) {
+  std::print(fp, "{:>{}}", "", indent * 2);
+  std::print(fp, fmt, std::forward<Args>(args)...);
+}
+
+constexpr bool IsPowerOfTwo(uint64_t value) {
+  return (value != 0 && ((value & (value - 1)) == 0));
+}
 
 std::vector<std::string> GetEntriesInDir(const std::string& dirpath);
 std::vector<std::string> GetSubDirs(const std::string& dirpath);
@@ -283,16 +316,27 @@ static inline void HashCombine(size_t& seed, const T& val) {
 
 size_t SafeStrlen(const char* s, const char* end);
 
-struct OverflowResult {
-  bool overflow = false;
-  uint64_t value = 0;
-};
+constexpr std::expected<uint64_t, std::string_view> SafeAdd(uint64_t a, uint64_t b) {
+  uint64_t result = 0;
+  if (__builtin_add_overflow(a, b, &result)) {
+    return std::unexpected("overflow");
+  }
+  return result;
+}
 
-OverflowResult SafeAdd(uint64_t a, uint64_t b);
-void OverflowSafeAdd(uint64_t& dest, uint64_t add);
+constexpr void OverflowSafeAdd(uint64_t& dest, uint64_t add) {
+  if (auto result = SafeAdd(dest, add)) {
+    dest = *result;
+  } else {
+    LOG(WARNING) << "Branch count overflow happened.";
+    dest = std::numeric_limits<uint64_t>::max();
+  }
+}
 
 std::string ReadableCount(uint64_t count);
 std::string ReadableBytes(uint64_t bytes);
+
+std::string BitsToString(const std::vector<bool>& bits);
 
 }  // namespace simpleperf
 

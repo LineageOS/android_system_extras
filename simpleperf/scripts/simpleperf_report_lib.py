@@ -29,7 +29,7 @@ import struct
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from simpleperf_utils import (bytes_to_str, get_host_binary_path, is_windows, log_exit,
-                              str_to_bytes, ReportLibOptions)
+                              str_to_bytes, Log, ReportLibOptions)
 
 
 def _is_null(p: Optional[ct._Pointer]) -> bool:
@@ -49,6 +49,38 @@ def _char_pt_to_str(char_pt: ct.c_char_p) -> str:
 def _check(cond: bool, failmsg: str):
     if not cond:
         raise RuntimeError(failmsg)
+
+
+def _load_native_libsimpleperf_report(native_lib_path: Optional[str] = None) -> ct.CDLL:
+    """Loads the native libsimpleperf_report library and its dependencies.
+
+    This function finds and loads the required native library for reporting. On
+    Windows, it also handles loading of dependent libraries like libwinpthread.
+
+    Args:
+        native_lib_path: An optional path to the native library. If not
+            provided, the function will search for it in standard locations.
+
+    Returns:
+        A ctypes.CDLL object for the loaded native library.
+
+    Raises:
+        FileNotFoundError: If the main native library or its dependencies
+            cannot be found.
+    """
+    # As the windows dll is built with mingw we need to load 'libwinpthread-1.dll'.
+    if is_windows():
+        windows_pthread_path = get_host_binary_path('libwinpthread-1.dll')
+        if windows_pthread_path is None:
+            raise FileNotFoundError('Could not find dependent library: libwinpthread-1.dll')
+        ct.CDLL(windows_pthread_path)
+
+    if native_lib_path is None:
+        native_lib_path = get_host_binary_path('libsimpleperf_report.so')
+        if native_lib_path is None:
+            raise FileNotFoundError('Could not find native library: libsimpleperf_report.so')
+
+    return ct.CDLL(native_lib_path)
 
 
 class SampleStruct(ct.Structure):
@@ -301,6 +333,8 @@ def SetReportOptionsForReportLib(report_lib, options: ReportLibOptions):
         report_lib.SetSampleFilter(options.sample_filters)
     if options.aggregate_threads:
         report_lib.AggregateThreads(options.aggregate_threads)
+    if options.no_demangle:
+        report_lib.DisableDemangle()
 
 
 # pylint: disable=invalid-name
@@ -308,11 +342,7 @@ class ReportLib(object):
     """ Read contents from perf.data. """
 
     def __init__(self, native_lib_path: Optional[str] = None):
-        if native_lib_path is None:
-            native_lib_path = self._get_native_lib()
-
-        self._load_dependent_lib()
-        self._lib = ct.CDLL(native_lib_path)
+        self._lib = _load_native_libsimpleperf_report(native_lib_path)
         self._CreateReportLibFunc = self._lib.CreateReportLib
         self._CreateReportLibFunc.restype = ct.POINTER(ReportLibStructure)
         self._DestroyReportLibFunc = self._lib.DestroyReportLib
@@ -335,6 +365,7 @@ class ReportLib(object):
         self._SetSampleFilterFunc.restype = ct.c_bool
         self._AggregateThreadsFunc = self._lib.AggregateThreads
         self._AggregateThreadsFunc.restype = ct.c_bool
+        self._DisableDemangleFunc = self._lib.DisableDemangle
         self._GetNextSampleFunc = self._lib.GetNextSample
         self._GetNextSampleFunc.restype = ct.POINTER(SampleStruct)
         self._GetEventOfCurrentSampleFunc = self._lib.GetEventOfCurrentSample
@@ -376,13 +407,9 @@ class ReportLib(object):
         self.record_cmd: Optional[str] = None
         self.callback: Optional[ct._FuncPointer] = None
 
-    def _get_native_lib(self) -> str:
-        return get_host_binary_path('libsimpleperf_report.so')
-
-    def _load_dependent_lib(self):
-        # As the windows dll is built with mingw we need to load 'libwinpthread-1.dll'.
-        if is_windows():
-            self._libwinpthread = ct.CDLL(get_host_binary_path('libwinpthread-1.dll'))
+        if Log.initialized:
+            level: int = Log.logger.getEffectiveLevel()
+            self.SetLogSeverity(Log.get_level_name(level))
 
     def Close(self):
         if self._instance:
@@ -393,7 +420,7 @@ class ReportLib(object):
         """ Set report options in one call. """
         SetReportOptionsForReportLib(self, options)
 
-    def SetLogSeverity(self, log_level: str = 'info'):
+    def SetLogSeverity(self, log_level: str):
         """ Set log severity of native lib, can be verbose,debug,info,error,fatal."""
         cond: bool = self._SetLogSeverityFunc(self.getInstance(), _char_pt(log_level))
         _check(cond, 'Failed to set log level')
@@ -498,6 +525,10 @@ class ReportLib(object):
             self.getInstance(),
             regex_array, len(thread_name_regex_list))
         _check(res, f'Failed to call AggregateThreads({thread_name_regex_list})')
+
+    def DisableDemangle(self):
+        """ Don't demangle symbol names. """
+        self._DisableDemangleFunc(self.getInstance())
 
     def GetNextSample(self) -> Optional[SampleStruct]:
         """ Return the next sample. If no more samples, return None. """
@@ -704,27 +735,64 @@ ProtoCallChain = namedtuple('ProtoCallChain', ['nr', 'entries'])
 ProtoCallChainEntry = namedtuple('ProtoCallChainEntry', ['ip', 'symbol'])
 
 
+class ReportUtilsStructure(ct.Structure):
+    _fields_ = []
+
+
 class ProtoFileReportLib:
     """ Read contents from profile in cmd_report_sample.proto format.
         It is generated by `simpleperf report-sample`.
     """
 
+    _report_sample_pb2 = None
+
     @staticmethod
-    def is_supported_format(record_file: str):
+    def is_supported_format(record_file: Path) -> bool:
+        """ Check if the record file is in cmd_report_sample.proto format.
+            Return True if it is, False otherwise.
+        """
         with open(record_file, 'rb') as fh:
-            if fh.read(10) == b'SIMPLEPERF':
+            data = fh.read(10)
+            if data == b'SIMPLEPERF':
                 return True
+        return False
 
     @staticmethod
     def get_report_sample_pb2():
-        try:
-            import report_sample_pb2
-            return report_sample_pb2
-        except ImportError as e:
-            log_exit(f'{e}\nprotobuf package is missing or too old. Please install it like ' +
-                     '`pip install protobuf==4.21`.')
+        if ProtoFileReportLib._report_sample_pb2 is None:
+            try:
+                import report_sample_pb2
+                ProtoFileReportLib._report_sample_pb2 = report_sample_pb2
+            except ImportError as e:
+                log_exit(f'{e}\nprotobuf package is missing or too old. Please install it like ' +
+                         '`pip install protobuf==4.21`.')
+        return ProtoFileReportLib._report_sample_pb2
 
-    def __init__(self):
+    def __init__(self, native_lib_path: str | None = None):
+        self._lib = _load_native_libsimpleperf_report(native_lib_path)
+
+        self._create_report_utils_func = self._lib.ReportUtils_Create
+        self._create_report_utils_func.restype = ct.POINTER(ReportUtilsStructure)
+
+        self._destroy_report_utils_func = self._lib.ReportUtils_Destroy
+        self._destroy_report_utils_func.argtypes = [ct.POINTER(ReportUtilsStructure)]
+
+        self._add_proguard_mapping_file_func = self._lib.ReportUtils_AddProguardMappingFile
+        self._add_proguard_mapping_file_func.restype = ct.c_bool
+        self._add_proguard_mapping_file_func.argtypes = [
+            ct.POINTER(ReportUtilsStructure), ct.c_char_p]
+
+        self._de_obfuscate_java_methods_func = self._lib.ReportUtils_DeObfuscateJavaMethods
+        self._de_obfuscate_java_methods_func.restype = ct.c_bool
+        self._de_obfuscate_java_methods_func.argtypes = [
+            ct.POINTER(ReportUtilsStructure), ct.c_char_p, ct.c_char_p, ct.c_size_t]
+
+        # original_name is an output parameter, for _DeobfuscateJavaMethods_c.
+        self._original_name_buf = ct.create_string_buffer(4096)
+
+        self._instance = self._create_report_utils_func()
+        _check(not _is_null(self._instance), 'Failed to create ReportUtil instance')
+
         self.record_file = None
         self.report_sample_pb2 = ProtoFileReportLib.get_report_sample_pb2()
         self.records: List[self.report_sample_pb2.Record] = []
@@ -737,15 +805,23 @@ class ProtoFileReportLib:
         self.trace_offcpu_mode = None
         # mapping from thread id to the last off-cpu sample in the thread
         self.offcpu_samples = {}
+        self.has_proguard_mapping = False
+
+        if Log.initialized:
+            level: int = Log.logger.getEffectiveLevel()
+            self.SetLogSeverity(Log.get_level_name(level))
 
     def Close(self):
-        pass
+        """Releases the native report_util instance."""
+        if self._instance:
+            self._destroy_report_utils_func(self._instance)
+            self._instance = None
 
     def SetReportOptions(self, options: ReportLibOptions):
         """ Set report options in one call. """
         SetReportOptionsForReportLib(self, options)
 
-    def SetLogSeverity(self, log_level: str = 'info'):
+    def SetLogSeverity(self, log_level: str):
         pass
 
     def SetSymfs(self, symfs_dir: str):
@@ -784,10 +860,46 @@ class ProtoFileReportLib:
             self.fake_mapping_starts.append(fake_mapping_start)
             fake_mapping_start += len(file.symbol) + 1
 
-    def AddProguardMappingFile(self, mapping_file: Union[str, Path]):
-        """ Add proguard mapping.txt to de-obfuscate method names. """
-        raise NotImplementedError(
-            'Adding proguard mapping files are not implemented for report_sample profiles')
+    def AddProguardMappingFile(self, mapping_file: Union[str, Path]) -> None:
+        """Add a Proguard mapping file to de-obfuscate method names.
+
+        This method reads a Proguard mapping file and stores the de-obfuscation
+        information. This information is then used by the `_DeObfuscateJavaMethods`
+        method to translate obfuscated Java method names back to their original
+        names.
+
+        Args:
+            mapping_file: The path to the Proguard mapping file. This can be
+                either a string or a Path object.
+
+        Raises:
+            ValueError: If the mapping file cannot be added.
+        """
+        if not self._add_proguard_mapping_file_func(self._instance, _char_pt(str(mapping_file))):
+            raise ValueError(f'failed to add proguard mapping file: {mapping_file}')
+        self.has_proguard_mapping = True
+
+    def _DeObfuscateJavaMethods(self, obfuscated_name: str) -> str:
+        """De-obfuscates a Java method name using the Proguard mapping file.
+
+        This method takes an obfuscated Java method name and, if a Proguard
+        mapping file has been provided, attempts to find the original
+        (de-obfuscated) name. If no mapping is found, or if no mapping file has
+        been loaded, the original obfuscated name is returned.
+
+        Args:
+            obfuscated_name: The obfuscated Java method name to de-obfuscate.
+
+        Returns:
+            The de-obfuscated method name, or the original name if no mapping
+            is found.
+        """
+        result = self._de_obfuscate_java_methods_func(self._instance, _char_pt(obfuscated_name),
+                                                      self._original_name_buf,
+                                                      len(self._original_name_buf))
+        if result:
+            return bytes_to_str(self._original_name_buf.value)
+        return obfuscated_name
 
     def ShowIpForUnknownSymbol(self):
         pass
@@ -889,8 +1001,9 @@ class ProtoFileReportLib:
             return None
         sample = self.sample_queue[0]
         thread = self.thread_map[sample.thread_id]
+        ip = sample.callchain[0].vaddr_in_file if sample.callchain else 0
         return ProtoSample(
-            ip=0, pid=thread.process_id, tid=thread.thread_id, thread_comm=thread.thread_name,
+            ip=ip, pid=thread.process_id, tid=thread.thread_id, thread_comm=thread.thread_name,
             time=sample.time, in_kernel=False, cpu=0, period=sample.event_count)
 
     def GetEventOfCurrentSample(self) -> ProtoEvent:
@@ -912,7 +1025,8 @@ class ProtoFileReportLib:
         sample = self.sample_queue[0]
         for node in sample.callchain[1:]:
             symbol = self._build_symbol(node)
-            entries.append(ProtoCallChainEntry(ip=0, symbol=symbol))
+            ip = node.vaddr_in_file
+            entries.append(ProtoCallChainEntry(ip=ip, symbol=symbol))
         return ProtoCallChain(nr=len(entries), entries=entries)
 
     def _build_symbol(self, node) -> ProtoSymbol:
@@ -923,6 +1037,8 @@ class ProtoFileReportLib:
             fake_symbol_pgoff = 0
         else:
             symbol_name = file.symbol[node.symbol_id]
+            if self.has_proguard_mapping:
+                symbol_name = self._DeObfuscateJavaMethods(symbol_name)
             fake_symbol_addr = self.fake_mapping_starts[node.file_id] = node.symbol_id + 1
             fake_symbol_pgoff = node.symbol_id + 1
         mapping = ProtoMapping(fake_symbol_addr, 1, fake_symbol_pgoff)
@@ -943,9 +1059,10 @@ class ProtoFileReportLib:
 
 
 def GetReportLib(record_file: str) -> Union[ReportLib, ProtoFileReportLib]:
-    if ProtoFileReportLib.is_supported_format(record_file):
+    if ProtoFileReportLib.is_supported_format(Path(record_file)):
         lib = ProtoFileReportLib()
     else:
         lib = ReportLib()
+
     lib.SetRecordFile(record_file)
     return lib

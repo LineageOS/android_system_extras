@@ -18,6 +18,8 @@
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use flags_rust::GetServerConfigurableFlag;
+use rustutils::android::system_properties;
 
 #[derive(Parser)]
 #[command(about = "Command interface for profcollectd", long_about = None)]
@@ -36,6 +38,10 @@ enum Commands {
     Report,
     /// Clear all local data and reset the state.
     Reset,
+    /// Set property for profcollectd.
+    SetProperty,
+    /// Dump property configurations for profcollectd.
+    DumpProperty,
 }
 
 #[derive(Args)]
@@ -67,6 +73,18 @@ fn main() -> Result<()> {
         Commands::Reset => {
             libprofcollectd::reset().context("Failed to reset.")?;
             println!("Reset done.");
+        }
+        Commands::SetProperty => {
+            libprofcollectd::write_config_to_properties()
+                .context("Failed to write config to properties.")?;
+        }
+        Commands::DumpProperty => {
+            let curr_value =
+                system_properties::read("persist.profcollectd.enabled")?.unwrap_or("".to_string());
+            let config_value =
+                GetServerConfigurableFlag("profcollect_native_boot", "enabled", "false");
+            println!("persist.profcollectd.enabled={}", curr_value);
+            println!("Device config profcollect_native_boot.enabled={}", config_value);
         }
     }
     Ok(())

@@ -1,6 +1,6 @@
 # Simpleperf
 
-Android Studio includes a graphical front end to Simpleperf, documented in
+Android Studio includes a graphical frontend to Simpleperf, documented in
 [Inspect CPU activity with CPU Profiler](https://developer.android.com/studio/profile/cpu-profiler).
 Most users will prefer to use that instead of using Simpleperf directly.
 
@@ -11,88 +11,119 @@ This file contains documentation for simpleperf maintainers.
 
 There is also [user documentation](doc/README.md).
 
-## Building new prebuilts
+## Updating the prebuilts in system/extras/simpleperf
 
-To snap the aosp-simpleperf-release branch to ToT AOSP main and kick off a
-build, use [this coastguard
-page](https://android-build.googleplex.com/coastguard/dashboard/5938649007521792/#/request/create)
-and choose "aosp-simpleperf-release" from the "Branch" dropdown. Then click
-"Submit build requests". You'll get emails keeping you up to date with the
-progress of the snap and the build.
+Find the latest green build of simpleperf targets in
+`ab/git_main-without-vendor`. Once you have the build id (a 7-digit number) and
+the build is complete, run the update script from within the
+`system/extras/simpleperf` directory:
 
-## Updating the prebuilts
-
-Once you have the build id (a 7-digit number) and the build is complete, run the
-update script from within the `system/extras/simpleperf` directory:
-```
-$ ./scripts/update.py --build 1234567
+```sh
+$ ./scripts/update.py --build <build id>
 ```
 
 This will create a new change that you can `repo upload`, then approve and
 submit as normal.
 
-For testing, I usually only run python host tests as below:
-```
+For testing, we usually only run python host tests as below:
+
+```sh
 $ ./scripts/test/test.py --only-host-test
 ```
 
-To test all scripts, please use python 3.8+ and install below packages:
-```
-$ pip install bokeh jinja2 pandas protobuf textable
+To test all scripts, please use Python 3.8+ and install the following packages:
+
+```sh
+$ pip install -r scripts/test/requirements.txt
+# or
+$ pip install bokeh jinja2 pandas protobuf texttable
 ```
 
-## Updating the prebuilts in prebuilts/simpleperf
+Or you can use `setup_test_env.py` to setup the test environment.
 
-Download ndk branch.
+```sh
+$ python3 scripts/test/setup_test_env.py
 ```
+
+Then activate the virtual environment and set `PYTHONPATH` using the commands printed by the script.
+
+## Updating the prebuilts in prebuilts/simpleperf (for NDK)
+
+Find the latest green build of simpleperf targets in
+`ab/git_main-without-vendor`.
+
+```sh
+$ mkdir main-ndk && cd main-ndk
+$ REPO_ALLOW_SHALLOW=0 repo init -c -u sso://googleplex-android/platform/manifest \
+    -b main-ndk --use-superproject --partial-clone --clone-filter=blob:limit=10k && \
+   repo sync -c -j32 && /google/bin/releases/repomon/repomon.par install -y $PWD
+$ ./update --build <build id>
+```
+
+```sh
+# You need to use git for testing Windows.
+$ git clone https://googleplex-android.googlesource.com/platform/prebuilts/simpleperf
+$ cd simpleperf
+```
+
+Then manually edit `ChangeLog` or use Gemini to generate it. This will create a
+new change that we can upload for review.
+
+```sh
+$ repo upload .
+```
+
+```sh
+# If you are working on Windows
+$ git push origin HEAD:refs/for/main
+```
+
+For testing, we verify that the scripts run on Darwin, Linux, and Windows for
+Android versions from Q to the current release in four steps:
+
+1.  Test on Android emulators running on a Linux x86_64 host. You should use the
+    [Android Command-line tools](https://developer.android.com/tools) to
+    download and run prebuilt images.
+
+```sh
+$ ./test/test.py -d <devices> -r 3
+```
+
+The scripts support Android Q and above. Since testing older versions is easier
+on emulators, we only test Android Q on them.
+
+Currently, emulator tests may experience cleanup issues, which can cause them to
+fail or take longer to run. There are also a few known test failures that are
+being investigated.
+
+1.  Test on Android devices connected to a Linux x86_64 host.
+
+```sh
+$ ./test/test.py -d <devices> -r 3
+```
+
+1.  Test on an Android device connected to a Darwin x86_64 host.
+
+```sh
+$ ./test/test.py -d <devices> -r 1
+```
+
+1.  Test on an Android device connected to a Windows x86_64 host.
+
+```sh
+$ ./test/test.py -d <devices> -r 1
+```
+
+To check simpleperf contents released in NDK, we can build the NDK package in an
+NDK branch.
+
+```sh
 $ repo init -u persistent-https://android.git.corp.google.com/platform/manifest -b master-ndk
 $ repo sync
+$ ndk/checkbuild.py --package --system linux --module simpleperf
 ```
 
-In prebuilts/simpleperf, run `update.py`:
-```
-$ ./update.py --build <bid>
-```
+The NDK package is generated in the `out/` directory.
 
-Then manually edit `ChangeLog`.
-This will create a new change that you can `repo upload`, then approve and submit as normal.
-
-For testing, we need to test if the scripts run on darwin/linux/windows for different android
-versions. I usually split it to four parts:
-
-1. Test on android emulators running on linux x86_64 host, for android version N/O/P/Q/R/S/current.
-
-```
-$ ./test/test.py -d <devices> -r 3
-```
-
-The scripts support android >= N. But it's easier to test old versions on emulators. So I only test
-android N on emulators.
-
-Currently, the tests have problems in clean up. So tests on emulator may fail and take too long to
-run. And there are a few known failed cases. Hopefully they will be fixed soon.
-
-1. Test on android devices connected to linux x86_64 host, for android version O/P/Q/R/S/current.
-
-```
-$ ./test/test.py -d <devices> -r 3
-```
-
-3. Test on an android device connected to darwin x86_64 host, for one of android version O/P/Q/R/S/current.
-
-```
-$ ./test/test.py -d <devices> -r 1
-```
-
-4. Test on an android device connected to darwin x86_64 host, for one of android version O/P/Q/R/S/current.
-
-```
-$ ./test/test.py -d <devices> -r 1
-```
-
-To check simpleperf contents released in ndk, we can build ndk package.
-```
-$ <top_dir>/ndk/checkbuild.py --package --system linux --module simpleperf
-```
-
-The ndk package is generated in `out/` directory.
+After merging the prebuilt update, the CL can be cherry-picked to NDK release
+branches.
