@@ -439,6 +439,11 @@ cc_binary {
                 dir: "simpleperf/darwin/x86_64",
             },
         },
+        darwin_arm64: {
+            dist: {
+                dir: "simpleperf/darwin/arm64",
+            },
+        },
 
         linux_glibc_x86_64: {
             dist: {
@@ -521,6 +526,11 @@ cc_library_shared {
         darwin_x86_64: {
             dist: {
                 dir: "simpleperf/darwin/x86_64",
+            },
+        },
+        darwin_arm64: {
+            dist: {
+                dir: "simpleperf/darwin/arm64",
             },
         },
 
