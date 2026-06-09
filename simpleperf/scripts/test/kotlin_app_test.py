@@ -126,8 +126,8 @@ class TestExampleKotlinTraceOffCpu(TestExampleBase):
         function_prefix = 'simpleperf.example.kotlin.SleepActivity$createRunSleepThread$1.'
         self.check_strings_in_file("report.txt", [
             function_prefix + "run",
-            function_prefix + "RunFunction",
-            function_prefix + "SleepFunction"
+            function_prefix + "runFunction",
+            function_prefix + "sleepFunction"
         ])
         if self.use_compiled_java_code:
             remove("annotated_files")
@@ -138,13 +138,13 @@ class TestExampleKotlinTraceOffCpu(TestExampleBase):
             self.check_annotation_summary(summary_file, [
                 ("SleepActivity.kt", 80, 20),
                 ("run", 80, 0),
-                ("RunFunction", 20, 20),
-                ("SleepFunction", 20, 0),
+                ("runFunction", 20, 20),
+                ("sleepFunction", 20, 0),
                 ("line 23", 20, 0),
                 ("line 31", 20, 0)])
 
         self.run_cmd([INFERNO_SCRIPT, "-sc"])
         self.check_inferno_report_html([
             (function_prefix + 'run', 80),
-            (function_prefix + 'RunFunction', 20),
-            (function_prefix + 'SleepFunction', 20)])
+            (function_prefix + 'runFunction', 20),
+            (function_prefix + 'sleepFunction', 20)])
