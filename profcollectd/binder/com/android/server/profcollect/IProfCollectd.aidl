@@ -22,6 +22,8 @@ import com.android.server.profcollect.IProviderStatusCallback;
 interface IProfCollectd {
     void trace_system(@utf8InCpp String tag, int durationMs);
     void trace_process(@utf8InCpp String tag, @utf8InCpp String processes, int durationMs);
+    void trace_app(@utf8InCpp String tag, @utf8InCpp String appPackageName,
+            int userId, int durationMs);
     void process();
     /** -1 if there is no usageSetting */
     @utf8InCpp String report(int usageSetting);

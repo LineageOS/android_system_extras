@@ -30,8 +30,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Request an one-off system-wide trace.
+    /// Request a one-off system-wide trace.
     Trace(TraceArgs),
+    /// Request a one-off app trace.
+    TraceApp(TraceAppArgs),
     /// Convert traces to perf profiles.
     Process,
     /// Create a report containing all profiles.
@@ -52,6 +54,17 @@ struct TraceArgs {
     duration_ms: i32,
 }
 
+#[derive(Args)]
+struct TraceAppArgs {
+    package_name: String,
+    #[arg(short = 'u', long, default_value_t = 0)]
+    user: i32,
+    #[arg(short = 't', long = "tag", default_value_t = String::from("manual"))]
+    tag: String,
+    #[arg(short = 'd', long = "duration", default_value_t = 1000)]
+    duration_ms: i32,
+}
+
 fn main() -> Result<()> {
     libprofcollectd::init_logging();
 
@@ -60,6 +73,11 @@ fn main() -> Result<()> {
         Commands::Trace(TraceArgs { tag, duration_ms }) => {
             println!("Performing system-wide trace");
             libprofcollectd::trace_system(tag, *duration_ms).context("Failed to trace.")?;
+        }
+        Commands::TraceApp(TraceAppArgs { package_name, user, tag, duration_ms }) => {
+            println!("Performing app trace for {} (user {})", package_name, user);
+            libprofcollectd::trace_app(tag, package_name, *user, *duration_ms)
+                .context("Failed to trace app.")?;
         }
         Commands::Process => {
             println!("Processing traces");
