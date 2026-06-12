@@ -1,0 +1,9 @@
+package: "com.android.profcollectd.flags"
+container: "system"
+
+flag {
+    name: "enable_profcollectd_on_user_build"
+    namespace: "llvm_and_toolchains"
+    description: "Enable profcollectd service on user builds."
+    bug: "322401091"
+}
