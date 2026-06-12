@@ -17,6 +17,13 @@
 package {
     default_team: "trendy_team_llvm_and_toolchains",
     default_applicable_licenses: ["system_extras_simpleperf_license"],
+    default_visibility: [
+        "//cts/tests/tests/simpleperf",
+        "//platform_testing",
+        "//system/core/shell_and_utilities",
+        "//system/extras/profcollectd/libprofcollectd",
+        "//system/extras/simpleperf:__subpackages__",
+    ],
 }
 
 // Added automatically by a large-scale-change
