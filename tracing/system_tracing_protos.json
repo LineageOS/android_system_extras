@@ -23,7 +23,7 @@
     },
     {
       "scope": "perfetto.protos.TracePacket",
-      "ranges": [[56, 56], [88, 88], [92, 92], [93, 94], [96, 97], [104, 105], [112, 112], [114, 114], [116, 116]],
+      "ranges": [[56, 56], [88, 88], [92, 92], [93, 94], [96, 97], [104, 105], [112, 112], [114, 114], [116, 116], [121, 121]],
       "allocations": [
 	{
           "name": "art_heap_graph",
@@ -42,7 +42,7 @@
         },
         {
           "name": "frameworks_native",
-          "ranges": [[93, 94], [104, 105], [112, 112]],
+          "ranges": [[93, 94], [104, 105], [112, 112], [121, 121]],
           "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
         },
         {
