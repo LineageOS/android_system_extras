@@ -83,25 +83,25 @@ cc_defaults {
 cc_library_static {
     name: "libsimpleperf_etm_decoder",
     defaults: [
-        "simpleperf_cflags",
         "libsimpleperf_readelf_defaults",
+        "simpleperf_cflags",
     ],
     host_supported: true,
     srcs: ["ETMDecoder.cpp"],
     cppflags: [
         // flags needed to include libopencsd_decoder headers
         "-Wno-ignored-qualifiers",
-        "-Wno-unused-parameter",
-        "-Wno-switch",
-        "-Wno-unused-private-field",
         "-Wno-implicit-fallthrough",
+        "-Wno-switch",
+        "-Wno-unused-parameter",
+        "-Wno-unused-private-field",
         "-fexceptions",
     ],
     rtti: true,
     static_libs: [
-        "libopencsd_decoder",
         "libbase",
         "liblog",
+        "libopencsd_decoder",
     ],
     target: {
         windows: {
@@ -130,20 +130,20 @@ cc_defaults {
     name: "simpleperf_static_libs",
     defaults: [
         "libsimpleperf_readelf_defaults",
-        "simpleperf_cflags",
         "rust_static_std",
+        "simpleperf_cflags",
     ],
     host_supported: true,
     static_libs: [
-        "libsimpleperf_etm_decoder",
-        "libsimpleperf_regex",
-        "libpcre2",
         "libbase",
         "liblog",
         "liblzma",
-        "libutils",
-        "libprotobuf-cpp-lite",
         "libopencsd_decoder",
+        "libpcre2",
+        "libprotobuf-cpp-lite",
+        "libsimpleperf_etm_decoder",
+        "libsimpleperf_regex",
+        "libutils",
         "libz",
         "libziparchive",
         "libzstd",
@@ -152,12 +152,12 @@ cc_defaults {
     target: {
         linux: {
             static_libs: [
-                "libunwindstack",
                 "libcutils",
                 "libdexfile_support",
-                "libprocinfo",
                 "libevent",
+                "libprocinfo",
                 "librustc_demangle_static",
+                "libunwindstack",
             ],
             runtime_libs: [
                 "libdexfile", // libdexfile_support dependency
@@ -177,17 +177,17 @@ cc_defaults {
 cc_defaults {
     name: "simpleperf_shared_libs",
     defaults: [
-        "simpleperf_cflags",
         "libsimpleperf_readelf_defaults",
         "rust_static_std",
+        "simpleperf_cflags",
     ],
     host_supported: false,
     static_libs: [
-        "libsimpleperf_etm_decoder",
-        "libsimpleperf_regex",
         "libdexfile_support",
         "libopencsd_decoder",
         "librustc_demangle_static",
+        "libsimpleperf_etm_decoder",
+        "libsimpleperf_regex",
         "libzstd",
     ],
     shared_libs: [
@@ -225,6 +225,12 @@ genrule {
 cc_defaults {
     name: "libsimpleperf_srcs",
     srcs: [
+        ":simpleperf_event_table",
+        "BranchListFile.cpp",
+        "RecordFilter.cpp",
+        "SPEDecoder.cpp",
+        "ZstdUtil.cpp",
+        "branch_list.proto",
         "cmd_dumprecord.cpp",
         "cmd_help.cpp",
         "cmd_inject.cpp",
@@ -235,8 +241,6 @@ cc_defaults {
         "cmd_report_sample.proto",
         "command.cpp",
         "dso.cpp",
-        "branch_list.proto",
-        "BranchListFile.cpp",
         "event_attr.cpp",
         "event_type.cpp",
         "kallsyms.cpp",
@@ -246,17 +250,13 @@ cc_defaults {
         "read_elf.cpp",
         "read_symbol_map.cpp",
         "record.cpp",
-        "RecordFilter.cpp",
         "record_file.proto",
         "record_file_reader.cpp",
         "record_file_writer.cpp",
         "report_utils.cpp",
-        "SPEDecoder.cpp",
         "thread_tree.cpp",
         "tracing.cpp",
         "utils.cpp",
-        "ZstdUtil.cpp",
-        ":simpleperf_event_table",
     ],
     target: {
         android: {
@@ -268,6 +268,14 @@ cc_defaults {
             srcs: [
                 "AddrFilter.cpp",
                 "CallChainJoiner.cpp",
+                "ETMRecorder.cpp",
+                "IOEventLoop.cpp",
+                "JITDebugReader.cpp",
+                "MapRecordReader.cpp",
+                "OfflineUnwinder.cpp",
+                "ProbeEvents.cpp",
+                "RecordReadThread.cpp",
+                "SPERecorder.cpp",
                 "cmd_api.cpp",
                 "cmd_debug_unwind.cpp",
                 "cmd_list.cpp",
@@ -276,17 +284,9 @@ cc_defaults {
                 "cmd_stat.cpp",
                 "cmd_trace_sched.cpp",
                 "environment.cpp",
-                "ETMRecorder.cpp",
                 "event_fd.cpp",
                 "event_selection_set.cpp",
-                "IOEventLoop.cpp",
-                "JITDebugReader.cpp",
-                "MapRecordReader.cpp",
-                "OfflineUnwinder.cpp",
-                "ProbeEvents.cpp",
                 "read_dex_file.cpp",
-                "RecordReadThread.cpp",
-                "SPERecorder.cpp",
                 "workload.cpp",
             ],
         },
@@ -430,9 +430,6 @@ cc_binary {
             stem: "simpleperf",
         },
         darwin: {
-            dist: {
-                dir: "simpleperf/darwin/x86",
-            },
             host_ldlibs: [
                 "-framework CoreFoundation",
             ],
@@ -442,41 +439,30 @@ cc_binary {
                 dir: "simpleperf/darwin/x86_64",
             },
         },
-        linux_glibc_x86: {
+        darwin_arm64: {
             dist: {
-                dir: "simpleperf/linux/x86",
+                dir: "simpleperf/darwin/arm64",
             },
         },
+
         linux_glibc_x86_64: {
             dist: {
                 dir: "simpleperf/linux/x86_64",
             },
         },
-        linux_musl_x86: {
-            dist: {
-                dir: "simpleperf/linux_musl/x86",
-            },
-        },
+
         linux_musl_x86_64: {
             dist: {
                 dir: "simpleperf/linux_musl/x86_64",
             },
         },
-        linux_musl_arm: {
-            dist: {
-                dir: "simpleperf/linux_musl/arm",
-            },
-        },
+
         linux_musl_arm64: {
             dist: {
                 dir: "simpleperf/linux_musl/arm64",
             },
         },
-        windows_x86: {
-            dist: {
-                dir: "simpleperf/windows/x86",
-            },
-        },
+
         windows_x86_64: {
             dist: {
                 dir: "simpleperf/windows/x86_64",
@@ -533,9 +519,6 @@ cc_library_shared {
             static_libs: ["libdexfile_static"],
         },
         darwin: {
-            dist: {
-                dir: "simpleperf/darwin/x86",
-            },
             host_ldlibs: [
                 "-framework CoreFoundation",
             ],
@@ -545,41 +528,30 @@ cc_library_shared {
                 dir: "simpleperf/darwin/x86_64",
             },
         },
-        linux_glibc_x86: {
+        darwin_arm64: {
             dist: {
-                dir: "simpleperf/linux/x86",
+                dir: "simpleperf/darwin/arm64",
             },
         },
+
         linux_glibc_x86_64: {
             dist: {
                 dir: "simpleperf/linux/x86_64",
             },
         },
-        linux_musl_x86: {
-            dist: {
-                dir: "simpleperf/linux_musl/x86",
-            },
-        },
+
         linux_musl_x86_64: {
             dist: {
                 dir: "simpleperf/linux_musl/x86_64",
             },
         },
-        linux_musl_arm: {
-            dist: {
-                dir: "simpleperf/linux_musl/arm",
-            },
-        },
+
         linux_musl_arm64: {
             dist: {
                 dir: "simpleperf/linux_musl/arm64",
             },
         },
-        windows_x86: {
-            dist: {
-                dir: "simpleperf/windows/x86",
-            },
-        },
+
         windows_x86_64: {
             dist: {
                 dir: "simpleperf/windows/x86_64",
@@ -591,17 +563,20 @@ cc_library_shared {
 cc_defaults {
     name: "simpleperf_test_srcs",
     tidy_timeout_srcs: [
-        "record_test.cpp",
         "cmd_report_sample_test.cpp",
         "cmd_report_test.cpp",
+        "record_test.cpp",
     ],
     srcs: [
         "BranchListFile_test.cpp",
+        "RecordFilter_test.cpp",
+        "RegEx_test.cpp",
+        "ZstdUtil_test.cpp",
         "cmd_inject_test.cpp",
         "cmd_kmem_test.cpp",
         "cmd_merge_test.cpp",
-        "cmd_report_test.cpp",
         "cmd_report_sample_test.cpp",
+        "cmd_report_test.cpp",
         "command_test.cpp",
         "dso_test.cpp",
         "gtest_main.cpp",
@@ -610,17 +585,14 @@ cc_defaults {
         "read_apk_test.cpp",
         "read_elf_test.cpp",
         "read_symbol_map_test.cpp",
-        "RecordFilter_test.cpp",
-        "RegEx_test.cpp",
         "record_file_test.cpp",
         "record_test.cpp",
         "report_utils_test.cpp",
         "sample_tree_test.cpp",
-        "thread_tree_test.cpp",
         "test_util.cpp",
+        "thread_tree_test.cpp",
         "tracing_test.cpp",
         "utils_test.cpp",
-        "ZstdUtil_test.cpp",
     ],
     target: {
         android: {
@@ -630,30 +602,30 @@ cc_defaults {
         },
         linux: {
             tidy_timeout_srcs: [
-                "cmd_stat_test.cpp",
                 "cmd_record_test.cpp",
+                "cmd_stat_test.cpp",
             ],
             srcs: [
                 "AddrFilter_test.cpp",
                 "CallChainJoiner_test.cpp",
-                "cmd_api_test.cpp",
-                "cmd_debug_unwind_test.cpp",
-                "cmd_dumprecord_test.cpp",
-                "cmd_list_test.cpp",
-                "cmd_record_test.cpp",
-                "cmd_monitor_test.cpp",
-                "cmd_stat_test.cpp",
-                "cmd_trace_sched_test.cpp",
-                "environment_test.cpp",
                 "ETMRecorder_test.cpp",
-                "event_selection_set_test.cpp",
                 "IOEventLoop_test.cpp",
                 "JITDebugReader_test.cpp",
                 "MapRecordReader_test.cpp",
                 "OfflineUnwinder_test.cpp",
                 "ProbeEvents_test.cpp",
-                "read_dex_file_test.cpp",
                 "RecordReadThread_test.cpp",
+                "cmd_api_test.cpp",
+                "cmd_debug_unwind_test.cpp",
+                "cmd_dumprecord_test.cpp",
+                "cmd_list_test.cpp",
+                "cmd_monitor_test.cpp",
+                "cmd_record_test.cpp",
+                "cmd_stat_test.cpp",
+                "cmd_trace_sched_test.cpp",
+                "environment_test.cpp",
+                "event_selection_set_test.cpp",
+                "read_dex_file_test.cpp",
                 "workload_test.cpp",
             ],
         },
@@ -663,8 +635,8 @@ cc_defaults {
 cc_test {
     name: "simpleperf_unit_test",
     defaults: [
-        "simpleperf_test_srcs",
         "simpleperf_static_libs",
+        "simpleperf_test_srcs",
     ],
     static_libs: [
         "libgmock",
@@ -716,8 +688,8 @@ cc_test {
 cc_library_static {
     name: "libsimpleperf_cts_test",
     defaults: [
-        "simpleperf_test_srcs",
         "simpleperf_shared_libs",
+        "simpleperf_test_srcs",
     ],
     host_supported: false,
     cflags: [
@@ -777,9 +749,9 @@ cc_defaults {
 cc_fuzz {
     name: "libsimpleperf_report_fuzzer",
     defaults: [
+        "libdexfile_static_transitive_defaults",
         "simpleperf_fuzzer_defaults",
         "simpleperf_static_libs",
-        "libdexfile_static_transitive_defaults",
     ],
     fuzzing_frameworks: {
         afl: false,
@@ -807,9 +779,9 @@ cc_fuzz {
 cc_fuzz {
     name: "simpleperf_writer_fuzzer",
     defaults: [
+        "libdexfile_static_transitive_defaults",
         "simpleperf_fuzzer_defaults",
         "simpleperf_static_libs",
-        "libdexfile_static_transitive_defaults",
     ],
     fuzzing_frameworks: {
         afl: false,
@@ -840,8 +812,8 @@ genrule {
     srcs: [
         "**/*.proto",
         "app_api/**/*",
-        "doc/**/*",
         "demo/**/*",
+        "doc/**/*",
         "runtest/**/*",
         "scripts/**/*",
         "testdata/**/*",

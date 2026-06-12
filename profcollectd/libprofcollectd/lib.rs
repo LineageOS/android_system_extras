@@ -88,6 +88,12 @@ pub fn trace_system(tag: &str, duration_ms: i32) -> Result<()> {
     Ok(())
 }
 
+/// Immediately schedule a one-off app trace.
+pub fn trace_app(tag: &str, package_name: &str, user_id: i32, duration_ms: i32) -> Result<()> {
+    get_profcollectd_service()?.trace_app(tag, package_name, user_id, duration_ms)?;
+    Ok(())
+}
+
 /// Process traces.
 pub fn process() -> Result<()> {
     get_profcollectd_service()?.process()?;

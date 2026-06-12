@@ -23,22 +23,27 @@
     },
     {
       "scope": "perfetto.protos.TracePacket",
-      "range": [116, 116],
+      "ranges": [[93, 94], [96, 97], [104, 105], [112, 112], [116, 116]],
       "allocations": [
         {
+          "name": "frameworks_native",
+          "ranges": [[93, 94], [104, 105], [112, 112]],
+          "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
+        },
+        {
           "name": "frameworks_base",
-          "ranges": [[116, 116]],
+          "ranges": [[96, 97], [116, 116]],
           "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
         }
       ]
     },
     {
       "scope": "perfetto.protos.InternedData",
-      "range": [42, 42],
+      "ranges": [[42, 42], [44, 44]],
       "allocations": [
         {
           "name": "frameworks_base",
-          "ranges": [[42, 42]],
+          "ranges": [[42, 42], [44, 44]],
           "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
         }
       ]

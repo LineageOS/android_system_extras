@@ -15,11 +15,11 @@
 //
 
 //! Trace provider backed by Intel LBR, using simpleperf tool.
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::fs::{read_dir, remove_file};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use trace_provider::{prune_memory, TraceProvider};
+use trace_provider::{TraceProvider, prune_memory};
 
 use crate::trace_provider;
 
@@ -82,24 +82,11 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
         sampling_period: &Duration,
         processes: &str,
     ) {
-        let trace_file = trace_provider::get_path(trace_dir, tag, LBR_TRACEFILE_EXTENSION);
-        let event_name = "BR_INST_RETIRED.NEAR_TAKEN:u";
-        let duration: String = sampling_period.as_secs_f64().to_string();
-        let args: Vec<&str> = vec![
-            "-p",
-            processes,
-            "-e",
-            event_name,
-            "-c",
-            LBR_SAMPLE_PERIOD,
-            "--duration",
-            &duration,
-            "-b",
-            "--no-dump-symbols",
-            "-o",
-            trace_file.to_str().unwrap(),
-        ];
-        simpleperf_profcollect::run_record_cmd(&args);
+        self.record(trace_dir, tag, sampling_period, processes, false);
+    }
+
+    fn trace_app(&self, trace_dir: &Path, tag: &str, sampling_period: &Duration, processes: &str) {
+        self.record(trace_dir, tag, sampling_period, processes, true);
     }
 
     fn process(&self, trace_dir: &Path, profile_dir: &Path, binary_filter: &str) -> Result<()> {
@@ -157,5 +144,36 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
 impl SimpleperfLbrTraceProvider {
     pub fn supported() -> bool {
         simpleperf_profcollect::is_lbr_available()
+    }
+
+    fn record(
+        &self,
+        trace_dir: &Path,
+        tag: &str,
+        sampling_period: &Duration,
+        processes: &str,
+        restricted: bool,
+    ) {
+        let trace_file = trace_provider::get_path(trace_dir, tag, LBR_TRACEFILE_EXTENSION);
+        let event_name = "BR_INST_RETIRED.NEAR_TAKEN:u";
+        let duration: String = sampling_period.as_secs_f64().to_string();
+        let mut args: Vec<&str> = vec![
+            "-p",
+            processes,
+            "-e",
+            event_name,
+            "-c",
+            LBR_SAMPLE_PERIOD,
+            "--duration",
+            &duration,
+            "-b",
+            "--no-dump-symbols",
+            "-o",
+            trace_file.to_str().unwrap(),
+        ];
+        if restricted {
+            args.push("--restricted-env");
+        }
+        simpleperf_profcollect::run_record_cmd(&args);
     }
 }

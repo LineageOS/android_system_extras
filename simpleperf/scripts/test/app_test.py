@@ -23,7 +23,7 @@ import sys
 from typing import List, Tuple
 
 from simpleperf_report_lib import ReportLib
-from simpleperf_utils import remove
+from simpleperf_utils import log_fatal, remove
 from . test_utils import TestBase, TestHelper, AdbHelper, INFERNO_SCRIPT
 
 
@@ -275,7 +275,7 @@ class TestRecordingRealApps(TestBase):
         # Test using --launch to start the app.
         self.run_cmd(['app_profiler.py', '--app', 'com.google.sample.tunnel',
                      '--launch', '-r', '-e cpu-clock -g --duration 10',
-                     '--unrepresentative_profile_debug_app'])
+                      '--unrepresentative_profile_debug_app'])
         self.check_symbol_in_record_file('PlayScene::DoFrame')
 
         # Check app versioncode.
@@ -289,6 +289,6 @@ class TestRecordingRealApps(TestBase):
         if TestHelper.android_version >= 12:
             subproc = subprocess.run([sys.executable, TestHelper.script_path('app_profiler.py'),
                                       '--app', 'com.google.sample.tunnel'],
-                                      stderr=subprocess.PIPE, text=True, check=False)
+                                     stderr=subprocess.PIPE, text=True, check=False)
             self.assertNotEqual(subproc.returncode, 0)
             self.assertIn('com.google.sample.tunnel is a debug build', subproc.stderr)

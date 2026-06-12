@@ -16,7 +16,7 @@
 
 //! ProfCollect Binder service implementation.
 
-use anyhow::{anyhow, Context, Error, Result};
+use anyhow::{Context, Error, Result, anyhow};
 use binder::Result as BinderResult;
 use binder::{SpIBinder, Status};
 use profcollectd_aidl_interface::aidl::com::android::server::profcollect::IProfCollectd::IProfCollectd;
@@ -28,7 +28,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::config::{
-    clear_data, Config, CONFIG_FILE, PROFILE_OUTPUT_DIR, REPORT_OUTPUT_DIR, REPORT_RETENTION_SECS,
+    CONFIG_FILE, Config, PROFILE_OUTPUT_DIR, REPORT_OUTPUT_DIR, REPORT_RETENTION_SECS, clear_data,
 };
 use crate::report::{get_report_ts, pack_report};
 use crate::scheduler::Scheduler;
@@ -63,6 +63,19 @@ impl IProfCollectd for ProfcollectdBinderService {
         lock.scheduler
             .trace_process(&lock.config, tag, process, duration_ms)
             .context("Failed to perform process trace.")
+            .map_err(err_to_binder_status)
+    }
+    fn trace_app(
+        &self,
+        tag: &str,
+        app_package_name: &str,
+        user_id: i32,
+        duration_ms: i32,
+    ) -> BinderResult<()> {
+        let lock = &mut *self.lock();
+        lock.scheduler
+            .trace_app(&lock.config, tag, app_package_name, user_id, duration_ms)
+            .context("Failed to perform app trace.")
             .map_err(err_to_binder_status)
     }
     fn process(&self) -> BinderResult<()> {

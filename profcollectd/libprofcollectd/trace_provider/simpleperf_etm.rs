@@ -16,13 +16,13 @@
 
 //! Trace provider backed by ARM Coresight ETM, using simpleperf tool.
 
-use anyhow::{anyhow, Result};
-use nix::libc::{sysconf, _SC_PAGESIZE};
-use std::fs::{read_dir, remove_file, File};
+use anyhow::{Result, anyhow};
+use nix::libc::{_SC_PAGESIZE, sysconf};
+use std::fs::{File, read_dir, remove_file};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use trace_provider::{prune_memory, TraceProvider};
+use trace_provider::{TraceProvider, prune_memory};
 
 use crate::config;
 use crate::trace_provider;
@@ -60,11 +60,7 @@ fn pages_for_bytes(target_bytes: u64, page_size: u64) -> u64 {
         page_size
     );
     let pages = target_bytes / page_size;
-    if pages == 0 {
-        1
-    } else {
-        pages
-    }
+    if pages == 0 { 1 } else { pages }
 }
 
 fn get_mem_available_kb() -> Result<u64, std::io::Error> {
@@ -195,38 +191,11 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
         sampling_period: &Duration,
         processes: &str,
     ) {
-        let trace_file = trace_provider::get_path(trace_dir, tag, ETM_TRACEFILE_EXTENSION);
-        let event_name = "cs-etm:u";
-        let duration: String = sampling_period.as_secs_f64().to_string();
-        let buffer_config = match get_memory_adaptive_buffer_config() {
-            Ok(config) => config,
-            Err(e) => {
-                log::warn!("Failed to get memory adaptive buffer config: {}", e);
-                return;
-            }
-        };
-        let user_buffer_size_str = buffer_config.user_buffer_size.to_string();
-        let aux_buffer_size_str = buffer_config.aux_buffer_size.to_string();
-        let mmap_pages_str = buffer_config.mmap_pages.to_string();
-        let args: Vec<&str> = vec![
-            "-p",
-            processes,
-            "-e",
-            event_name,
-            "--duration",
-            &duration,
-            "-z",
-            "--no-dump-symbols",
-            "--user-buffer-size",
-            &user_buffer_size_str,
-            "--aux-buffer-size",
-            &aux_buffer_size_str,
-            "-m",
-            &mmap_pages_str,
-            "-o",
-            trace_file.to_str().unwrap(),
-        ];
-        simpleperf_profcollect::run_record_cmd(&args);
+        self.record(trace_dir, tag, sampling_period, processes, false);
+    }
+
+    fn trace_app(&self, trace_dir: &Path, tag: &str, sampling_period: &Duration, processes: &str) {
+        self.record(trace_dir, tag, sampling_period, processes, true);
     }
 
     fn process(&self, trace_dir: &Path, profile_dir: &Path, binary_filter: &str) -> Result<()> {
@@ -285,5 +254,50 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
 impl SimpleperfEtmTraceProvider {
     pub fn supported() -> bool {
         simpleperf_profcollect::is_etm_driver_available()
+    }
+
+    fn record(
+        &self,
+        trace_dir: &Path,
+        tag: &str,
+        sampling_period: &Duration,
+        processes: &str,
+        restricted: bool,
+    ) {
+        let trace_file = trace_provider::get_path(trace_dir, tag, ETM_TRACEFILE_EXTENSION);
+        let event_name = "cs-etm:u";
+        let duration: String = sampling_period.as_secs_f64().to_string();
+        let buffer_config = match get_memory_adaptive_buffer_config() {
+            Ok(config) => config,
+            Err(e) => {
+                log::warn!("Failed to get memory adaptive buffer config: {}", e);
+                return;
+            }
+        };
+        let user_buffer_size_str = buffer_config.user_buffer_size.to_string();
+        let aux_buffer_size_str = buffer_config.aux_buffer_size.to_string();
+        let mmap_pages_str = buffer_config.mmap_pages.to_string();
+        let mut args: Vec<&str> = vec![
+            "-p",
+            processes,
+            "-e",
+            event_name,
+            "--duration",
+            &duration,
+            "-z",
+            "--no-dump-symbols",
+            "--user-buffer-size",
+            &user_buffer_size_str,
+            "--aux-buffer-size",
+            &aux_buffer_size_str,
+            "-m",
+            &mmap_pages_str,
+            "-o",
+            trace_file.to_str().unwrap(),
+        ];
+        if restricted {
+            args.push("--restricted-env");
+        }
+        simpleperf_profcollect::run_record_cmd(&args);
     }
 }
