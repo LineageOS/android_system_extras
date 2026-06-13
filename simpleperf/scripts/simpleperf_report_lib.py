@@ -768,7 +768,7 @@ class ProtoFileReportLib:
                          '`pip install protobuf==4.21`.')
         return ProtoFileReportLib._report_sample_pb2
 
-    def __init__(self, native_lib_path: str | None = None):
+    def __init__(self, native_lib_path: Optional[str] = None):
         self._lib = _load_native_libsimpleperf_report(native_lib_path)
 
         self._create_report_utils_func = self._lib.ReportUtils_Create
