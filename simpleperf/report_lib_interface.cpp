@@ -36,6 +36,8 @@
 #include "tracing.h"
 #include "utils.h"
 
+#include "include/simpleperf_export.h"
+
 extern "C" {
 
 struct Sample {
@@ -873,48 +875,49 @@ using ReportLib = simpleperf::ReportLib;
 
 extern "C" {
 
-#define EXPORT __attribute__((visibility("default")))
-
 // Create a new instance,
 // pass the instance to the other functions below.
-ReportLib* CreateReportLib() EXPORT;
-void DestroyReportLib(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT ReportLib* CreateReportLib();
+SIMPLEPERF_EXPORT void DestroyReportLib(ReportLib* report_lib);
 
 // Set log severity, different levels are:
 // verbose, debug, info, warning, error, fatal.
-bool SetLogSeverity(ReportLib* report_lib, const char* log_level) EXPORT;
-bool SetSymfs(ReportLib* report_lib, const char* symfs_dir) EXPORT;
-bool SetRecordFile(ReportLib* report_lib, const char* record_file) EXPORT;
-bool SetKallsymsFile(ReportLib* report_lib, const char* kallsyms_file) EXPORT;
-void ShowIpForUnknownSymbol(ReportLib* report_lib) EXPORT;
-void ShowArtFrames(ReportLib* report_lib, bool show) EXPORT;
-bool RemoveMethod(ReportLib* report_lib, const char* method_name_regex) EXPORT;
-void MergeJavaMethods(ReportLib* report_lib, bool merge) EXPORT;
-bool AddProguardMappingFile(ReportLib* report_lib, const char* mapping_file) EXPORT;
-const char* GetSupportedTraceOffCpuModes(ReportLib* report_lib) EXPORT;
-bool SetTraceOffCpuMode(ReportLib* report_lib, const char* mode) EXPORT;
-bool SetSampleFilter(ReportLib* report_lib, const char** filters, int filters_len) EXPORT;
-bool AggregateThreads(ReportLib* report_lib, const char** thread_name_regex,
-                      int thread_name_regex_len) EXPORT;
-void DisableDemangle(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT bool SetLogSeverity(ReportLib* report_lib, const char* log_level);
+SIMPLEPERF_EXPORT bool SetSymfs(ReportLib* report_lib, const char* symfs_dir);
+SIMPLEPERF_EXPORT bool SetRecordFile(ReportLib* report_lib, const char* record_file);
+SIMPLEPERF_EXPORT bool SetKallsymsFile(ReportLib* report_lib, const char* kallsyms_file);
+SIMPLEPERF_EXPORT void ShowIpForUnknownSymbol(ReportLib* report_lib);
+SIMPLEPERF_EXPORT void ShowArtFrames(ReportLib* report_lib, bool show);
+SIMPLEPERF_EXPORT bool RemoveMethod(ReportLib* report_lib, const char* method_name_regex);
+SIMPLEPERF_EXPORT void MergeJavaMethods(ReportLib* report_lib, bool merge);
+SIMPLEPERF_EXPORT bool AddProguardMappingFile(ReportLib* report_lib, const char* mapping_file);
+SIMPLEPERF_EXPORT const char* GetSupportedTraceOffCpuModes(ReportLib* report_lib);
+SIMPLEPERF_EXPORT bool SetTraceOffCpuMode(ReportLib* report_lib, const char* mode);
+SIMPLEPERF_EXPORT bool SetSampleFilter(ReportLib* report_lib, const char** filters,
+                                       int filters_len);
+SIMPLEPERF_EXPORT bool AggregateThreads(ReportLib* report_lib, const char** thread_name_regex,
+                                        int thread_name_regex_len);
+SIMPLEPERF_EXPORT void DisableDemangle(ReportLib* report_lib);
 
-Sample* GetNextSample(ReportLib* report_lib) EXPORT;
-Event* GetEventOfCurrentSample(ReportLib* report_lib) EXPORT;
-SymbolEntry* GetSymbolOfCurrentSample(ReportLib* report_lib) EXPORT;
-CallChain* GetCallChainOfCurrentSample(ReportLib* report_lib) EXPORT;
-EventCountersView* GetEventCountersOfCurrentSample(ReportLib* report_lib) EXPORT;
-const char* GetTracingDataOfCurrentSample(ReportLib* report_lib) EXPORT;
-const char* GetProcessNameOfCurrentSample(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT Sample* GetNextSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT Event* GetEventOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT SymbolEntry* GetSymbolOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT CallChain* GetCallChainOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT EventCountersView* GetEventCountersOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT const char* GetTracingDataOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT const char* GetProcessNameOfCurrentSample(ReportLib* report_lib);
 
-const char* GetBuildIdForPath(ReportLib* report_lib, const char* path) EXPORT;
-FeatureSection* GetFeatureSection(ReportLib* report_lib, const char* feature_name) EXPORT;
-BuildIdPair* GetAllBuildIds(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT const char* GetBuildIdForPath(ReportLib* report_lib, const char* path);
+SIMPLEPERF_EXPORT FeatureSection* GetFeatureSection(ReportLib* report_lib,
+                                                    const char* feature_name);
+SIMPLEPERF_EXPORT BuildIdPair* GetAllBuildIds(ReportLib* report_lib);
 
-void SetETMCallback(ReportLib* report_lib, void (*callback)(const uint8_t, const void*)) EXPORT;
-DsoAddress ConvertETMAddressToVaddrInFile(ReportLib* report_lib, uint8_t trace_id,
-                                          uint64_t address) EXPORT;
-Thread GetThread(ReportLib* report_lib, int tid) EXPORT;
-SymbolEntry* ReadSymbolsForPath(ReportLib* report_lib, const char* path) EXPORT;
+SIMPLEPERF_EXPORT void SetETMCallback(ReportLib* report_lib,
+                                      void (*callback)(const uint8_t, const void*));
+SIMPLEPERF_EXPORT DsoAddress ConvertETMAddressToVaddrInFile(ReportLib* report_lib, uint8_t trace_id,
+                                                            uint64_t address);
+SIMPLEPERF_EXPORT Thread GetThread(ReportLib* report_lib, int tid);
+SIMPLEPERF_EXPORT SymbolEntry* ReadSymbolsForPath(ReportLib* report_lib, const char* path);
 }
 
 // Exported methods working with a client created instance

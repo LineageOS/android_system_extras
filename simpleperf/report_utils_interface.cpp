@@ -16,6 +16,7 @@
 
 #include <stddef.h>
 
+#include "include/simpleperf_export.h"
 #include "report_utils.h"
 
 namespace simpleperf {
@@ -29,15 +30,16 @@ class ReportUtils {
 using ReportUtils = simpleperf::ReportUtils;
 
 extern "C" {
-#define EXPORT __attribute__((visibility("default")))
 
-ReportUtils* ReportUtils_Create() EXPORT;
-void ReportUtils_Destroy(ReportUtils* report_utils) EXPORT;
+SIMPLEPERF_EXPORT ReportUtils* ReportUtils_Create();
+SIMPLEPERF_EXPORT void ReportUtils_Destroy(ReportUtils* report_utils);
 
-bool ReportUtils_AddProguardMappingFile(ReportUtils* report_utils, const char* mapping_file) EXPORT;
-bool ReportUtils_DeObfuscateJavaMethods(const ReportUtils* report_utils,
-                                        const char* obfuscated_name, char* original_name,
-                                        size_t original_name_size) EXPORT;
+SIMPLEPERF_EXPORT bool ReportUtils_AddProguardMappingFile(ReportUtils* report_utils,
+                                                          const char* mapping_file);
+SIMPLEPERF_EXPORT bool ReportUtils_DeObfuscateJavaMethods(const ReportUtils* report_utils,
+                                                          const char* obfuscated_name,
+                                                          char* original_name,
+                                                          size_t original_name_size);
 }
 
 ReportUtils* ReportUtils_Create() {

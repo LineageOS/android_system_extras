@@ -58,20 +58,23 @@ cc_defaults {
     name: "simpleperf_cflags",
     target: {
         host: {
-            cflags: [
-                "-DUSE_BIONIC_UAPI_HEADERS",
-                "-fvisibility=hidden",
-            ],
+            cflags: ["-DUSE_BIONIC_UAPI_HEADERS"],
             compile_multilib: "64",
             include_dirs: ["bionic/libc/kernel"],
         },
         darwin: {
-            cflags: ["-DNO_LIBDEXFILE_SUPPORT"],
+            cflags: [
+                "-DNO_LIBDEXFILE_SUPPORT",
+                "-fvisibility=hidden",
+            ],
             local_include_dirs: ["nonlinux_support/include"],
         },
         windows: {
             cflags: ["-DNO_LIBDEXFILE_SUPPORT"],
             local_include_dirs: ["nonlinux_support/include"],
+        },
+        host_linux: {
+            cflags: ["-fvisibility=hidden"],
         },
         android: {
             compile_multilib: "both",
@@ -112,6 +115,9 @@ cc_library_static {
 
 cc_library_static {
     name: "libsimpleperf_regex",
+    defaults: [
+        "simpleperf_cflags",
+    ],
     host_supported: true,
     srcs: ["RegEx.cpp"],
     static_libs: [
