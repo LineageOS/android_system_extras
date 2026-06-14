@@ -412,15 +412,14 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
     if (decompressor_) {
       std::string_view output = decompressor_->GetOutputData();
       if (output.size() >= sizeof(perf_event_header)) {
-        auto header = reinterpret_cast<const perf_event_header*>(output.data());
-        if (header->size <= output.size()) {
-          if (header->size < sizeof(perf_event_header)) {
-            LOG(ERROR) << "invalid record size " << header->size;
-            return nullptr;
-          }
-          auto p = std::make_unique<char[]>(header->size);
-          memcpy(p.get(), output.data(), header->size);
-          decompressor_->ConsumeOutputData(header->size);
+        RecordHeader header;
+        if (!header.Parse(output.data())) {
+          return nullptr;
+        }
+        if (header.size <= output.size()) {
+          auto p = std::make_unique<char[]>(header.size);
+          memcpy(p.get(), output.data(), header.size);
+          decompressor_->ConsumeOutputData(header.size);
           return p;
         }
       }
@@ -428,11 +427,25 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
     if (pos.pos >= pos.end) {
       return nullptr;
     }
-    perf_event_header header;
-    if (!Read(&header, sizeof(header))) {
+    // We use perf_event_header as the aligned storage buffer instead of char[]
+    // because char[] lacks the strict alignment requirements of the structs,
+    // which would cause Undefined Behavior (UB) when casting to perform parsing.
+    // This buffer is used to read the initial 8-byte header, which can be either
+    // a standard perf_event_header or a simpleperf_record_header (both are 8 bytes).
+    //
+    // WARNING: We must parse this header using RecordHeader. Simpleperf custom
+    // records (type >= SIMPLE_PERF_RECORD_TYPE_START) encode the record size as
+    // a 32-bit value. Reading it via perf_event_header only decodes the lower
+    // 16 bits (size0), which results in allocating an undersized buffer.
+    perf_event_header header_buf;
+    if (!Read(&header_buf, sizeof(header_buf))) {
       return nullptr;
     }
-    if (header.size < sizeof(header)) {
+    RecordHeader header;
+    if (!header.Parse(reinterpret_cast<const char*>(&header_buf))) {
+      return nullptr;
+    }
+    if (header.size > file_size_) {
       LOG(ERROR) << "invalid record size " << header.size << " in " << filename_;
       return nullptr;
     }
@@ -444,7 +457,7 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
           return nullptr;
         }
       }
-      std::vector<char> buf(header.size - sizeof(header));
+      std::vector<char> buf(header.size - sizeof(perf_event_header));
       if (!Read(buf.data(), buf.size())) {
         return nullptr;
       }
@@ -453,8 +466,8 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
       }
     } else {
       auto p = std::make_unique<char[]>(header.size);
-      memcpy(p.get(), &header, sizeof(header));
-      if (!Read(p.get() + sizeof(header), header.size - sizeof(header))) {
+      memcpy(p.get(), &header_buf, sizeof(perf_event_header));
+      if (!Read(p.get() + sizeof(perf_event_header), header.size - sizeof(perf_event_header))) {
         return nullptr;
       }
       return p;
