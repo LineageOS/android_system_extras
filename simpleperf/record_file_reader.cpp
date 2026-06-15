@@ -335,7 +335,7 @@ std::unique_ptr<Record> RecordFileReader::ReadRecord(ReadPos& pos) {
     return nullptr;
   }
   RecordHeader header;
-  if (!header.Parse(p.get())) {
+  if (!header.Parse(p.get(), p.get() + Record::header_size())) {
     return nullptr;
   }
   if (header.type == SIMPLE_PERF_RECORD_SPLIT) {
@@ -349,7 +349,7 @@ std::unique_ptr<Record> RecordFileReader::ReadRecord(ReadPos& pos) {
 
       buf.insert(buf.end(), p.get() + Record::header_size(), p.get() + header.size);
       p = ReadRecordWithDecompression(pos);
-      if (!p || !header.Parse(p.get())) {
+      if (!p || !header.Parse(p.get(), p.get() + Record::header_size())) {
         return nullptr;
       }
     }
@@ -357,8 +357,7 @@ std::unique_ptr<Record> RecordFileReader::ReadRecord(ReadPos& pos) {
       LOG(ERROR) << "SPLIT records are not followed by a SPLIT_END record.";
       return nullptr;
     }
-    if (buf.size() < Record::header_size() || !header.Parse(buf.data()) ||
-        header.size != buf.size()) {
+    if (!header.Parse(buf.data(), buf.data() + buf.size()) || header.size != buf.size()) {
       LOG(ERROR) << "invalid record merged from SPLIT records";
       return nullptr;
     }
@@ -411,9 +410,9 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
   while (true) {
     if (decompressor_) {
       std::string_view output = decompressor_->GetOutputData();
-      if (output.size() >= sizeof(perf_event_header)) {
+      if (output.size() >= Record::header_size()) {
         RecordHeader header;
-        if (!header.Parse(output.data())) {
+        if (!header.Parse(output.data(), output.data() + output.size())) {
           return nullptr;
         }
         if (header.size <= output.size()) {
@@ -427,22 +426,12 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
     if (pos.pos >= pos.end) {
       return nullptr;
     }
-    // We use perf_event_header as the aligned storage buffer instead of char[]
-    // because char[] lacks the strict alignment requirements of the structs,
-    // which would cause Undefined Behavior (UB) when casting to perform parsing.
-    // This buffer is used to read the initial 8-byte header, which can be either
-    // a standard perf_event_header or a simpleperf_record_header (both are 8 bytes).
-    //
-    // WARNING: We must parse this header using RecordHeader. Simpleperf custom
-    // records (type >= SIMPLE_PERF_RECORD_TYPE_START) encode the record size as
-    // a 32-bit value. Reading it via perf_event_header only decodes the lower
-    // 16 bits (size0), which results in allocating an undersized buffer.
     perf_event_header header_buf;
     if (!Read(&header_buf, sizeof(header_buf))) {
       return nullptr;
     }
     RecordHeader header;
-    if (!header.Parse(reinterpret_cast<const char*>(&header_buf))) {
+    if (!header.Parse(header_buf)) {
       return nullptr;
     }
     if (header.size > file_size_) {
@@ -583,15 +572,18 @@ std::vector<BuildIdRecord> RecordFileReader::ReadBuildIdFeature() {
   const char* end = buf.data() + buf.size();
   std::vector<BuildIdRecord> result;
   while (p + sizeof(perf_event_header) < end) {
-    auto header = reinterpret_cast<const perf_event_header*>(p);
-    if ((header->size <= sizeof(perf_event_header)) || (header->size > end - p)) {
+    RecordHeader header;
+    if (!header.Parse(p, end)) {
       return {};
     }
-    std::unique_ptr<char[]> binary(new char[header->size]);
-    memcpy(binary.get(), p, header->size);
-    p += header->size;
+    if (header.size > end - p) {
+      return {};
+    }
+    std::unique_ptr<char[]> binary(new char[header.size]);
+    memcpy(binary.get(), p, header.size);
+    p += header.size;
     BuildIdRecord record;
-    if (!record.Parse(event_attrs_[0].attr, binary.get(), binary.get() + header->size)) {
+    if (!record.Parse(event_attrs_[0].attr, binary.get(), binary.get() + header.size)) {
       return {};
     }
     binary.release();

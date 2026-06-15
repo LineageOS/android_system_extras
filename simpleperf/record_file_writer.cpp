@@ -298,7 +298,7 @@ bool RecordFileWriter::ReadDataSection(const std::function<void(const Record*)>&
       return false;
     }
     RecordHeader header;
-    if (!header.Parse(record_buf.data())) {
+    if (!header.Parse(record_buf.data(), record_buf.data() + record_buf.size())) {
       return false;
     }
     if (record_buf.size() < header.size) {
@@ -351,7 +351,7 @@ bool RecordFileWriter::ReadFromDecompressor(Decompressor& decompressor,
     // We must use RecordHeader to parse custom simpleperf records which use
     // 32-bit size fields, otherwise we will misalign our read pointer 'p'.
     RecordHeader header;
-    if (!header.Parse(p)) {
+    if (!header.Parse(p, p + left_size)) {
       return false;
     }
     if (header.size > left_size) {

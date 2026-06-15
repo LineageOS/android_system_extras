@@ -147,45 +147,59 @@ struct PerfSampleStackUserType {
 };
 
 struct RecordHeader {
- public:
-  uint32_t type;
-  uint16_t misc;
-  uint32_t size;
+  uint32_t type{0};
+  uint16_t misc{0};
+  uint32_t size{0};
 
-  RecordHeader() : type(0), misc(0), size(0) {}
-
-  bool Parse(const char* p) {
-    auto pheader = reinterpret_cast<const perf_event_header*>(p);
-    if (pheader->type < SIMPLE_PERF_RECORD_TYPE_START) {
-      type = pheader->type;
-      misc = pheader->misc;
-      size = pheader->size;
+  [[nodiscard]] bool Parse(const perf_event_header& hdr) {
+    type = hdr.type;
+    if (type < SIMPLE_PERF_RECORD_TYPE_START) {
+      misc = hdr.misc;
+      size = hdr.size;
     } else {
-      auto sheader = reinterpret_cast<const simpleperf_record_header*>(p);
-      type = sheader->type;
+      static_assert(sizeof(simpleperf_record_header) == sizeof(perf_event_header),
+                    "simpleperf_record_header is too large");
+      const auto& sheader = reinterpret_cast<const simpleperf_record_header&>(hdr);
       misc = 0;
-      size = (sheader->size1 << 16) | sheader->size0;
+      size = (sheader.size1 << 16) | sheader.size0;
     }
+
     if (size < sizeof(perf_event_header) || size > RecordHeader::MAX_RECORD_SIZE) {
-      LOG(ERROR) << "invalid record";
+      LOG(ERROR) << "Failed to parse RecordHeader: invalid record size";
       return false;
     }
+
     return true;
+  }
+
+  [[nodiscard]] bool Parse(const char* p, const char* end) {
+    size_t buf_size = static_cast<size_t>(end - p);
+    if (buf_size < sizeof(perf_event_header)) {
+      LOG(ERROR) << "Failed to parse RecordHeader: buffer too small";
+      return false;
+    }
+    perf_event_header perf_hdr;
+    std::memcpy(&perf_hdr, p, sizeof(perf_event_header));
+    return Parse(perf_hdr);
   }
 
   void MoveToBinaryFormat(char*& p) const {
     if (type < SIMPLE_PERF_RECORD_TYPE_START) {
-      auto pheader = reinterpret_cast<perf_event_header*>(p);
-      pheader->type = type;
-      pheader->misc = misc;
       CHECK_LT(size, 1u << 16);
-      pheader->size = static_cast<uint16_t>(size);
+      perf_event_header header = {
+          .type = type,
+          .misc = misc,
+          .size = static_cast<uint16_t>(size),
+      };
+      std::memcpy(p, &header, sizeof(perf_event_header));
     } else {
-      auto sheader = reinterpret_cast<simpleperf_record_header*>(p);
-      sheader->type = type;
       CHECK_EQ(misc, 0u);
-      sheader->size1 = size >> 16;
-      sheader->size0 = size & 0xffff;
+      simpleperf_record_header simpleperf_hdr = {
+          .type = type,
+          .size1 = static_cast<uint16_t>(size >> 16),
+          .size0 = static_cast<uint16_t>(size & 0xffff),
+      };
+      std::memcpy(p, &simpleperf_hdr, sizeof(simpleperf_record_header));
     }
     p += sizeof(perf_event_header);
   }
