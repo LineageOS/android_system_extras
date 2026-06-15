@@ -60,9 +60,21 @@ std::optional<bool> IsInNativeAbi() {
   static int in_native_abi = -1;
   if (in_native_abi == -1) {
     FILE* fp = popen("uname -m", "re");
+    if (fp == nullptr) {
+      PLOG(ERROR) << "popen failed";
+      return std::nullopt;
+    }
     char buf[40];
     memset(buf, '\0', sizeof(buf));
-    CHECK_EQ(fgets(buf, sizeof(buf), fp), buf);
+    if (fgets(buf, sizeof(buf), fp) == nullptr) {
+      if (ferror(fp)) {
+        PLOG(ERROR) << "fgets failed";
+      } else {
+        LOG(ERROR) << "fgets failed: received no output from uname -m";
+      }
+      pclose(fp);
+      return std::nullopt;
+    }
     pclose(fp);
     std::string s = buf;
     in_native_abi = 1;
