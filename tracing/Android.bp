@@ -32,7 +32,10 @@ genrule {
         ":frameworks-native-tracing-winscope-protos",
         ":frameworks-native-tracing-winscope-common-protos",
         ":libprotobuf-internal-protos",
+        "//art:art-heap-graph-tracing-protos",
         "//external/perfetto:perfetto_protos_perfetto_trace_non_minimal_protos",
+        "//packages/modules/Bluetooth:bluetooth-tracing-protos",
+        "//packages/modules/Connectivity:connectivity-network-trace-protos",
     ],
     out: [
         "tracing_descriptors.gz",

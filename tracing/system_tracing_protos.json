@@ -23,8 +23,23 @@
     },
     {
       "scope": "perfetto.protos.TracePacket",
-      "ranges": [[93, 94], [96, 97], [104, 105], [112, 112], [116, 116]],
+      "ranges": [[56, 56], [88, 88], [92, 92], [93, 94], [96, 97], [104, 105], [112, 112], [114, 114], [116, 116]],
       "allocations": [
+	{
+          "name": "art_heap_graph",
+          "ranges": [[56, 56]],
+          "registry": "art/perfetto_hprof/proto/heap_graph_tracing_protos.json"
+        },
+        {
+          "name": "bluetooth",
+          "ranges": [[114, 114]],
+          "registry": "packages/modules/Bluetooth/system/gd/proto/bluetooth/tracing/bluetooth_tracing_protos.json"
+        },
+        {
+          "name": "connectivity_network",
+          "ranges": [[88, 88], [92, 92]],
+          "registry": "packages/modules/Connectivity/service-t/native/libs/libnetworkstats/proto/netdbpf/network_trace_tracing_protos.json"
+        },
         {
           "name": "frameworks_native",
           "ranges": [[93, 94], [104, 105], [112, 112]],
@@ -39,8 +54,13 @@
     },
     {
       "scope": "perfetto.protos.InternedData",
-      "ranges": [[42, 42], [44, 44]],
+      "ranges": [[30, 30], [42, 42], [44, 44]],
       "allocations": [
+        {
+          "name": "connectivity_network_interned",
+          "ranges": [[30, 30]],
+          "registry": "packages/modules/Connectivity/service-t/native/libs/libnetworkstats/proto/netdbpf/network_trace_tracing_protos.json"
+        },
         {
           "name": "frameworks_base",
           "ranges": [[42, 42], [44, 44]],

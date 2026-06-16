@@ -18,7 +18,8 @@
 #define SIMPLEPERF_EXPORT_H_
 
 #if defined(_WIN32)
-#define SIMPLEPERF_EXPORT
+// Building a Windows DLL: push symbols out
+#define SIMPLEPERF_EXPORT __declspec(dllexport)
 #else
 // Building or consuming a Linux/macOS shared library.
 // Note: This only has an effect on Darwin and Linux host builds where we compile
