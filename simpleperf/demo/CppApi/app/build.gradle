@@ -4,6 +4,10 @@ apply {
 }
 
 android {
+    namespace = 'simpleperf.demo.cpp_api'
+    compileSdk = 37
+    ndkVersion = '29.0.14206865'
+
     buildFeatures {
         compose = true
     }
@@ -33,8 +37,6 @@ android {
             path "src/main/cpp/CMakeLists.txt"
         }
     }
-    compileSdk = 37
-    namespace = 'simpleperf.demo.cpp_api'
 }
 
 dependencies {
