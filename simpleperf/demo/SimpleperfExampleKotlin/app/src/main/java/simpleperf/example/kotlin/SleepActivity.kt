@@ -16,8 +16,8 @@ class SleepActivity : AppCompatActivity() {
             var totalRunTimeInNs: Long = 0
             var totalSleepTimeInNs: Long = 0
 
-            fun RunFunction(): Long {
-                var startTimeInNs = System.nanoTime()
+            fun runFunction(): Long {
+                val startTimeInNs = System.nanoTime()
                 var i = 0
                 while (i < 10000000) {
                     counter = callFunction(counter)
@@ -26,17 +26,17 @@ class SleepActivity : AppCompatActivity() {
                 return System.nanoTime() - startTimeInNs
             }
 
-            fun SleepFunction(sleepTimeInNs: Long): Long {
-                var startTimeInNs = System.nanoTime()
-                Thread.sleep(sleepTimeInNs / 1000000, (sleepTimeInNs % 1000000).toInt())
+            fun sleepFunction(sleepTimeInNs: Long): Long {
+                val startTimeInNs = System.nanoTime()
+                sleep(sleepTimeInNs / 1000000, (sleepTimeInNs % 1000000).toInt())
                 return System.nanoTime() - startTimeInNs
             }
 
             override fun run() {
                 while (true) {
-                    totalRunTimeInNs += RunFunction()
+                    totalRunTimeInNs += runFunction()
                     if (totalSleepTimeInNs < totalRunTimeInNs) {
-                        totalSleepTimeInNs += SleepFunction(totalRunTimeInNs - totalSleepTimeInNs)
+                        totalSleepTimeInNs += sleepFunction(totalRunTimeInNs - totalSleepTimeInNs)
                     }
                 }
             }
