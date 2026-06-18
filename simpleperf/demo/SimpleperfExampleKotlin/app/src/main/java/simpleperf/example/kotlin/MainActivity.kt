@@ -13,6 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,7 +27,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        createBusyThread()
+        createBusyCoroutine()
     }
 
     @Composable
@@ -32,7 +35,7 @@ class MainActivity : ComponentActivity() {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(text = "SimpleperfExampleKotlin")
-                Text(text = "Running a busy thread!")
+                Text(text = "Running a busy coroutine!")
             }
         }
     }
@@ -45,19 +48,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    fun createBusyThread() {
-        object : Thread() {
+    fun createBusyCoroutine() {
+        CoroutineScope(Dispatchers.Default).launch {
             var i = 0
-
-            override fun run() {
-                while (true) {
-                    i = callFunction(i)
-                }
+            while (true) {
+                i = callFunction(i)
             }
+        }
+    }
 
-            fun callFunction(i: Int): Int {
-                return i + 1
-            }
-        }.start()
+    fun callFunction(i: Int): Int {
+        var index = i
+        for (k in 0..9) {
+            index += k
+        }
+        return index
     }
 }
