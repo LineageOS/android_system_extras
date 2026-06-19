@@ -34,12 +34,12 @@ class TestExampleCpp(TestExampleBase):
     def test_app_profiler_profile_from_launch(self):
         self.run_app_profiler(start_activity=True, build_binary_cache=False)
         self.run_cmd(["report.py", "-g", "-o", "report.txt"])
-        self.check_strings_in_file("report.txt", ["BusyLoopThread", "__start_thread"])
+        self.check_strings_in_file("report.txt", ["BusyThreadC++", "__start_thread"])
 
     def test_report(self):
         self.common_test_report()
         self.run_cmd(["report.py", "-g", "-o", "report.txt"])
-        self.check_strings_in_file("report.txt", ["BusyLoopThread", "__start_thread"])
+        self.check_strings_in_file("report.txt", ["BusyThreadC++", "__start_thread"])
 
     def test_annotate(self):
         self.common_test_annotate()
@@ -52,7 +52,7 @@ class TestExampleCpp(TestExampleBase):
 
     def test_report_sample(self):
         self.common_test_report_sample(
-            ["BusyLoopThread",
+            ["BusyThreadC++",
              "__start_thread"])
 
     def test_pprof_proto_generator(self):
@@ -63,7 +63,7 @@ class TestExampleCpp(TestExampleBase):
             'filename: binary_cache']
         self.common_test_pprof_proto_generator(
             check_strings_with_lines,
-            check_strings_without_lines=["BusyLoopThread"])
+            check_strings_without_lines=["BusyThreadC++"])
 
     def test_inferno(self):
         self.common_test_inferno()

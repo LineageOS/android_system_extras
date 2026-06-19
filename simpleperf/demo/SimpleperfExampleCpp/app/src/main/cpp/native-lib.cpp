@@ -45,7 +45,7 @@ noinline int CallFunction(int a) {
   return a + static_cast<int>(val);
 }
 
-static void* BusyLoopThread(void*) {
+noinline void* BusyLoopThread(void*) {
   // 1. Name the thread so simpleperf can display it cleanly
   pthread_setname_np(pthread_self(), "BusyThreadC++");
 
