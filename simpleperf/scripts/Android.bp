@@ -23,6 +23,7 @@ package {
     default_applicable_licenses: ["system_extras_simpleperf_license"],
     default_visibility: [
         "//art/tools",
+        "//frameworks/base/tests:__subpackages__",
         "//system/extras/perf2cfg",
         "//system/extras/simpleperf:__subpackages__",
         "//system/extras/tools/smaps",
@@ -92,6 +93,17 @@ python_library_host {
         include_dirs: ["external/protobuf/src"],
         canonical_path_from_root: false,
     },
+}
+
+python_library_host {
+    name: "simpleperf_pprof_proto_generator_lib",
+    srcs: [
+        "pprof_proto_generator.py",
+    ],
+    libs: [
+        "profile_py_pb2",
+        "simpleperf_report_lib",
+    ],
 }
 
 python_binary_host {
