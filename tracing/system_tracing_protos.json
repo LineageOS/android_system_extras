@@ -34,6 +34,7 @@
       "scope": "perfetto.protos.TracePacket",
       "ranges": [
         [56, 56],
+        [76, 76],
         [88, 88],
         [92, 92],
         [93, 94],
@@ -76,6 +77,7 @@
         {
           "name": "frameworks_native",
           "ranges": [
+            [76, 76],
             [93, 94],
             [104, 105],
             [112, 112],
@@ -97,8 +99,8 @@
       "scope": "perfetto.protos.InternedData",
       "ranges": [
         [30, 30],
-        [42, 42],
-        [44, 44],
+        [36, 42],
+        [44, 46],
         [1100, 1999]
       ],
       "allocations": [
@@ -110,15 +112,18 @@
         {
           "name": "frameworks_base",
           "ranges": [
-            [42, 42],
-            [44, 44],
+            [38, 42],
+            [44, 46],
             [1100, 1199]
           ],
           "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
         },
         {
           "name": "frameworks_native",
-          "ranges": [[1200, 1299]],
+          "ranges": [
+            [36, 37],
+            [1200, 1299]
+          ],
           "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
         },
         {
