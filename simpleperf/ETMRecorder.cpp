@@ -174,9 +174,15 @@ bool ETMRecorder::ReadEtmInfo() {
   std::string timestamp_format;
   int ts_lsb, ts_msb;
   android::base::ReadFileToString(ETM_DIR + "/format/timestamp", &timestamp_format);
-  if (sscanf(timestamp_format.c_str(), "config:%d-%d", &ts_lsb, &ts_msb) == 2) {
+  if (sscanf(timestamp_format.c_str(), "config:%d-%d", &ts_lsb, &ts_msb) == 2 && ts_lsb >= 0 &&
+      ts_msb >= ts_lsb && ts_msb < 64) {
     timestamp_format_bit_ = ts_lsb;
-    timestamp_format_mask_ = ((uint64_t(1) << (ts_msb + 1)) - 1) >> ts_lsb;
+    // The timestamp format defines a bitfield in the config register from ts_lsb to ts_msb.
+    // Calculate the width of this field and create a mask of that width, aligned to bit 0.
+    int width = ts_msb - ts_lsb + 1;
+    // Shifting 1ULL by 64 or more is undefined behavior in C++, so
+    // handle the 64-bit width case separately.
+    timestamp_format_mask_ = (width >= 64) ? ~0ULL : (uint64_t(1) << width) - 1;
   } else {
     // Fallback values for old systems that do not support setting the
     // timestamp interval.
