@@ -21,6 +21,18 @@
 #include <thread>
 #include <unordered_map>
 
+#if defined(__ANDROID__)
+#include <cutils/trace.h>
+#endif
+
+static bool IsAtraceEnabled() {
+#if defined(__ANDROID__)
+  return (atrace_get_enabled_tags() & ~ATRACE_TAG_ALWAYS) != 0;
+#else
+  return false;
+#endif
+}
+
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
@@ -354,6 +366,9 @@ bool EventSelectionSet::AddEventType(const std::string& event_name, const Sample
 }
 
 bool EventSelectionSet::AddEventGroup(const std::vector<std::string>& event_names, bool check) {
+  if (event_names.empty()) {
+    return false;
+  }
   EventSelectionGroup group;
   bool first_event = groups_.empty();
   bool first_in_group = true;
@@ -644,6 +659,14 @@ void EventSelectionSet::SetInherit(bool enable) {
   }
 }
 
+void EventSelectionSet::EnablePerfFormatGroup() {
+  for (auto& group : groups_) {
+    for (auto& selection : group.selections) {
+      selection.event_attr.read_format |= PERF_FORMAT_GROUP;
+    }
+  }
+}
+
 void EventSelectionSet::SetClockId(int clock_id) {
   for (auto& group : groups_) {
     for (auto& selection : group.selections) {
@@ -901,35 +924,129 @@ bool EventSelectionSet::ApplyTracepointFilters() {
   return true;
 }
 
-static bool ReadCounter(EventFd* event_fd, CounterInfo* counter) {
-  if (!event_fd->ReadCounter(&counter->counter)) {
-    return false;
+void EventSelectionSet::InitializeCountersMetadata(std::vector<CountersInfo>& counters) {
+  counters.clear();
+  size_t total_selections = 0;
+  for (const auto& group : groups_) {
+    total_selections += group.selections.size();
   }
-  counter->tid = event_fd->ThreadId();
-  counter->cpu = event_fd->Cpu();
-  return true;
-}
+  counters.resize(total_selections);
 
-bool EventSelectionSet::ReadCounters(std::vector<CountersInfo>* counters) {
-  counters->clear();
+  size_t flat_index = 0;
   for (size_t i = 0; i < groups_.size(); ++i) {
-    for (auto& selection : groups_[i].selections) {
-      CountersInfo counters_info;
+    const auto& group = groups_[i];
+    for (const auto& selection : group.selections) {
+      CountersInfo& counters_info = counters[flat_index++];
       counters_info.group_id = i;
       counters_info.event_name = selection.event_type_modifier.event_type.name;
       counters_info.event_modifier = selection.event_type_modifier.modifier;
       counters_info.counters = selection.hotplugged_counters;
-      for (auto& event_fd : selection.event_fds) {
-        CounterInfo counter;
-        if (!ReadCounter(event_fd.get(), &counter)) {
-          return false;
-        }
-        counters_info.counters.push_back(counter);
-      }
-      counters->push_back(counters_info);
+    }
+  }
+}
+
+bool EventSelectionSet::ReadGroupCounters(const EventSelectionGroup& group,
+                                          size_t group_leader_index,
+                                          std::vector<CountersInfo>& counters) {
+  auto& leader = group.selections[0];
+  size_t event_count = group.selections.size();
+  size_t fds_for_event = leader.event_fds.size();
+  for (size_t j = 0; j < event_count; ++j) {
+    counters[group_leader_index + j].counters.reserve(fds_for_event);
+  }
+  for (size_t fd_index = 0; fd_index < fds_for_event; ++fd_index) {
+    auto& leader_fd = leader.event_fds[fd_index];
+    std::vector<uint64_t> buffer;
+    if (!leader_fd->ReadGroupCounter(buffer, event_count)) {
+      return false;
+    }
+    CHECK_EQ(buffer[0], event_count);
+    uint64_t time_enabled = buffer[1];
+    uint64_t time_running = buffer[2];
+
+    for (size_t j = 0; j < event_count; ++j) {
+      uint64_t value = buffer[3 + 2 * j];
+      uint64_t id = buffer[3 + 2 * j + 1];
+
+      CountersInfo& counters_info = counters[group_leader_index + j];
+      counters_info.counters.emplace_back(leader_fd->ThreadId(), leader_fd->Cpu(),
+                                          PerfCounter{value, time_enabled, time_running, id});
     }
   }
   return true;
+}
+
+bool EventSelectionSet::ReadNonGroupCounters(const EventSelectionGroup& group,
+                                             size_t group_leader_index,
+                                             std::vector<CountersInfo>& counters) {
+  for (size_t j = 0; j < group.selections.size(); ++j) {
+    auto& selection = group.selections[j];
+    CountersInfo& counters_info = counters[group_leader_index + j];
+    counters_info.counters.reserve(selection.event_fds.size());
+    for (auto& event_fd : selection.event_fds) {
+      PerfCounter perf_counter;
+      if (!event_fd->ReadCounter(perf_counter)) {
+        return false;
+      }
+      counters_info.counters.emplace_back(event_fd->ThreadId(), event_fd->Cpu(), perf_counter);
+    }
+  }
+  return true;
+}
+
+bool EventSelectionSet::ReadCounters(std::vector<CountersInfo>& counters) {
+  InitializeCountersMetadata(counters);
+
+  size_t group_leader_index = 0;
+  for (const auto& group : groups_) {
+    bool use_group_read = (group.selections[0].event_attr.read_format & PERF_FORMAT_GROUP) != 0;
+    bool success = use_group_read ? ReadGroupCounters(group, group_leader_index, counters)
+                                  : ReadNonGroupCounters(group, group_leader_index, counters);
+    if (!success) {
+      return false;
+    }
+    group_leader_index += group.selections.size();
+  }
+
+  TraceCounters(counters);
+
+  return true;
+}
+
+void EventSelectionSet::TraceCounters(const std::vector<CountersInfo>& counters) {
+  if (!atrace_enabled_.has_value()) {
+    atrace_enabled_ = IsAtraceEnabled();
+  }
+  if (atrace_enabled_.value()) {
+    size_t group_leader_index = 0;
+    for (size_t i = 0; i < groups_.size(); ++i) {
+      auto& group = groups_[i];
+      bool use_group_read = (group.selections[0].event_attr.read_format & PERF_FORMAT_GROUP) != 0;
+
+      if (use_group_read) {
+        auto& leader = group.selections[0];
+        for (size_t fd_index = 0; fd_index < leader.event_fds.size(); ++fd_index) {
+          for (size_t j = 0; j < group.selections.size(); ++j) {
+            auto& event_fd = group.selections[j].event_fds[fd_index];
+            const CountersInfo& counters_info = counters[group_leader_index + j];
+            uint64_t value = counters_info.counters[fd_index].counter.value;
+            event_fd->TraceCounter(value);
+          }
+        }
+      } else {
+        for (size_t j = 0; j < group.selections.size(); ++j) {
+          auto& selection = group.selections[j];
+          const CountersInfo& counters_info = counters[group_leader_index + j];
+          for (size_t fd_index = 0; fd_index < selection.event_fds.size(); ++fd_index) {
+            auto& event_fd = selection.event_fds[fd_index];
+            uint64_t value = counters_info.counters[fd_index].counter.value;
+            event_fd->TraceCounter(value);
+          }
+        }
+      }
+      group_leader_index += group.selections.size();
+    }
+  }
 }
 
 bool EventSelectionSet::MmapEventFiles(size_t min_mmap_pages, size_t max_mmap_pages,

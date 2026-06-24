@@ -172,7 +172,7 @@ void PerfEventSetForCounting::InitAccumulatedCounters() {
 bool PerfEventSetForCounting::ReadRawCounters(std::vector<Counter>* counters) {
   CHECK(event_selection_set_);
   std::vector<CountersInfo> s;
-  if (!event_selection_set_->ReadCounters(&s)) {
+  if (!event_selection_set_->ReadCounters(s)) {
     return false;
   }
   CHECK_EQ(s.size(), event_names_.size());
