@@ -270,7 +270,14 @@ cc_defaults {
         "report_utils.cpp",
         "thread_tree.cpp",
         "tracing.cpp",
-        "utils.cpp",
+        "utils/archive_utils.cpp",
+        "utils/binary_utils.cpp",
+        "utils/cpu_thread_utils.cpp",
+        "utils/file_io_utils.cpp",
+        "utils/memory_utils.cpp",
+        "utils/string_utils.cpp",
+        "utils/system_utils.cpp",
+        "utils/time_utils.cpp",
     ],
     target: {
         android: {
