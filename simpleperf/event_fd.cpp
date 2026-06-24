@@ -36,7 +36,7 @@
 #include "event_attr.h"
 #include "event_type.h"
 #include "perf_event.h"
-#include "utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 

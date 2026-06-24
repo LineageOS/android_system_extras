@@ -29,7 +29,9 @@
 #include "dso.h"
 #include "perf_regs.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/math_utils.h"
+#include "utils/string_utils.h"
 
 namespace simpleperf {
 

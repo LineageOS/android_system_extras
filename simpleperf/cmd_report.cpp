@@ -40,7 +40,7 @@
 #include "sample_tree.h"
 #include "thread_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
 
 namespace simpleperf {
 namespace {

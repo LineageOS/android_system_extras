@@ -51,7 +51,9 @@
 #include "kallsyms.h"
 #include "read_elf.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/system_utils.h"
 #include "workload.h"
 
 namespace simpleperf {

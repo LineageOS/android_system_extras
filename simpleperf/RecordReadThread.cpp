@@ -26,7 +26,8 @@
 #include "environment.h"
 #include "event_type.h"
 #include "record.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 

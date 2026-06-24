@@ -35,7 +35,8 @@
 #include "record_file.h"
 #include "report_utils.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/math_utils.h"
+#include "utils/string_utils.h"
 
 namespace simpleperf {
 namespace {

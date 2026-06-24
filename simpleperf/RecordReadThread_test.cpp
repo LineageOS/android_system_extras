@@ -24,7 +24,7 @@
 #include "record.h"
 #include "record_equal_test.h"
 #include "record_file.h"
-#include "utils.h"
+#include "utils/time_utils.h"
 
 using namespace std::chrono_literals;
 using ::testing::_;

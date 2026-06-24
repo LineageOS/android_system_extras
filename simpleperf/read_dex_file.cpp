@@ -30,7 +30,7 @@
 #include <android-base/unique_fd.h>
 #include <art_api/dex_file_support.h>
 
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 namespace simpleperf {
 

@@ -39,7 +39,9 @@
 #include "read_apk.h"
 #include "read_dex_file.h"
 #include "read_elf.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/math_utils.h"
+#include "utils/time_utils.h"
 
 namespace simpleperf {
 

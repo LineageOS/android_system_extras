@@ -35,7 +35,9 @@
 #include "RegEx.h"
 #include "environment.h"
 #include "perf_event.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/string_utils.h"
+#include "utils/system_utils.h"
 
 using android::base::Split;
 using android::base::StartsWith;

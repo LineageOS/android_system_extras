@@ -34,7 +34,8 @@
 #include "perf_event.h"
 #include "record.h"
 #include "system/extras/simpleperf/record_file.pb.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 

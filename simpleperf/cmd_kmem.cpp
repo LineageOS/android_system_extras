@@ -28,7 +28,7 @@
 #include "record_file.h"
 #include "sample_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 namespace {

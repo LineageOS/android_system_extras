@@ -36,7 +36,7 @@
 #include "event_attr.h"
 #include "event_fd.h"
 #include "event_type.h"
-#include "utils.h"
+#include "utils/system_utils.h"
 
 using namespace simpleperf;
 

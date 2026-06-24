@@ -31,7 +31,7 @@
 #include "record.h"
 #include "record_file.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 namespace {

@@ -23,7 +23,7 @@
 
 #include "command.h"
 #include "environment.h"
-#include "utils.h"
+#include "utils/system_utils.h"
 
 using namespace simpleperf;
 

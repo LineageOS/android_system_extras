@@ -52,7 +52,9 @@
 #include "record.h"
 #include "thread_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/math_utils.h"
+#include "utils/system_utils.h"
+#include "utils/time_utils.h"
 
 namespace simpleperf {
 namespace {

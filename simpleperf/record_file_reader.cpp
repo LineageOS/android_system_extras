@@ -29,7 +29,9 @@
 #include "event_attr.h"
 #include "record.h"
 #include "system/extras/simpleperf/record_file.pb.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 

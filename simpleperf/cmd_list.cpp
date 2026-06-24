@@ -38,7 +38,7 @@
 #include "event_fd.h"
 #include "event_selection_set.h"
 #include "event_type.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
 
 namespace simpleperf {
 

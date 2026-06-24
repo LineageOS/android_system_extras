@@ -23,7 +23,7 @@
 #include "RegEx.h"
 #include "dso.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 

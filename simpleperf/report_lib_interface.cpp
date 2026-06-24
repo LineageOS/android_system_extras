@@ -34,7 +34,7 @@
 #include "report_utils.h"
 #include "thread_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/system_utils.h"
 
 #include "include/simpleperf_export.h"
 

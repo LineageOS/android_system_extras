@@ -25,7 +25,7 @@
 #include "get_test_data.h"
 #include "read_apk.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 using namespace simpleperf;
 using namespace simpleperf_dso_impl;

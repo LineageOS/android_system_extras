@@ -16,10 +16,13 @@
 
 #include "BranchListFile.h"
 
+#include <android-base/strings.h>
 #include "ETMDecoder.h"
 #include "ZstdUtil.h"
 #include "system/extras/simpleperf/branch_list.pb.h"
 #include "system/extras/simpleperf/native_branch_profile.pb.h"
+#include "utils/file_io_utils.h"
+#include "utils/string_utils.h"
 
 namespace simpleperf {
 

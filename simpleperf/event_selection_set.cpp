@@ -46,7 +46,7 @@ static bool IsAtraceEnabled() {
 #include "event_type.h"
 #include "perf_regs.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/time_utils.h"
 
 namespace simpleperf {
 

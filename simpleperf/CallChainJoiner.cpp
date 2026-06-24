@@ -19,7 +19,7 @@
 #include <android-base/logging.h>
 
 #include "environment.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
 
 namespace simpleperf {
 namespace call_chain_joiner_impl {
