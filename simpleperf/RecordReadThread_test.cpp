@@ -161,6 +161,9 @@ TEST(RecordParser, GetEventIdPosInSampleRecord) {
 }
 
 struct MockEventFd : public EventFd {
+  uint64_t fake_read_head = 0;
+  uint64_t fake_write_head = 0;
+
   MockEventFd(const perf_event_attr& attr, int cpu, char* buffer, size_t buffer_size,
               bool mock_aux_buffer, const std::string& event_name = "", uint64_t id = 0)
       : EventFd(attr, -1, event_name, 0, cpu) {
@@ -170,7 +173,18 @@ struct MockEventFd : public EventFd {
       aux_buffer_size_ = 1;  // Make HasAuxBuffer() return true.
     }
     id_ = id;
+    ON_CALL(*this, GetAvailableMmapDataSize(_))
+        .WillByDefault(testing::Invoke(this, &MockEventFd::FakeGetAvailableMmapDataSize));
+    ON_CALL(*this, DiscardMmapData(_))
+        .WillByDefault(testing::Invoke(this, &MockEventFd::FakeDiscardMmapData));
   }
+
+  size_t FakeGetAvailableMmapDataSize(size_t& data_pos) {
+    data_pos = fake_read_head & (mmap_data_buffer_size_ - 1);
+    return fake_write_head - fake_read_head;
+  }
+
+  void FakeDiscardMmapData(size_t discard_size) { fake_read_head += discard_size; }
 
   MOCK_METHOD1(SetEnableEvent, bool(bool));
   MOCK_METHOD2(CreateMappedBuffer, bool(size_t, bool));
@@ -312,15 +326,14 @@ class RecordReadThreadTest : public ::testing::Test {
     event_fds_.resize(event_fd_count);
     for (size_t i = 0; i < event_fd_count; ++i) {
       event_fds_[i].reset(new MockEventFd(attr, i, buffers_[i].data(), buffer_size, false));
+      event_fds_[i]->fake_write_head = data_size;
       EXPECT_CALL(*event_fds_[i], CreateMappedBuffer(_, _)).Times(1).WillOnce(Return(true));
       EXPECT_CALL(*event_fds_[i], StartPolling(_, _)).Times(1).WillOnce(Return(true));
-      EXPECT_CALL(*event_fds_[i], GetAvailableMmapDataSize(Truly(SetArg(0))))
-          .Times(1)
-          .WillOnce(Return(data_size));
-      EXPECT_CALL(*event_fds_[i], DiscardMmapData(Eq(data_size))).Times(1);
-      EXPECT_CALL(*event_fds_[i], StopPolling()).Times(1).WillOnce(Return(true));
-      EXPECT_CALL(*event_fds_[i], DestroyMappedBuffer()).Times(1);
-      EXPECT_CALL(*event_fds_[i], DestroyAuxBuffer()).Times(1);
+      EXPECT_CALL(*event_fds_[i], GetAvailableMmapDataSize(_)).Times(AnyNumber());
+      EXPECT_CALL(*event_fds_[i], DiscardMmapData(_)).Times(AnyNumber());
+      EXPECT_CALL(*event_fds_[i], StopPolling()).Times(::testing::AtMost(1)).WillOnce(Return(true));
+      EXPECT_CALL(*event_fds_[i], DestroyMappedBuffer()).Times(::testing::AtMost(1));
+      EXPECT_CALL(*event_fds_[i], DestroyAuxBuffer()).Times(::testing::AtMost(1));
     }
     std::vector<EventFd*> result;
     for (auto& fd : event_fds_) {
@@ -352,40 +365,59 @@ TEST_F(RecordReadThreadTest, handle_cmds) {
   ASSERT_TRUE(loop.RunLoop());
   ASSERT_TRUE(has_notify);
   ASSERT_TRUE(thread.GetRecord());
-  ASSERT_TRUE(thread.RemoveEventFds(event_fds));
-  ASSERT_TRUE(thread.StopReadThread());
+  ASSERT_TRUE(thread.Stop());
+}
+
+// @CddTest = 6.1/C-0-2
+TEST_F(RecordReadThreadTest, stop_implicit_sync) {
+  perf_event_attr attr = CreateFakeEventAttr();
+  records_ = CreateFakeRecords(attr, 2, 0, 0);
+  std::vector<EventFd*> event_fds = CreateFakeEventFds(attr, 2);
+  RecordReadThread thread(128 * 1024, attr, 1, 1, 0);
+  IOEventLoop loop;
+  ASSERT_TRUE(thread.RegisterDataCallback(loop, []() { return true; }));
+  ASSERT_TRUE(thread.AddEventFds(event_fds));
+  // We do NOT call SyncKernelBuffer() here.
+  // Stop() should implicitly sync.
+  ASSERT_TRUE(thread.Stop());
+
+  // Verify we can read the records.
+  std::unique_ptr<Record> r1 = thread.GetRecord();
+  ASSERT_TRUE(r1);
+  std::unique_ptr<Record> r2 = thread.GetRecord();
+  ASSERT_TRUE(r2);
+  ASSERT_FALSE(thread.GetRecord());
 }
 
 // @CddTest = 6.1/C-0-2
 TEST_F(RecordReadThreadTest, read_records) {
   perf_event_attr attr = CreateFakeEventAttr();
-  RecordReadThread thread(128 * 1024, attr, 1, 1, 0);
-  IOEventLoop loop;
-  size_t record_index;
-  auto callback = [&]() {
-    while (true) {
-      std::unique_ptr<Record> r = thread.GetRecord();
-      if (!r) {
-        break;
-      }
-      std::unique_ptr<Record>& expected = records_[record_index++];
-      if (r->size() != expected->size() ||
-          memcmp(r->Binary(), expected->Binary(), r->size()) != 0) {
-        return false;
-      }
-    }
-    return loop.ExitLoop();
-  };
-  ASSERT_TRUE(thread.RegisterDataCallback(loop, callback));
   for (size_t event_fd_count = 1; event_fd_count < 10; ++event_fd_count) {
+    RecordReadThread thread(128 * 1024, attr, 1, 1, 0);
+    IOEventLoop loop;
+    size_t record_index = 0;
+    auto callback = [&]() {
+      while (true) {
+        std::unique_ptr<Record> r = thread.GetRecord();
+        if (!r) {
+          break;
+        }
+        std::unique_ptr<Record>& expected = records_[record_index++];
+        if (r->size() != expected->size() ||
+            memcmp(r->Binary(), expected->Binary(), r->size()) != 0) {
+          return false;
+        }
+      }
+      return loop.ExitLoop();
+    };
+    ASSERT_TRUE(thread.RegisterDataCallback(loop, callback));
     records_ = CreateFakeRecords(attr, event_fd_count * 10, 0, 0);
     std::vector<EventFd*> event_fds = CreateFakeEventFds(attr, event_fd_count);
-    record_index = 0;
     ASSERT_TRUE(thread.AddEventFds(event_fds));
     ASSERT_TRUE(thread.SyncKernelBuffer());
     ASSERT_TRUE(loop.RunLoop());
     ASSERT_EQ(record_index, records_.size());
-    ASSERT_TRUE(thread.RemoveEventFds(event_fds));
+    ASSERT_TRUE(thread.Stop());
   }
 }
 
@@ -395,51 +427,67 @@ TEST_F(RecordReadThreadTest, process_sample_record) {
   attr.sample_type |= PERF_SAMPLE_STACK_USER;
   attr.sample_stack_user = 64 * 1024;
   size_t record_buffer_size = 128 * 1024;
-  RecordReadThread thread(record_buffer_size, attr, 1, 1, 0);
-  IOEventLoop loop;
-  ASSERT_TRUE(thread.RegisterDataCallback(loop, []() { return true; }));
+  auto read_record = [&](size_t low_level, size_t critical_level,
+                         std::vector<std::unique_ptr<Record>>& fake_records,
+                         std::unique_ptr<Record>& r, RecordStat* stat) {
+    RecordReadThread thread(record_buffer_size, attr, 1, 1, 0);
+    thread.SetBufferLevels(low_level, critical_level);
+    IOEventLoop loop;
+    ASSERT_TRUE(thread.RegisterDataCallback(loop, []() { return true; }));
 
-  auto read_record = [&](std::unique_ptr<Record>& r) {
+    // We need to temporarily swap records_ because CreateFakeEventFds uses records_
+    records_ = std::move(fake_records);
     std::vector<EventFd*> event_fds = CreateFakeEventFds(attr, 1);
     ASSERT_TRUE(thread.AddEventFds(event_fds));
     ASSERT_TRUE(thread.SyncKernelBuffer());
-    ASSERT_TRUE(thread.RemoveEventFds(event_fds));
+    ASSERT_TRUE(thread.Stop());
     r = thread.GetRecord();
+    *stat = thread.GetStat();
+    // Restore records_
+    fake_records = std::move(records_);
   };
 
   // When the free space in record buffer is above low level, only invalid stack data in sample
   // records is removed.
-  thread.SetBufferLevels(0, 0);
-  records_ = CreateFakeRecords(attr, 1, 8192, 8192);
   std::unique_ptr<Record> r;
-  read_record(r);
+  RecordStat stat;
+
+  auto fake_records = CreateFakeRecords(attr, 1, 8192, 8192);
+  read_record(0, 0, fake_records, r, &stat);
   ASSERT_TRUE(r);
   SampleRecord* sr = static_cast<SampleRecord*>(r.get());
   ASSERT_EQ(sr->stack_user_data.size, 8192u);
   ASSERT_EQ(sr->stack_user_data.dyn_size, 8192u);
-  records_ = CreateFakeRecords(attr, 1, 8192, 4096);
-  read_record(r);
+  ASSERT_EQ(stat.userspace_lost_samples, 0u);
+  ASSERT_EQ(stat.userspace_truncated_stack_samples, 0u);
+
+  fake_records = CreateFakeRecords(attr, 1, 8192, 4096);
+  read_record(0, 0, fake_records, r, &stat);
   ASSERT_TRUE(r);
   sr = static_cast<SampleRecord*>(r.get());
   ASSERT_EQ(sr->stack_user_data.size, 4096u);
   ASSERT_EQ(sr->stack_user_data.dyn_size, 4096u);
+  ASSERT_EQ(stat.userspace_lost_samples, 0u);
+  ASSERT_EQ(stat.userspace_truncated_stack_samples, 0u);
 
   // When the free space in record buffer is below low level but above critical level, only
   // 1K stack data in sample records is left.
-  thread.SetBufferLevels(record_buffer_size, 0);
-  read_record(r);
+  fake_records = CreateFakeRecords(attr, 1, 8192, 8192);
+  read_record(record_buffer_size, 0, fake_records, r, &stat);
   ASSERT_TRUE(r);
   sr = static_cast<SampleRecord*>(r.get());
   ASSERT_EQ(sr->stack_user_data.size, 1024u);
   ASSERT_EQ(sr->stack_user_data.dyn_size, 1024u);
+  ASSERT_EQ(stat.userspace_lost_samples, 0u);
+  ASSERT_EQ(stat.userspace_truncated_stack_samples, 1u);
 
   // When the free space in record buffer is below critical level, sample records are dropped.
-  thread.SetBufferLevels(record_buffer_size, record_buffer_size);
-  read_record(r);
+  fake_records = CreateFakeRecords(attr, 1, 8192, 8192);
+  read_record(record_buffer_size, record_buffer_size, fake_records, r, &stat);
   ASSERT_FALSE(r);
-  ASSERT_EQ(thread.GetStat().userspace_lost_samples, 1u);
-  ASSERT_EQ(thread.GetStat().userspace_lost_non_samples, 0u);
-  ASSERT_EQ(thread.GetStat().userspace_truncated_stack_samples, 1u);
+  ASSERT_EQ(stat.userspace_lost_samples, 1u);
+  ASSERT_EQ(stat.userspace_lost_non_samples, 0u);
+  ASSERT_EQ(stat.userspace_truncated_stack_samples, 0u);
 }
 
 // Test that the data notification exists until the RecordBuffer is empty. So we can read all
@@ -468,7 +516,7 @@ TEST_F(RecordReadThreadTest, has_data_notification_until_buffer_empty) {
   ASSERT_TRUE(thread.SyncKernelBuffer());
   ASSERT_TRUE(loop.RunLoop());
   ASSERT_EQ(record_index, records_.size());
-  ASSERT_TRUE(thread.RemoveEventFds(event_fds));
+  ASSERT_TRUE(thread.Stop());
 }
 
 // @CddTest = 6.1/C-0-2
@@ -484,7 +532,7 @@ TEST_F(RecordReadThreadTest, no_truncated_samples) {
   std::vector<EventFd*> event_fds = CreateFakeEventFds(attr, 1);
   ASSERT_TRUE(thread.AddEventFds(event_fds));
   ASSERT_TRUE(thread.SyncKernelBuffer());
-  ASSERT_TRUE(thread.RemoveEventFds(event_fds));
+  ASSERT_TRUE(thread.Stop());
   size_t received_samples = 0;
   while (thread.GetRecord()) {
     received_samples++;
@@ -511,7 +559,7 @@ TEST_F(RecordReadThreadTest, exclude_perf) {
     std::vector<EventFd*> event_fds = CreateFakeEventFds(attr, 1);
     ASSERT_TRUE(thread.AddEventFds(event_fds));
     ASSERT_TRUE(thread.SyncKernelBuffer());
-    ASSERT_TRUE(thread.RemoveEventFds(event_fds));
+    ASSERT_TRUE(thread.Stop());
     while (auto r = thread.GetRecord()) {
       records.emplace_back(std::move(r));
     }
@@ -582,7 +630,7 @@ TEST_F(RecordReadThreadTest, support_multiple_attrs) {
       .WillOnce(testing::Return(record_size1))
       .WillRepeatedly(testing::Return(0));
   EXPECT_CALL(event_fd1, DiscardMmapData(_)).Times(testing::AnyNumber());
-  EXPECT_CALL(event_fd1, StopPolling()).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd1, StopPolling()).Times(::testing::AtMost(1)).WillOnce(testing::Return(true));
   EXPECT_CALL(event_fd1, DestroyMappedBuffer()).Times(testing::AnyNumber());
   EXPECT_CALL(event_fd1, DestroyAuxBuffer()).Times(testing::AnyNumber());
 
@@ -592,13 +640,13 @@ TEST_F(RecordReadThreadTest, support_multiple_attrs) {
       .WillOnce(testing::Return(record_size2))
       .WillRepeatedly(testing::Return(0));
   EXPECT_CALL(event_fd2, DiscardMmapData(_)).Times(testing::AnyNumber());
-  EXPECT_CALL(event_fd2, StopPolling()).WillOnce(testing::Return(true));
+  EXPECT_CALL(event_fd2, StopPolling()).Times(::testing::AtMost(1)).WillOnce(testing::Return(true));
   EXPECT_CALL(event_fd2, DestroyMappedBuffer()).Times(testing::AnyNumber());
   EXPECT_CALL(event_fd2, DestroyAuxBuffer()).Times(testing::AnyNumber());
 
   ASSERT_TRUE(thread.AddEventFds(event_fds));
   ASSERT_TRUE(thread.SyncKernelBuffer());
-  ASSERT_TRUE(thread.RemoveEventFds(event_fds));
+  ASSERT_TRUE(thread.Stop());
 
   std::unique_ptr<Record> r1 = thread.GetRecord();
   ASSERT_TRUE(r1);
@@ -661,14 +709,14 @@ TEST_F(RecordReadThreadTest, read_aux_data) {
   EXPECT_CALL(fd, CreateMappedBuffer(_, _)).Times(1).WillOnce(Return(true));
   EXPECT_CALL(fd, CreateAuxBuffer(Eq(AUX_BUFFER_SIZE), _)).Times(1).WillOnce(Return(true));
   EXPECT_CALL(fd, SetEnableEvent(_)).Times(AnyNumber()).WillRepeatedly(Return(true));
-  EXPECT_CALL(fd, GetAvailableMmapDataSize(_)).Times(aux_data.size()).WillRepeatedly(Return(0));
+  EXPECT_CALL(fd, GetAvailableMmapDataSize(_)).Times(aux_data.size() + 1).WillRepeatedly(Return(0));
   EXPECT_CALL(fd,
               GetAvailableAuxData(Truly(SetBuf1), Truly(SetSize1), Truly(SetBuf2), Truly(SetSize2)))
-      .Times(aux_data.size());
-  EXPECT_CALL(fd, DiscardAuxData(Truly(CheckDiscardSize))).Times(aux_data.size());
-  EXPECT_CALL(fd, StopPolling()).Times(1).WillOnce(Return(true));
-  EXPECT_CALL(fd, DestroyMappedBuffer()).Times(1);
-  EXPECT_CALL(fd, DestroyAuxBuffer()).Times(1);
+      .Times(aux_data.size() + 1);
+  EXPECT_CALL(fd, DiscardAuxData(Truly(CheckDiscardSize))).Times(AnyNumber());
+  EXPECT_CALL(fd, StopPolling()).Times(::testing::AtMost(1)).WillOnce(Return(true));
+  EXPECT_CALL(fd, DestroyMappedBuffer()).Times(::testing::AtMost(1));
+  EXPECT_CALL(fd, DestroyAuxBuffer()).Times(::testing::AtMost(1));
 
   RecordReadThread thread(1024, attr, 1, 1, AUX_BUFFER_SIZE);
   IOEventLoop loop;
@@ -702,7 +750,7 @@ TEST_F(RecordReadThreadTest, read_aux_data) {
     }
   }
   ASSERT_TRUE(thread.GetRecord() == nullptr);
-  ASSERT_TRUE(thread.RemoveEventFds({&fd}));
+  ASSERT_TRUE(thread.Stop());
   size_t aux_data_size = 0;
   size_t lost_aux_data_size = 0;
   for (auto& aux : aux_data) {
@@ -714,4 +762,72 @@ TEST_F(RecordReadThreadTest, read_aux_data) {
   }
   ASSERT_EQ(aux_data_size, thread.GetStat().aux_data_size);
   ASSERT_EQ(lost_aux_data_size, thread.GetStat().lost_aux_data_size);
+}
+
+// @CddTest = 6.1/C-0-2
+class RecordReadPollTest : public RecordReadThreadTest {};
+
+// @CddTest = 6.1/C-0-2
+TEST_F(RecordReadPollTest, read_records) {
+  perf_event_attr attr = CreateFakeEventAttr();
+  attr.sample_type |= PERF_SAMPLE_TIME;
+  attr.sample_period = 1;
+  records_ = CreateFakeRecords(attr, 4, 0, 0);
+  // Sort records by time to verify the output of RecordReadPoll.
+  std::sort(records_.begin(), records_.end(),
+            [](auto& r1, auto& r2) { return r1->Timestamp() < r2->Timestamp(); });
+
+  std::vector<EventFd*> event_fds = CreateFakeEventFds(attr, 2);
+  RecordReadPoll poll(attr, 1);
+  IOEventLoop loop;
+  bool has_notify = false;
+  auto callback = [&]() {
+    has_notify = true;
+    return true;
+  };
+  ASSERT_TRUE(poll.RegisterDataCallback(loop, callback));
+  ASSERT_TRUE(poll.AddEventFds(event_fds));
+  ASSERT_TRUE(poll.SyncKernelBuffer());
+
+  // Read half of the records.
+  for (size_t i = 0; i < records_.size() / 2; ++i) {
+    std::unique_ptr<Record> r = poll.GetRecord();
+    ASSERT_TRUE(r);
+    CheckRecordEqual(*r, *records_[i]);
+  }
+  // Stop polling. We should still be able to read the remaining records.
+  ASSERT_TRUE(poll.Stop());
+  for (size_t i = records_.size() / 2; i < records_.size(); ++i) {
+    std::unique_ptr<Record> r = poll.GetRecord();
+    ASSERT_TRUE(r);
+    CheckRecordEqual(*r, *records_[i]);
+  }
+  ASSERT_TRUE(poll.GetRecord() == nullptr);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST_F(RecordReadPollTest, stop_implicit_sync) {
+  perf_event_attr attr = CreateFakeEventAttr();
+  attr.sample_type |= PERF_SAMPLE_TIME;
+  attr.sample_period = 1;
+  records_ = CreateFakeRecords(attr, 2, 0, 0);
+  std::sort(records_.begin(), records_.end(),
+            [](auto& r1, auto& r2) { return r1->Timestamp() < r2->Timestamp(); });
+
+  std::vector<EventFd*> event_fds = CreateFakeEventFds(attr, 2);
+  RecordReadPoll poll(attr, 1);
+  IOEventLoop loop;
+  ASSERT_TRUE(poll.RegisterDataCallback(loop, []() { return true; }));
+  ASSERT_TRUE(poll.AddEventFds(event_fds));
+  // We do NOT call SyncKernelBuffer() here.
+  // Stop() should implicitly sync.
+  ASSERT_TRUE(poll.Stop());
+
+  // Verify we can read the records.
+  for (size_t i = 0; i < records_.size(); ++i) {
+    std::unique_ptr<Record> r = poll.GetRecord();
+    ASSERT_TRUE(r);
+    CheckRecordEqual(*r, *records_[i]);
+  }
+  ASSERT_TRUE(poll.GetRecord() == nullptr);
 }

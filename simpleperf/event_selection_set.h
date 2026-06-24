@@ -161,6 +161,7 @@ class EventSelectionSet {
   bool PrepareToReadMmapEventData(const std::function<bool(Record*)>& callback);
   bool SyncKernelBuffer();
   bool FinishReadMmapEventData();
+  bool StopKernelBufferUpdate();
   void CloseEventFiles();
 
   // Functions for reading COMM records only, for updating thread names for the stat command.
@@ -168,7 +169,7 @@ class EventSelectionSet {
   bool MmapEventFilesForThreadNames(const std::set<pid_t>& threads, size_t mmap_pages);
   bool ReadThreadNameRecords(const std::function<bool(Record*)>& callback);
 
-  const simpleperf::RecordStat& GetRecordStat() { return record_read_thread_->GetStat(); }
+  const simpleperf::RecordStat& GetRecordStat() { return record_read_helper_->GetStat(); }
 
   // Stop profiling if all monitored processes/threads don't exist.
   bool StopWhenNoMoreTargets(
@@ -231,7 +232,7 @@ class EventSelectionSet {
   std::unique_ptr<IOEventLoop> loop_;
   std::function<bool(Record*)> record_callback_;
 
-  std::unique_ptr<simpleperf::RecordReadThread> record_read_thread_;
+  std::unique_ptr<simpleperf::RecordReadHelper> record_read_helper_;
 
   bool has_aux_trace_etm_ = false;
   bool has_aux_trace_spe_ = false;

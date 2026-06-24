@@ -804,6 +804,7 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   }
 
   // 7. Print warnings when needed.
+  event_selection_set_.StopKernelBufferUpdate();
   event_selection_set_.CloseEventFiles();
   CheckHardwareCounterMultiplexing();
   PrintWarningForInaccurateEvents();
