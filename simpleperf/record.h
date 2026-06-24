@@ -166,7 +166,7 @@ struct RecordHeader {
       misc = 0;
       size = (sheader->size1 << 16) | sheader->size0;
     }
-    if (size < sizeof(perf_event_header)) {
+    if (size < sizeof(perf_event_header) || size > RecordHeader::MAX_RECORD_SIZE) {
       LOG(ERROR) << "invalid record";
       return false;
     }
@@ -189,6 +189,10 @@ struct RecordHeader {
     }
     p += sizeof(perf_event_header);
   }
+
+  // 256MB is a safe limit to prevent OOM when parsing malformed records.
+  // In practice, even the largest valid record (TracingDataRecord) is under tens of Megabytes.
+  static constexpr size_t MAX_RECORD_SIZE = 256 * 1024 * 1024;
 };
 
 // SampleId is optional at the end of a record in binary format. Its content is
