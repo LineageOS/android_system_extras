@@ -403,9 +403,9 @@ bool EventSelectionSet::AddCounters(const std::vector<std::string>& event_names)
     if (!BuildAndCheckEventSelection(event_name, false, &selection, true)) {
       return false;
     }
-    // Use a big sample_period to avoid getting samples for added counters.
+    // Set sample_period to 0 to avoid getting samples for added counters.
     selection.event_attr.freq = 0;
-    selection.event_attr.sample_period = INFINITE_SAMPLE_PERIOD;
+    selection.event_attr.sample_period = 0;
     groups_[0].selections.emplace_back(std::move(selection));
   }
   // Add counters in each sample.

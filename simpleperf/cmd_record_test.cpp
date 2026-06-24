@@ -1583,6 +1583,13 @@ TEST(record_cmd, add_counter_option) {
     return true;
   }));
   ASSERT_TRUE(has_sample);
+
+  CaptureStdout capture;
+  ASSERT_TRUE(capture.Start());
+  ASSERT_TRUE(CreateCommandInstance("report")->Run({"-i", tmpfile.path, "--print-event-count"}));
+  std::string output = capture.Finish();
+  ASSERT_NE(output.find("EventCount_cpu-cycles"), std::string::npos);
+  ASSERT_NE(output.find("EventCount_instructions"), std::string::npos);
 }
 
 // @CddTest = 6.1/C-0-2
