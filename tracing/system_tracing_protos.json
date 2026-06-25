@@ -6,26 +6,47 @@
       "allocations": [
         {
           "name": "frameworks_base",
-          "ranges": [[2004, 2006], [2008, 2099]],
+          "ranges": [
+            [2004, 2006],
+            [2008, 2099]
+          ],
           "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
         },
         {
           "name": "frameworks_native",
-          "ranges": [[2000, 2003], [2007, 2007], [2100, 2199]],
+          "ranges": [
+            [2000, 2003],
+            [2007, 2007],
+            [2100, 2199]
+          ],
           "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
         },
         {
           "name": "unallocated",
-          "comment": ["The next allocation goes here. Shrink and take from here."],
+          "comment": [
+            "The next allocation goes here. Shrink and take from here."
+          ],
           "range": [2200, 2999]
         }
       ]
     },
     {
       "scope": "perfetto.protos.TracePacket",
-      "ranges": [[56, 56], [88, 88], [92, 92], [93, 94], [96, 97], [104, 105], [112, 112], [114, 114], [116, 116], [121, 121]],
+      "ranges": [
+        [56, 56],
+        [88, 88],
+        [92, 92],
+        [93, 94],
+        [96, 97],
+        [104, 105],
+        [112, 112],
+        [114, 114],
+        [116, 116],
+        [121, 121],
+        [1000, 1999]
+      ],
       "allocations": [
-	{
+        {
           "name": "art_heap_graph",
           "ranges": [[56, 56]],
           "registry": "art/perfetto_hprof/proto/heap_graph_tracing_protos.json"
@@ -37,24 +58,49 @@
         },
         {
           "name": "connectivity_network",
-          "ranges": [[88, 88], [92, 92]],
+          "ranges": [
+            [88, 88],
+            [92, 92]
+          ],
           "registry": "packages/modules/Connectivity/service-t/native/libs/libnetworkstats/proto/netdbpf/network_trace_tracing_protos.json"
         },
         {
+          "name": "frameworks_base",
+          "ranges": [
+            [96, 97],
+            [116, 116],
+            [1000, 1099]
+          ],
+          "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+        },
+        {
           "name": "frameworks_native",
-          "ranges": [[93, 94], [104, 105], [112, 112], [121, 121]],
+          "ranges": [
+            [93, 94],
+            [104, 105],
+            [112, 112],
+            [121, 121],
+            [1100, 1199]
+          ],
           "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
         },
         {
-          "name": "frameworks_base",
-          "ranges": [[96, 97], [116, 116]],
-          "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+          "name": "unallocated",
+          "comment": [
+            "The next allocation goes here. Shrink and take from here."
+          ],
+          "range": [1200, 1999]
         }
       ]
     },
     {
       "scope": "perfetto.protos.InternedData",
-      "ranges": [[30, 30], [42, 42], [44, 44]],
+      "ranges": [
+        [30, 30],
+        [42, 42],
+        [44, 44],
+        [1100, 1999]
+      ],
       "allocations": [
         {
           "name": "connectivity_network_interned",
@@ -63,8 +109,24 @@
         },
         {
           "name": "frameworks_base",
-          "ranges": [[42, 42], [44, 44]],
+          "ranges": [
+            [42, 42],
+            [44, 44],
+            [1100, 1199]
+          ],
           "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+        },
+        {
+          "name": "frameworks_native",
+          "ranges": [[1200, 1299]],
+          "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
+        },
+        {
+          "name": "unallocated",
+          "comment": [
+            "The next allocation goes here. Shrink and take from here."
+          ],
+          "range": [1300, 1999]
         }
       ]
     }
