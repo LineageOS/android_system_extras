@@ -36,8 +36,6 @@ struct EventAttrWithId {
 
 using EventAttrIds = std::vector<EventAttrWithId>;
 
-inline constexpr uint64_t INFINITE_SAMPLE_PERIOD = 1ULL << 62;
-
 perf_event_attr CreateDefaultPerfEventAttr(const EventType& event_type);
 void DumpPerfEventAttr(const perf_event_attr& attr, size_t indent = 0);
 bool GetCommonEventIdPositionsForAttrs(const EventAttrIds& attrs,
