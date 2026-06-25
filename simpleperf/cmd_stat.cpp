@@ -570,8 +570,7 @@ class StatCommand : public Command {
         interval_only_values_(false),
         event_selection_set_(true),
         csv_(false),
-        in_app_context_(false),
-        use_group_(false) {
+        in_app_context_(false) {
     // Die if parent exits.
     prctl(PR_SET_PDEATHSIG, SIGHUP, 0, 0, 0);
     // Set default sort keys. Full key list is in BuildSummaryComparator().
@@ -619,7 +618,6 @@ class StatCommand : public Command {
   std::vector<std::string> sort_keys_;
   std::optional<SummaryComparator> summary_comparator_;
   bool print_hw_counter_ = false;
-  bool use_group_ = false;
 };
 
 bool StatCommand::Run(const std::vector<std::string>& args) {
@@ -709,9 +707,6 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   }
 
   // 3. Open perf_event_files and output file if defined.
-  if (use_group_) {
-    event_selection_set_.EnablePerfFormatGroup();
-  }
   if (!event_selection_set_.OpenEventFiles()) {
     return false;
   }
@@ -761,7 +756,7 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   }
   auto print_counters = [&]() {
     auto end_time = std::chrono::steady_clock::now();
-    if (!event_selection_set_.ReadCounters(counters)) {
+    if (!event_selection_set_.ReadCounters(&counters)) {
       return false;
     }
     double duration_in_sec =
@@ -939,7 +934,6 @@ bool StatCommand::ParseOptions(const std::vector<std::string>& args,
       if (!event_selection_set_.AddEventGroup(event_types, check_event_type)) {
         return false;
       }
-      use_group_ = true;
     } else if (name == "--tp-filter") {
       if (!event_selection_set_.SetTracepointFilter(value.str_value)) {
         return false;
@@ -1004,7 +998,7 @@ std::optional<bool> CheckHardwareCountersOnCpu(int cpu, size_t counters) {
   }
   for (auto& event_fd : event_fds) {
     PerfCounter counter;
-    if (!event_fd->ReadCounter(counter)) {
+    if (!event_fd->ReadCounter(&counter)) {
       return std::nullopt;
     }
     if (counter.time_enabled == 0 || counter.time_enabled > counter.time_running) {
