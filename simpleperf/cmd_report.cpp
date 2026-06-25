@@ -868,8 +868,7 @@ bool ReportCommand::ReadEventAttrFromRecordFile() {
     attr_names_.emplace_back(GetEventNameByAttr(attr));
 
     // There are no samples for events added by --add-counter. So skip them.
-    if ((attr.read_format & PERF_FORMAT_GROUP) && (attr.freq == 0) &&
-        (attr.sample_period == INFINITE_SAMPLE_PERIOD)) {
+    if ((attr.read_format & PERF_FORMAT_GROUP) && (attr.freq == 0) && (attr.sample_period == 0)) {
       continue;
     }
     event_attrs_.emplace_back(attr);

@@ -49,6 +49,10 @@ Then activate the virtual environment and set `PYTHONPATH` using the commands pr
 
 ## Updating the prebuilts in prebuilts/simpleperf (for NDK)
 
+Note on BCID: Every artifact needs a `file_path.intoto.jsonl`. This file can be found in
+[here](https://android-build.corp.google.com/build_explorer/artifacts_list/15708531/simpleperf_linux_arm64-trunk_staging/latest/)
+you just need to rename it from `multiple.intoto.jsonl` to `<path_to_artifact>/<artifact_name>.intoto.jsonl`
+
 Find the latest green build of simpleperf targets in
 `ab/git_main-without-vendor`.
 
