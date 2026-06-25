@@ -16,6 +16,7 @@
 //
 
 #include <stdio.h>
+#include <unistd.h>
 
 #include <optional>
 
@@ -123,7 +124,7 @@ static bool HasNonZeroInstructionEventCount() {
   for (volatile int i = 0; i < 100000; i += 1) {
   }
   PerfCounter counter;
-  if (event_fd->ReadCounter(&counter)) {
+  if (event_fd->ReadCounter(counter)) {
     return counter.value != 0;
   }
   return false;
@@ -161,6 +162,25 @@ bool HasHardwareCounter() {
     }
   }
   return has_hw_counter == 1;
+}
+
+void RunWorkloadFunction() {
+  while (true) {
+    for (volatile int i = 0; i < 10000; i += 1);
+    usleep(1);
+  }
+}
+
+void CreateProcesses(size_t count, std::vector<std::unique_ptr<Workload>>* workloads) {
+  workloads->clear();
+  // Create workloads run longer than profiling time.
+  for (size_t i = 0; i < count; ++i) {
+    std::unique_ptr<Workload> workload;
+    workload = Workload::CreateWorkload(RunWorkloadFunction);
+    CHECK(workload != nullptr);
+    CHECK(workload->Start());
+    workloads->push_back(std::move(workload));
+  }
 }
 
 #else   // !defined(__linux__)

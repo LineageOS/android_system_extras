@@ -113,25 +113,6 @@ TEST(stat_cmd, event_modifier) {
   ASSERT_TRUE(StatCmd()->Run({"-e", "cpu-cycles:u,cpu-cycles:k", "sleep", "1"}));
 }
 
-void RunWorkloadFunction() {
-  while (true) {
-    for (volatile int i = 0; i < 10000; i += 1);
-    usleep(1);
-  }
-}
-
-void CreateProcesses(size_t count, std::vector<std::unique_ptr<Workload>>* workloads) {
-  workloads->clear();
-  // Create workloads run longer than profiling time.
-  for (size_t i = 0; i < count; ++i) {
-    std::unique_ptr<Workload> workload;
-    workload = Workload::CreateWorkload(RunWorkloadFunction);
-    ASSERT_TRUE(workload != nullptr);
-    ASSERT_TRUE(workload->Start());
-    workloads->push_back(std::move(workload));
-  }
-}
-
 // @CddTest = 6.1/C-0-2
 TEST(stat_cmd, existing_processes) {
   std::vector<std::unique_ptr<Workload>> workloads;

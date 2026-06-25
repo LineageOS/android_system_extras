@@ -88,6 +88,22 @@ std::unique_ptr<EventFd> EventFd::OpenEventFile(const perf_event_attr& attr, pid
   return std::unique_ptr<EventFd>(new EventFd(real_attr, perf_event_fd, event_name, tid, cpu));
 }
 
+EventFd::EventFd(const perf_event_attr& attr, int perf_event_fd, const std::string& event_name,
+                 pid_t tid, int cpu)
+    : attr_(attr),
+      perf_event_fd_(perf_event_fd),
+      id_(0),
+      event_name_(event_name),
+      tid_(tid),
+      cpu_(cpu),
+      mmap_addr_(nullptr),
+      mmap_len_(0),
+      mmap_metadata_page_(nullptr),
+      mmap_data_buffer_(nullptr),
+      mmap_data_buffer_size_(0),
+      ioevent_ref_(nullptr),
+      last_counter_value_(0) {}
+
 EventFd::~EventFd() {
   DestroyMappedBuffer();
   DestroyAuxBuffer();
@@ -104,7 +120,7 @@ uint64_t EventFd::Id() const {
     if (ioctl(perf_event_fd_, PERF_EVENT_IOC_ID, &id_) != 0) {
       // PERF_EVENT_IOC_ID isn't available in kernel <= 3.10. Fallback to read() in this case.
       PerfCounter counter;
-      if (InnerReadCounter(&counter)) {
+      if (ReadCounter(counter)) {
         id_ = counter.id;
       } else {
         PLOG(WARNING) << "failed to get id of event_fd";
@@ -131,29 +147,35 @@ bool EventFd::SetFilter(const std::string& filter) {
   return success;
 }
 
-bool EventFd::InnerReadCounter(PerfCounter* counter) const {
-  CHECK(counter != nullptr);
-  if (!android::base::ReadFully(perf_event_fd_, counter, sizeof(*counter))) {
+bool EventFd::ReadCounter(PerfCounter& counter) const {
+  if (!android::base::ReadFully(perf_event_fd_, &counter, sizeof(counter))) {
     PLOG(ERROR) << "ReadCounter from " << Name() << " failed";
     return false;
   }
   return true;
 }
 
-bool EventFd::ReadCounter(PerfCounter* counter) {
-  if (!InnerReadCounter(counter)) {
+void EventFd::TraceCounter(uint64_t value) {
+  if (!trace_name_.has_value()) {
+    trace_name_ =
+        (tid_ >= 0) ? android::base::StringPrintf("%s_tid%d_cpu%d", event_name_.c_str(), tid_, cpu_)
+                    : android::base::StringPrintf("%s_cpu%d", event_name_.c_str(), cpu_);
+  }
+  ATRACE_INT64(trace_name_->c_str(), value - last_counter_value_);
+  last_counter_value_ = value;
+}
+
+bool EventFd::ReadGroupCounter(std::vector<uint64_t>& buffer, size_t event_count) {
+  // The data format is defined in "struct read_format" in
+  // https://github.com/torvalds/linux/blob/master/include/uapi/linux/perf_event.h.
+  // Based on configurations in CreateDefaultPerfEventAttr(), the format for reading a perf event
+  // group is: { u64 nr; u64 time_enabled; u64 time_running; [ { u64 value; u64 id; } * nr ] }.
+  size_t u64_count = 3 + event_count * 2;
+  buffer.resize(u64_count);
+  if (!android::base::ReadFully(perf_event_fd_, buffer.data(), u64_count * sizeof(uint64_t))) {
+    PLOG(ERROR) << "ReadGroupCounter from " << Name() << " failed";
     return false;
   }
-  // Trace is always available to systrace if enabled
-  if (tid_ > 0) {
-    ATRACE_INT64(
-        android::base::StringPrintf("%s_tid%d_cpu%d", event_name_.c_str(), tid_, cpu_).c_str(),
-        counter->value - last_counter_value_);
-  } else {
-    ATRACE_INT64(android::base::StringPrintf("%s_cpu%d", event_name_.c_str(), cpu_).c_str(),
-                 counter->value - last_counter_value_);
-  }
-  last_counter_value_ = counter->value;
   return true;
 }
 
