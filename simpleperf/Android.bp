@@ -673,6 +673,29 @@ cc_test {
     },
 }
 
+cc_benchmark {
+    name: "simpleperf_benchmark",
+    defaults: [
+        "simpleperf_static_libs",
+    ],
+    host_supported: false,
+    target: {
+        host: {
+            enabled: false,
+        },
+    },
+    srcs: [
+        "cmd_stat_benchmark.cpp",
+        "test_util.cpp",
+    ],
+    static_libs: [
+        "libsimpleperf",
+    ],
+    sanitize: {
+        memtag_heap: false,
+    },
+}
+
 cc_test {
     name: "simpleperf_cpu_hotplug_test",
     defaults: [

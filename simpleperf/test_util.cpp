@@ -123,7 +123,7 @@ static bool HasNonZeroInstructionEventCount() {
   for (volatile int i = 0; i < 100000; i += 1) {
   }
   PerfCounter counter;
-  if (event_fd->ReadCounter(&counter)) {
+  if (event_fd->ReadCounter(counter)) {
     return counter.value != 0;
   }
   return false;
