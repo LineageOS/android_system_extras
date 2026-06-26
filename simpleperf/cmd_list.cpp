@@ -256,7 +256,7 @@ class RawEventSupportChecker {
 
     if (event_fd != nullptr) {
       PerfCounter counter;
-      if (event_fd->ReadCounter(&counter)) {
+      if (event_fd->ReadCounter(counter)) {
         if (counter.value != 0) {
           supported = true;  // Verified: Hardware actually counted something
         } else {

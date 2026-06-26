@@ -20,6 +20,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -118,6 +119,7 @@ class EventSelectionSet {
   void EnableFpCallChainSampling();
   bool EnableDwarfCallChainSampling(uint32_t dump_stack_size);
   void SetInherit(bool enable);
+  void EnablePerfFormatGroup();
   void SetClockId(int clock_id);
   bool NeedKernelSymbol() const;
   void SetRecordNotExecutableMaps(bool record);
@@ -152,7 +154,7 @@ class EventSelectionSet {
 
   bool OpenEventFiles();
   bool OpenEventFilesForThreads(const std::set<pid_t>& threads);
-  bool ReadCounters(std::vector<CountersInfo>* counters);
+  bool ReadCounters(std::vector<CountersInfo>& counters);
   bool MmapEventFiles(size_t min_mmap_pages, size_t max_mmap_pages, size_t aux_buffer_size,
                       size_t record_buffer_size, bool allow_truncating_samples, bool exclude_perf,
                       std::chrono::milliseconds etm_flush_interval = 100ms);
@@ -211,6 +213,12 @@ class EventSelectionSet {
 
   bool CheckMonitoredTargets();
   bool HasSampler();
+  void InitializeCountersMetadata(std::vector<CountersInfo>& counters);
+  bool ReadGroupCounters(const EventSelectionGroup& group, size_t group_leader_index,
+                         std::vector<CountersInfo>& counters);
+  bool ReadNonGroupCounters(const EventSelectionGroup& group, size_t group_leader_index,
+                            std::vector<CountersInfo>& counters);
+  void TraceCounters(const std::vector<CountersInfo>& counters);
 
   EventSelection& GetFirstEventSelection();
 
@@ -228,6 +236,7 @@ class EventSelectionSet {
   bool has_aux_trace_etm_ = false;
   bool has_aux_trace_spe_ = false;
   bool has_sample_event_ = false;
+  std::optional<bool> atrace_enabled_;
   std::vector<AddrFilter> addr_filters_;
   std::optional<SampleRate> sample_rate_;
   std::optional<std::vector<int>> cpus_;
