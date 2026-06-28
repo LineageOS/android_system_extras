@@ -444,7 +444,7 @@ class NewThreadMonitor {
       // It's okay for OpenEventFilesForThreads() to return false. It happens
       // when the new threads exit before we can open event files for them.
       event_selection_set_.OpenEventFilesForThreads(new_tids);
-      event_selection_set_.MmapEventFilesForThreadNames(new_tids, DESIRED_PAGES_IN_MAPPED_BUFFER);
+      event_selection_set_.AddThreadsToMmapEventData(new_tids);
       for (auto tid : new_tids) {
         auto& info = threads_[tid];
         info.tid = tid;
@@ -568,6 +568,7 @@ class StatCommand : public Command {
         duration_in_sec_(0),
         interval_in_ms_(0),
         interval_only_values_(false),
+        need_to_process_records_(false),
         event_selection_set_(true),
         csv_(false),
         in_app_context_(false),
@@ -589,8 +590,8 @@ class StatCommand : public Command {
   void MonitorEachThread();
   void ReadThreadNames(std::unique_ptr<Workload>& workload);
   void AdjustToIntervalOnlyValues(std::vector<CountersInfo>& counters);
-  bool ReadThreadNameRecords();
   bool ShowCounters(const std::vector<CountersInfo>& counters, double duration_in_sec, FILE* fp);
+  bool ProcessRecord(Record* r);
   void CheckHardwareCounterMultiplexing();
   void PrintWarningForInaccurateEvents();
 
@@ -600,6 +601,7 @@ class StatCommand : public Command {
   double duration_in_sec_;
   double interval_in_ms_;
   bool interval_only_values_;
+  bool need_to_process_records_;
   std::vector<std::vector<CounterSum>> last_sum_values_;
   EventSelectionSet event_selection_set_;
   std::string output_filename_;
@@ -688,11 +690,12 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   } else {
     need_to_check_targets = true;
   }
+  need_to_process_records_ = report_per_thread_;
   if (report_per_thread_) {
     // When reporting per thread, we record thread name records to report accurate thread names.
     // Because when we monitor an app launch or use --monitor-new-thread, a thread may change name
     // after we read /proc/<tid>/comm.
-    event_selection_set_.SetOnlyRecordingThreadNames();
+    event_selection_set_.SetRecordingThreadNamesForStatCmd();
   }
   std::unique_ptr<NewThreadMonitor> new_thread_monitor;
   if (monitor_new_thread_) {
@@ -715,12 +718,18 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   if (!event_selection_set_.OpenEventFiles()) {
     return false;
   }
-  if (report_per_thread_) {
-    if (!event_selection_set_.MmapEventFilesForThreadNames(
-            event_selection_set_.GetMonitoredThreads(), DESIRED_PAGES_IN_MAPPED_BUFFER)) {
+  if (need_to_process_records_) {
+    if (!event_selection_set_.MmapEventFiles(DESIRED_PAGES_IN_MAPPED_BUFFER,
+                                             DESIRED_PAGES_IN_MAPPED_BUFFER, 0, 0, false, false)) {
       return false;
     }
-    ReadThreadNames(workload);
+    auto record_callback = [this](Record* r) { return ProcessRecord(r); };
+    if (!event_selection_set_.PrepareToReadMmapEventData(record_callback)) {
+      return false;
+    }
+    if (report_per_thread_) {
+      ReadThreadNames(workload);
+    }
   }
   std::unique_ptr<FILE, decltype(&fclose)> fp_holder(nullptr, fclose);
   if (!output_filename_.empty()) {
@@ -769,7 +778,7 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
     if (interval_only_values_) {
       AdjustToIntervalOnlyValues(counters);
     }
-    if (report_per_thread_ && !ReadThreadNameRecords()) {
+    if (report_per_thread_ && !event_selection_set_.SyncKernelBuffer()) {
       return false;
     }
     if (!ShowCounters(counters, duration_in_sec, fp)) {
@@ -794,6 +803,11 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   }
   if (!loop->RunLoop()) {
     return false;
+  }
+  if (need_to_process_records_) {
+    if (!event_selection_set_.FinishReadMmapEventData()) {
+      return false;
+    }
   }
 
   // 6. Read and print counters.
@@ -1133,22 +1147,19 @@ void StatCommand::AdjustToIntervalOnlyValues(std::vector<CountersInfo>& counters
   }
 }
 
-bool StatCommand::ReadThreadNameRecords() {
-  auto callback = [&](Record* r) {
-    if (r->type() == PERF_RECORD_COMM) {
-      CommRecord* cr = static_cast<CommRecord*>(r);
-      uint32_t tid = cr->data->tid;
-      if (auto it = thread_info_.find(tid); it != thread_info_.end()) {
-        if (tid == it->second.pid && android::base::StartsWith(it->second.name, cr->comm)) {
-          // When it is a process, we may already got a longer name from /proc/<pid>/cmdline.
-          return true;
-        }
-        it->second.name = cr->comm;
+bool StatCommand::ProcessRecord(Record* r) {
+  if (r->type() == PERF_RECORD_COMM) {
+    auto& comm = *static_cast<CommRecord*>(r);
+    uint32_t tid = comm.data->tid;
+    if (auto it = thread_info_.find(tid); it != thread_info_.end()) {
+      if (tid == it->second.pid && android::base::StartsWith(it->second.name, comm.comm)) {
+        // When it is a process, we may already got a longer name from /proc/<pid>/cmdline.
+        return true;
       }
-    };
-    return true;
-  };
-  return event_selection_set_.ReadThreadNameRecords(callback);
+      it->second.name = comm.comm;
+    }
+  }
+  return true;
 }
 
 // Normalize a single entry intended for use in a CSV file.

@@ -164,10 +164,11 @@ class EventSelectionSet {
   bool StopKernelBufferUpdate();
   void CloseEventFiles();
 
-  // Functions for reading COMM records only, for updating thread names for the stat command.
-  void SetOnlyRecordingThreadNames();
-  bool MmapEventFilesForThreadNames(const std::set<pid_t>& threads, size_t mmap_pages);
-  bool ReadThreadNameRecords(const std::function<bool(Record*)>& callback);
+  // Functions for thread name monitoring in stat command:
+  // Configure the first event to only record COMM (thread name) records.
+  void SetRecordingThreadNamesForStatCmd();
+  // Dynamically add new threads to the mmap event data polling (RecordReadPoll).
+  bool AddThreadsToMmapEventData(const std::set<pid_t>& threads);
 
   const simpleperf::RecordStat& GetRecordStat() { return record_read_helper_->GetStat(); }
 
@@ -244,9 +245,6 @@ class EventSelectionSet {
 
   std::set<int> etm_event_cpus_;
   std::set<int>::const_iterator etm_event_cpus_it_;
-
-  // Mapping from cpu to the event_fd created mapped buffer (for thread name records) on that cpu.
-  std::unordered_map<int, EventFd*> thread_name_mapped_event_fds_;
 
   DISALLOW_COPY_AND_ASSIGN(EventSelectionSet);
 };
