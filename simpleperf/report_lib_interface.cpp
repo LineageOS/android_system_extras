@@ -277,6 +277,9 @@ class ReportLib {
   Thread GetThread(int tid);
   SymbolEntry* ReadSymbolsForPath(const char* path);
 
+  uint64_t ConvertPerfTimeToHWTime(uint64_t timestamp);
+  uint64_t ConvertHWTimeToPerfTime(uint64_t timestamp);
+
  private:
   std::unique_ptr<SampleRecord> GetNextSampleRecord();
   void ProcessSampleRecord(std::unique_ptr<Record> r);
@@ -327,6 +330,9 @@ class ReportLib {
   std::string comm_;
   std::vector<SymbolEntry> symbols_;
   bool demangle_ = true;
+
+  std::optional<TimeConvRecord::DataType> timeconv_;
+  bool can_use_timeconv_ = true;
 };
 
 bool ReportLib::SetLogSeverity(const char* log_level) {
@@ -481,6 +487,25 @@ std::unique_ptr<SampleRecord> ReportLib::GetNextSampleRecord() {
           LOG(ERROR) << "ETM trace found but no callback was set!";
           return nullptr;
         }
+
+        // TIME_CONV can only be used if ts_source is 1.
+        uint64_t* info = auxtrace_info.data->info;
+        for (int i = 0; i < auxtrace_info.data->nr_cpu; ++i) {
+          if (info[0] == AuxTraceInfoRecord::MAGIC_ETM4) {
+            auto& etm4 = *reinterpret_cast<AuxTraceInfoRecord::ETM4Info<0>*>(info);
+            if (auto tss = etm4.ts_source(); !tss || *tss != 1) {
+              can_use_timeconv_ = false;
+              break;
+            }
+          } else {
+            auto& ete = *reinterpret_cast<AuxTraceInfoRecord::ETEInfo<0>*>(info);
+            if (auto tss = ete.ts_source(); !tss || *tss != 1) {
+              can_use_timeconv_ = false;
+              break;
+            }
+          }
+        }
+
         etm_decoder_ = ETMDecoder::Create(auxtrace_info, etm_thread_tree_);
         if (!etm_decoder_) {
           return nullptr;
@@ -490,6 +515,13 @@ std::unique_ptr<SampleRecord> ReportLib::GetNextSampleRecord() {
     } else if (record->type() == PERF_RECORD_AUX) {
       if (!ProcessAuxData(std::move(record))) {
         return nullptr;
+      }
+    } else if (record->type() == PERF_RECORD_TIME_CONV) {
+      timeconv_ = *static_cast<TimeConvRecord&>(*record).data;
+      // This should never happen, but check for it in case something got corrupted.
+      if (timeconv_->time_mult == 0) {
+        can_use_timeconv_ = false;
+        LOG(INFO) << "TimeConvRecord with time_mult = 0, conversions won't work.";
       }
     }
   }
@@ -869,6 +901,32 @@ SymbolEntry* ReportLib::ReadSymbolsForPath(const char* path) {
   return symbols_.data();
 }
 
+uint64_t ReportLib::ConvertPerfTimeToHWTime(uint64_t timestamp) {
+  if (!can_use_timeconv_ || !timeconv_) return 0;
+
+  uint64_t time = timestamp - timeconv_->time_zero;
+  uint64_t quot = time / timeconv_->time_mult;
+  uint64_t rem = time % timeconv_->time_mult;
+  uint64_t hw_ts =
+      (quot << timeconv_->time_shift) + (rem << timeconv_->time_shift) / timeconv_->time_mult;
+  return hw_ts;
+}
+
+uint64_t ReportLib::ConvertHWTimeToPerfTime(uint64_t timestamp) {
+  if (!can_use_timeconv_ || !timeconv_) return 0;
+
+  if (timeconv_->cap_user_time_short) {
+    timestamp =
+        timeconv_->time_cycles + ((timestamp - timeconv_->time_cycles) & timeconv_->time_mask);
+  }
+
+  uint64_t quot = timestamp >> timeconv_->time_shift;
+  uint64_t rem = timestamp & ((uint64_t(1) << timeconv_->time_shift) - 1);
+  uint64_t perf_time = timeconv_->time_zero + quot * timeconv_->time_mult +
+                       ((rem * timeconv_->time_mult) >> timeconv_->time_shift);
+  return perf_time;
+}
+
 }  // namespace simpleperf
 
 using ReportLib = simpleperf::ReportLib;
@@ -918,6 +976,9 @@ SIMPLEPERF_EXPORT DsoAddress ConvertETMAddressToVaddrInFile(ReportLib* report_li
                                                             uint64_t address);
 SIMPLEPERF_EXPORT Thread GetThread(ReportLib* report_lib, int tid);
 SIMPLEPERF_EXPORT SymbolEntry* ReadSymbolsForPath(ReportLib* report_lib, const char* path);
+
+SIMPLEPERF_EXPORT uint64_t ConvertPerfTimeToHWTime(ReportLib* report_lib, uint64_t timestamp);
+SIMPLEPERF_EXPORT uint64_t ConvertHWTimeToPerfTime(ReportLib* report_lib, uint64_t timestamp);
 }
 
 // Exported methods working with a client created instance
@@ -1041,4 +1102,12 @@ Thread GetThread(ReportLib* report_lib, int tid) {
 
 SymbolEntry* ReadSymbolsForPath(ReportLib* report_lib, const char* path) {
   return report_lib->ReadSymbolsForPath(path);
+}
+
+uint64_t ConvertPerfTimeToHWTime(ReportLib* report_lib, uint64_t timestamp) {
+  return report_lib->ConvertPerfTimeToHWTime(timestamp);
+}
+
+uint64_t ConvertHWTimeToPerfTime(ReportLib* report_lib, uint64_t timestamp) {
+  return report_lib->ConvertHWTimeToPerfTime(timestamp);
 }
