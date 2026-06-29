@@ -216,6 +216,7 @@ namespace proto {
 class BranchList;
 class ETMBinary;
 class LBRData;
+class NativeBranchProfile;
 }  // namespace proto
 
 class BranchListProtoWriter {
@@ -244,8 +245,13 @@ class BranchListProtoWriter {
         output_str_(output_str) {}
 
   bool WriteHeader();
-  bool WriteProtoBranchList(proto::BranchList& branch_list);
+  bool WriteProtoProfile(proto::NativeBranchProfile& profile);
   bool WriteData(const void* data, size_t size);
+  void InitProfile(proto::NativeBranchProfile& profile, int source);
+  uint32_t GetBinaryIdx(proto::NativeBranchProfile& profile, const BinaryKey& key,
+                        DsoType dso_type);
+  uint32_t AddBinaryToProfile(proto::NativeBranchProfile& profile, const BinaryKey& key,
+                              DsoType dso_type);
 
   const std::string output_filename_;
   const bool compress_;
@@ -253,6 +259,7 @@ class BranchListProtoWriter {
   std::unique_ptr<FILE, decltype(&fclose)> output_fp_;
   std::string* output_str_;
   bool is_header_written_ = false;
+  std::unordered_map<BinaryKey, uint32_t, BinaryKeyHash> binary_to_idx_;
 };
 
 class BranchListProtoReader {
@@ -271,9 +278,13 @@ class BranchListProtoReader {
   bool ReadProtoBranchList(uint32_t size, proto::BranchList& proto_branch_list);
   bool AddETMBinary(const proto::ETMBinary& proto_binary, ETMBinaryMap& etm_data);
   void AddLBRData(const proto::LBRData& proto_lbr_data, LBRData& lbr_data);
+  bool ReadProtoBranchListMessages(ETMBinaryMap& etm_data, LBRData& lbr_data);
+  bool ReadProtoProfileMessages(ETMBinaryMap& etm_data, LBRData& lbr_data);
+  bool ReadProtoProfile(uint32_t size, proto::NativeBranchProfile& profile);
+  bool AddNativeBranchProfile(const proto::NativeBranchProfile& profile, ETMBinaryMap& etm_data,
+                              LBRData& lbr_data);
   void Rewind();
   bool ReadData(void* data, size_t size);
-  bool ReadOldFileFormat(ETMBinaryMap& etm_data, LBRData& lbr_data);
   std::optional<uint64_t> GetCurrentOffset();
   uint64_t GetTotalSize();
 

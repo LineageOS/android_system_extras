@@ -244,6 +244,7 @@ cc_defaults {
         "SPEDecoder.cpp",
         "ZstdUtil.cpp",
         "branch_list.proto",
+        "native_branch_profile.proto",
         "cmd_dumprecord.cpp",
         "cmd_help.cpp",
         "cmd_inject.cpp",
