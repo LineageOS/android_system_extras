@@ -19,6 +19,7 @@
 #include "ETMDecoder.h"
 #include "ZstdUtil.h"
 #include "system/extras/simpleperf/branch_list.pb.h"
+#include "system/extras/simpleperf/native_branch_profile.pb.h"
 
 namespace simpleperf {
 
@@ -344,100 +345,143 @@ std::unique_ptr<BranchListProtoWriter> BranchListProtoWriter::CreateForString(
   return writer;
 }
 
+static constexpr const char* NATIVE_BRANCH_PROFILE_PROTO_MAGIC = "AndroidNativeBranchProfile";
+
+void BranchListProtoWriter::InitProfile(proto::NativeBranchProfile& profile, int source) {
+  profile.set_source(static_cast<proto::NativeBranchProfile::TraceSource>(source));
+  auto* placeholder = profile.add_binaries();
+  placeholder->set_path("unknown");
+  binary_to_idx_.clear();
+  binary_to_idx_[BinaryKey("unknown", BuildId())] = 0;
+}
+
+uint32_t BranchListProtoWriter::AddBinaryToProfile(proto::NativeBranchProfile& profile,
+                                                   const BinaryKey& key, DsoType dso_type) {
+  uint32_t idx = profile.binaries_size();
+  binary_to_idx_[key] = idx;
+  auto* proto_binary = profile.add_binaries();
+  proto_binary->set_path(key.path);
+  if (!key.build_id.IsEmpty()) {
+    proto_binary->set_build_id(key.build_id.ToString().substr(2));
+  }
+  if (dso_type == DSO_KERNEL) {
+    proto_binary->mutable_kernel()->set_kernel_start_addr(key.kernel_start_addr);
+  } else if (dso_type == DSO_KERNEL_MODULE) {
+    const auto& module_info = key.kernel_module_info;
+    auto* proto_module = proto_binary->mutable_kernel_module();
+    proto_module->set_memory_start(module_info.memory_start);
+    proto_module->set_memory_end(module_info.memory_end);
+    proto_module->set_memory_symbol_name(module_info.memory_symbol_name);
+    proto_module->set_memory_symbol_addr(module_info.memory_symbol_addr);
+    proto_module->set_memory_symbol_len(module_info.memory_symbol_len);
+  } else {
+    if (key.path.find("/data/app/") != std::string::npos) {
+      proto_binary->mutable_app();
+    } else {
+      proto_binary->mutable_system();
+    }
+  }
+  return idx;
+}
+
+uint32_t BranchListProtoWriter::GetBinaryIdx(proto::NativeBranchProfile& profile,
+                                             const BinaryKey& key, DsoType dso_type) {
+  auto it = binary_to_idx_.find(key);
+  if (it != binary_to_idx_.end()) {
+    return it->second;
+  }
+  return AddBinaryToProfile(profile, key, dso_type);
+}
+
 bool BranchListProtoWriter::Write(const ETMBinaryMap& etm_data) {
   if (!output_fp_ && !WriteHeader()) {
     return false;
   }
-  std::unique_ptr<proto::BranchList> proto_branch_list = std::make_unique<proto::BranchList>();
-  proto::ETMBinary* proto_binary = nullptr;
-  proto::ETMBinary_Address* proto_addr = nullptr;
+  std::unique_ptr<proto::NativeBranchProfile> profile =
+      std::make_unique<proto::NativeBranchProfile>();
+  InitProfile(*profile, proto::NativeBranchProfile::SOURCE_ARM_ETE);
+
   size_t branch_count = 0;
 
-  auto add_proto_binary = [&](const BinaryKey& key, const ETMBinary& binary) {
-    proto_binary = proto_branch_list->add_etm_data();
-    proto_binary->set_path(key.path);
-    if (!key.build_id.IsEmpty()) {
-      proto_binary->set_build_id(key.build_id.ToString().substr(2));
-    }
-    auto opt_binary_type = ToProtoBinaryType(binary.dso_type);
-    if (!opt_binary_type.has_value()) {
-      return false;
-    }
-    proto_binary->set_type(opt_binary_type.value());
-    if (binary.dso_type == DSO_KERNEL) {
-      proto_binary->mutable_kernel_info()->set_kernel_start_addr(key.kernel_start_addr);
-    } else if (binary.dso_type == DSO_KERNEL_MODULE) {
-      const auto& module_info = key.kernel_module_info;
-      auto proto_module = proto_binary->mutable_kernel_module_info();
-      proto_module->set_memory_start(module_info.memory_start);
-      proto_module->set_memory_end(module_info.memory_end);
-      proto_module->set_memory_symbol_name(module_info.memory_symbol_name);
-      proto_module->set_memory_symbol_addr(module_info.memory_symbol_addr);
-      proto_module->set_memory_symbol_len(module_info.memory_symbol_len);
-    }
-    return true;
-  };
-
-  auto add_proto_addr = [&](uint64_t addr) {
-    proto_addr = proto_binary->add_addrs();
-    proto_addr->set_addr(addr);
-  };
-
   for (const auto& [key, binary] : etm_data) {
-    if (!add_proto_binary(key, binary)) {
-      return false;
-    }
+    uint32_t bin_idx = GetBinaryIdx(*profile, key, binary.dso_type);
+    auto* proto_seqs = profile->add_branch_sequences();
+    proto_seqs->set_binary_idx(bin_idx);
+
     for (const auto& [addr, branch_map] : binary.branch_map) {
-      add_proto_addr(addr);
+      auto* proto_entry = proto_seqs->add_entries();
+      proto_entry->set_vaddr(addr);
+
       for (const auto& [branch, count] : branch_map) {
         if (branch_count + branch->size() > max_branches_per_message_ && branch_count != 0) {
-          if (!WriteProtoBranchList(*proto_branch_list)) {
+          if (!WriteProtoProfile(*profile)) {
             return false;
           }
-          proto_branch_list.reset(new proto::BranchList);
-          if (!add_proto_binary(key, binary)) {
-            return false;
-          }
-          add_proto_addr(addr);
+          profile.reset(new proto::NativeBranchProfile);
+          InitProfile(*profile, proto::NativeBranchProfile::SOURCE_ARM_ETE);
           branch_count = 0;
+
+          bin_idx = GetBinaryIdx(*profile, key, binary.dso_type);
+          proto_seqs = profile->add_branch_sequences();
+          proto_seqs->set_binary_idx(bin_idx);
+          proto_entry = proto_seqs->add_entries();
+          proto_entry->set_vaddr(addr);
         }
         branch_count += branch->size();
 
-        proto::ETMBinary_Address_Branch* proto_branch = proto_addr->add_branches();
-        proto_branch->set_branch(ETMBranchToProtoString(*branch));
-        proto_branch->set_branch_size(branch->size());
-        proto_branch->set_count(count);
+        auto* proto_seq = proto_entry->add_sequences();
+        proto_seq->set_branches(ETMBranchToProtoString(*branch));
+        proto_seq->set_branch_size(branch->size());
+        proto_seq->set_execution_count(count);
       }
     }
   }
-  return WriteProtoBranchList(*proto_branch_list);
+  return WriteProtoProfile(*profile);
 }
 
 bool BranchListProtoWriter::Write(const LBRData& lbr_data) {
   if (!is_header_written_ && !WriteHeader()) {
     return false;
   }
-  proto::BranchList proto_branch_list;
-  proto_branch_list.set_magic(ETM_BRANCH_LIST_PROTO_MAGIC);
-  auto proto_lbr = proto_branch_list.mutable_lbr_data();
+  proto::NativeBranchProfile profile;
+  InitProfile(profile, proto::NativeBranchProfile::SOURCE_LBR);
+
+  for (const auto& binary : lbr_data.binaries) {
+    AddBinaryToProfile(profile, binary, DSO_ELF_FILE);
+  }
+
   for (const LBRSample& sample : lbr_data.samples) {
-    auto proto_sample = proto_lbr->add_samples();
-    proto_sample->set_binary_id(sample.binary_id);
-    proto_sample->set_vaddr_in_file(sample.vaddr_in_file);
+    if (sample.binary_id > lbr_data.binaries.size()) {
+      LOG(ERROR) << "binary_id out of range in LBRData";
+      return false;
+    }
+
+    // Store the sample IP (vaddr_in_file) in instruction_samples
+    proto::InstructionSamples* proto_instr_samples = profile.add_instruction_samples();
+    auto* proto_instr = proto_instr_samples->add_instructions();
+    proto_instr->set_binary_idx(sample.binary_id);
+    proto_instr->set_vaddr(sample.vaddr_in_file);
+    proto_instr->set_execution_count(1);
+
+    proto::BranchEdges proto_branch_edges;
     for (const LBRBranch& branch : sample.branches) {
-      auto proto_branch = proto_sample->add_branches();
-      proto_branch->set_from_binary_id(branch.from_binary_id);
-      proto_branch->set_to_binary_id(branch.to_binary_id);
-      proto_branch->set_from_vaddr_in_file(branch.from_vaddr_in_file);
-      proto_branch->set_to_vaddr_in_file(branch.to_vaddr_in_file);
+      if (branch.from_binary_id > lbr_data.binaries.size() ||
+          branch.to_binary_id > lbr_data.binaries.size()) {
+        continue;
+      }
+      auto* proto_edge = proto_branch_edges.add_edges();
+      proto_edge->set_from_binary_idx(branch.from_binary_id);
+      proto_edge->set_from_vaddr(branch.from_vaddr_in_file);
+      proto_edge->set_to_binary_idx(branch.to_binary_id);
+      proto_edge->set_to_vaddr(branch.to_vaddr_in_file);
+      proto_edge->set_execution_count(1);
+    }
+    if (proto_branch_edges.edges_size() > 0) {
+      *profile.add_branch_edges() = std::move(proto_branch_edges);
     }
   }
-  for (const BinaryKey& binary : lbr_data.binaries) {
-    auto proto_binary = proto_lbr->add_binaries();
-    proto_binary->set_path(binary.path);
-    proto_binary->set_build_id(binary.build_id.ToString().substr(2));
-  }
-  return WriteProtoBranchList(proto_branch_list);
+
+  return WriteProtoProfile(profile);
 }
 
 bool BranchListProtoWriter::WriteHeader() {
@@ -450,7 +494,9 @@ bool BranchListProtoWriter::WriteHeader() {
   } else {
     output_str_->clear();
   }
-  if (!WriteData(ETM_BRANCH_LIST_PROTO_MAGIC, strlen(ETM_BRANCH_LIST_PROTO_MAGIC))) {
+  char magic[28] = {0};
+  strcpy(magic, NATIVE_BRANCH_PROFILE_PROTO_MAGIC);
+  if (!WriteData(magic, sizeof(magic))) {
     return false;
   }
   uint32_t version = 1;
@@ -465,10 +511,10 @@ bool BranchListProtoWriter::WriteHeader() {
   return true;
 }
 
-bool BranchListProtoWriter::WriteProtoBranchList(proto::BranchList& branch_list) {
+bool BranchListProtoWriter::WriteProtoProfile(proto::NativeBranchProfile& profile) {
   std::string s;
-  if (!branch_list.SerializeToString(&s)) {
-    LOG(ERROR) << "failed to serialize branch list binary map";
+  if (!profile.SerializeToString(&s)) {
+    LOG(ERROR) << "failed to serialize native branch profile";
     return false;
   }
   if (compress_ && !ZstdCompress(s.data(), s.size(), s)) {
@@ -508,14 +554,61 @@ bool BranchListProtoReader::Read(ETMBinaryMap& etm_data, LBRData& lbr_data) {
       return false;
     }
   }
-  char magic[24];
-  if (!ReadData(magic, sizeof(magic)) ||
-      memcmp(magic, ETM_BRANCH_LIST_PROTO_MAGIC, sizeof(magic)) != 0) {
-    return ReadOldFileFormat(etm_data, lbr_data);
+
+  uint64_t total_size = GetTotalSize();
+  if (total_size < 24) {
+    LOG(ERROR) << "file too small to be a valid branch list file";
+    return false;
+  }
+
+  char magic28[28];
+  size_t bytes_to_read = std::min<size_t>(28, total_size);
+  if (!ReadData(magic28, bytes_to_read)) {
+    return false;
+  }
+
+  bool is_old_proto_format = false;
+
+  if (bytes_to_read >= 24 && memcmp(magic28, ETM_BRANCH_LIST_PROTO_MAGIC, 24) == 0) {
+    is_old_proto_format = true;
+  }
+
+  if (is_old_proto_format) {
+    uint32_t version;
+    if (bytes_to_read < 28) {
+      LOG(ERROR) << "missing version in " << input_filename_;
+      return false;
+    }
+    memcpy(&version, magic28 + 24, sizeof(version));
+    if (version != 1) {
+      LOG(ERROR) << "unsupported version " << version << " in " << input_filename_;
+      return false;
+    }
+    uint8_t compress;
+    if (!ReadData(&compress, sizeof(compress))) {
+      return false;
+    }
+    compress_ = compress == 1;
+    return ReadProtoBranchListMessages(etm_data, lbr_data);
+  }
+
+  // Treat new proto format as default.
+  if (bytes_to_read < 28) {
+    LOG(ERROR) << "file too small to be a valid branch list file";
+    return false;
+  }
+  char expected_magic[28] = {0};
+  strcpy(expected_magic, NATIVE_BRANCH_PROFILE_PROTO_MAGIC);
+  if (memcmp(magic28, expected_magic, 28) != 0) {
+    LOG(ERROR) << "invalid magic in branch list file";
+    return false;
   }
   uint32_t version;
-  if (!ReadData(&version, sizeof(version)) && version != 1) {
-    LOG(ERROR) << "unsupported version in " << input_filename_;
+  if (!ReadData(&version, sizeof(version))) {
+    return false;
+  }
+  if (version != 1) {
+    LOG(ERROR) << "unsupported version " << version << " in " << input_filename_;
     return false;
   }
   uint8_t compress;
@@ -523,6 +616,10 @@ bool BranchListProtoReader::Read(ETMBinaryMap& etm_data, LBRData& lbr_data) {
     return false;
   }
   compress_ = compress == 1;
+  return ReadProtoProfileMessages(etm_data, lbr_data);
+}
+
+bool BranchListProtoReader::ReadProtoBranchListMessages(ETMBinaryMap& etm_data, LBRData& lbr_data) {
   uint64_t file_offset = 0;
   if (auto offset = GetCurrentOffset(); offset.has_value()) {
     file_offset = offset.value();
@@ -550,6 +647,172 @@ bool BranchListProtoReader::Read(ETMBinaryMap& etm_data, LBRData& lbr_data) {
     }
     file_offset += 4 + msg_size;
   }
+  return true;
+}
+
+bool BranchListProtoReader::ReadProtoProfileMessages(ETMBinaryMap& etm_data, LBRData& lbr_data) {
+  uint64_t file_offset = 0;
+  if (auto offset = GetCurrentOffset(); offset.has_value()) {
+    file_offset = offset.value();
+  } else {
+    return false;
+  }
+  uint64_t file_size = GetTotalSize();
+  while (file_offset < file_size) {
+    uint32_t msg_size;
+    if (!ReadData(&msg_size, sizeof(msg_size))) {
+      return false;
+    }
+    proto::NativeBranchProfile profile;
+    if (!ReadProtoProfile(msg_size, profile)) {
+      return false;
+    }
+    if (!AddNativeBranchProfile(profile, etm_data, lbr_data)) {
+      return false;
+    }
+    file_offset += 4 + msg_size;
+  }
+  return true;
+}
+
+bool BranchListProtoReader::ReadProtoProfile(uint32_t size, proto::NativeBranchProfile& profile) {
+  std::string s;
+  s.resize(size);
+  if (!ReadData(s.data(), size)) {
+    return false;
+  }
+  if (compress_ && !ZstdDecompress(s.data(), s.size(), s)) {
+    return false;
+  }
+  if (!profile.ParseFromString(s)) {
+    PLOG(ERROR) << "failed to read NativeBranchProfile msg";
+    return false;
+  }
+  if (calculate_max_branches_per_message_) {
+    size_t branch_count = 0;
+    for (const auto& seqs : profile.branch_sequences()) {
+      for (const auto& entry : seqs.entries()) {
+        for (const auto& seq : entry.sequences()) {
+          branch_count += seq.branch_size();
+        }
+      }
+    }
+    max_branches_per_message_ = std::max(max_branches_per_message_, branch_count);
+  }
+  return true;
+}
+
+bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProfile& profile,
+                                                   ETMBinaryMap& etm_data, LBRData& lbr_data) {
+  std::vector<BinaryKey> keys(profile.binaries_size());
+  std::vector<DsoType> dso_types(profile.binaries_size());
+
+  for (size_t i = 0; i < profile.binaries_size(); ++i) {
+    const auto& proto_binary = profile.binaries(i);
+    BinaryKey& key = keys[i];
+    key.path = proto_binary.path();
+    key.build_id = BuildId(proto_binary.build_id());
+
+    if (proto_binary.has_kernel()) {
+      key.kernel_start_addr = proto_binary.kernel().kernel_start_addr();
+      dso_types[i] = DSO_KERNEL;
+    } else if (proto_binary.has_kernel_module()) {
+      auto& module_info = key.kernel_module_info;
+      const auto& proto_module = proto_binary.kernel_module();
+      module_info.memory_start = proto_module.memory_start();
+      module_info.memory_end = proto_module.memory_end();
+      module_info.memory_symbol_name = proto_module.memory_symbol_name();
+      module_info.memory_symbol_addr = proto_module.memory_symbol_addr();
+      module_info.memory_symbol_len = proto_module.memory_symbol_len();
+      dso_types[i] = DSO_KERNEL_MODULE;
+    } else {
+      dso_types[i] = DSO_ELF_FILE;
+    }
+  }
+
+  for (const auto& proto_seqs : profile.branch_sequences()) {
+    uint32_t bin_idx = proto_seqs.binary_idx();
+    if (bin_idx >= keys.size()) {
+      LOG(ERROR) << "binary_idx out of range in BranchSequences";
+      return false;
+    }
+    const BinaryKey& key = keys[bin_idx];
+    ETMBinary& binary = etm_data[key];
+    binary.dso_type = dso_types[bin_idx];
+    auto& branch_map = binary.branch_map;
+
+    for (const auto& proto_entry : proto_seqs.entries()) {
+      uint64_t addr = proto_entry.vaddr();
+      auto& b_map = branch_map[addr];
+
+      for (const auto& proto_seq : proto_entry.sequences()) {
+        std::vector<bool> branch =
+            ProtoStringToETMBranch(proto_seq.branches(), proto_seq.branch_size());
+        b_map[binary.GetBranch(branch)] = proto_seq.execution_count();
+      }
+    }
+  }
+
+  if (profile.source() == proto::NativeBranchProfile::SOURCE_LBR) {
+    std::vector<uint32_t> binary_map(keys.size(), 0);  // Initialize all to 0 (invalid)
+    for (size_t i = 1; i < keys.size(); ++i) {         // Start from 1 to skip placeholder
+      auto it = std::find(lbr_data.binaries.begin(), lbr_data.binaries.end(), keys[i]);
+      if (it != lbr_data.binaries.end()) {
+        binary_map[i] = std::distance(lbr_data.binaries.begin(), it) + 1;
+      } else {
+        lbr_data.binaries.push_back(keys[i]);
+        binary_map[i] = lbr_data.binaries.size();
+      }
+    }
+
+    // 1. Reconstruct LBR samples.
+    // LBR data is stored as a list of BranchEdges (each representing a sample's branch stack)
+    // and a list of InstructionSamples (each representing a sample's trigger IP).
+    // They are stored in the same order, so we can pair them.
+    // 1. Reconstruct LBR samples from instruction_samples.
+    for (const auto& proto_instr_samples : profile.instruction_samples()) {
+      for (const auto& proto_instr : proto_instr_samples.instructions()) {
+        if (proto_instr.binary_idx() >= keys.size()) {
+          LOG(ERROR) << "binary_idx out of range in InstructionSamples";
+          return false;
+        }
+        LBRSample sample;
+        sample.binary_id = binary_map[proto_instr.binary_idx()];
+        sample.vaddr_in_file = proto_instr.vaddr();
+        uint64_t count = proto_instr.execution_count();
+        for (size_t c = 0; c < count; ++c) {
+          lbr_data.samples.push_back(sample);
+        }
+      }
+    }
+
+    // 2. Reconstruct LBR samples from branch_edges.
+    for (const auto& proto_edges : profile.branch_edges()) {
+      LBRSample sample;
+      for (const auto& proto_edge : proto_edges.edges()) {
+        if (proto_edge.from_binary_idx() >= keys.size() ||
+            proto_edge.to_binary_idx() >= keys.size()) {
+          LOG(ERROR) << "binary_idx out of range in BranchEdges";
+          return false;
+        }
+        LBRBranch branch;
+        branch.from_binary_id = binary_map[proto_edge.from_binary_idx()];
+        branch.to_binary_id = binary_map[proto_edge.to_binary_idx()];
+        branch.from_vaddr_in_file = proto_edge.from_vaddr();
+        branch.to_vaddr_in_file = proto_edge.to_vaddr();
+        sample.branches.push_back(branch);
+      }
+
+      uint64_t count = 1;
+      if (proto_edges.edges_size() > 0) {
+        count = proto_edges.edges(0).execution_count();
+      }
+      for (size_t c = 0; c < count; ++c) {
+        lbr_data.samples.push_back(sample);
+      }
+    }
+  }
+
   return true;
 }
 
@@ -667,36 +930,6 @@ bool BranchListProtoReader::ReadData(void* data, size_t size) {
   return true;
 }
 
-bool BranchListProtoReader::ReadOldFileFormat(ETMBinaryMap& etm_data, LBRData& lbr_data) {
-  size_t size = 0;
-  if (!input_filename_.empty()) {
-    size = static_cast<size_t>(GetFileSize(input_filename_));
-    if (android::base::EndsWith(input_filename_, ".zst")) {
-      compress_ = true;
-    }
-  } else {
-    size = input_str_.size();
-  }
-  Rewind();
-  proto::BranchList proto_branch_list;
-  if (!ReadProtoBranchList(size, proto_branch_list)) {
-    return false;
-  }
-  if (proto_branch_list.magic() != ETM_BRANCH_LIST_PROTO_MAGIC) {
-    PLOG(ERROR) << "not in format of branch_list.proto";
-  }
-  for (size_t i = 0; i < proto_branch_list.etm_data_size(); i++) {
-    const proto::ETMBinary& proto_binary = proto_branch_list.etm_data(i);
-    if (!AddETMBinary(proto_binary, etm_data)) {
-      return false;
-    }
-  }
-  if (proto_branch_list.has_lbr_data()) {
-    AddLBRData(proto_branch_list.lbr_data(), lbr_data);
-  }
-  return true;
-}
-
 std::optional<uint64_t> BranchListProtoReader::GetCurrentOffset() {
   if (input_fp_) {
     long file_offset = ftell(input_fp_.get());
@@ -781,6 +1014,9 @@ bool DumpBranchListFile(std::string filename) {
         PrintIndented(2, "branch[{}].to_vaddr_in_file: 0x{:x}\n", j, branch.to_vaddr_in_file);
       }
     }
+  }
+  if (!lbr_data.binaries.empty()) {
+    PrintIndented(0, "lbr_binaries:\n");
     for (size_t i = 0; i < lbr_data.binaries.size(); ++i) {
       const auto& binary = lbr_data.binaries[i];
       PrintIndented(1, "binary[{}].path: {}\n", i, binary.path);
