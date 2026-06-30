@@ -20,6 +20,7 @@
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 
+#include <sys/mman.h>
 #include <thread>
 
 #include "ProbeEvents.h"
@@ -187,6 +188,143 @@ TEST(stat_cmd, interval_option) {
     ++count;
   }
   ASSERT_EQ(count, 2UL);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option) {
+  std::atomic<bool> stop_thread = false;
+  std::thread busy_thread([&]() {
+    while (!stop_thread) {
+      size_t size = 128 * 1024;
+      void* addr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (addr != MAP_FAILED) {
+        volatile char* p = static_cast<char*>(addr);
+        for (size_t i = 0; i < size; i += 4096) {
+          p[i] = 1;
+        }
+        munmap(addr, size);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  });
+
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  bool result =
+      StatCmd()->Run({"-p", pid, "--group", "page-faults:u,context-switches:u", "--interval",
+                      "page-faults:u:50", "--duration", "0.2", "-o", tmp_file.path});
+
+  stop_thread = true;
+  busy_thread.join();
+  ASSERT_TRUE(result);
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  size_t count = 0;
+  size_t pos = 0;
+  std::string subs = "Performance counter statistics:";
+  while ((pos = s.find(subs, pos)) != s.npos) {
+    pos += subs.size();
+    ++count;
+  }
+  ASSERT_GT(count, 5UL);
+  ASSERT_NE(s.find("page-faults:u"), std::string::npos);
+  ASSERT_NE(s.find("context-switches:u"), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_with_e) {
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  // -e context-switches:u is used, page-faults:u:100 should be added to the group.
+  ASSERT_TRUE(StatCmd()->Run({"-p", pid, "-e", "context-switches:u", "--interval",
+                              "page-faults:u:100", "--duration", "0.1", "-o", tmp_file.path}));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("page-faults:u"), std::string::npos);
+  ASSERT_NE(s.find("context-switches:u"), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_only) {
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  // No -e or --group, should only monitor interval event.
+  ASSERT_TRUE(StatCmd()->Run(
+      {"-p", pid, "--interval", "page-faults:u:100", "--duration", "0.1", "-o", tmp_file.path}));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("page-faults:u"), std::string::npos);
+  // Default event cpu-cycles should NOT be present.
+  ASSERT_EQ(s.find("cpu-cycles"), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_with_per_thread) {
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  ASSERT_TRUE(StatCmd()->Run({"-p", pid, "--per-thread", "--group",
+                              "page-faults:u,context-switches:u", "--interval", "page-faults:u:100",
+                              "--duration", "0.1", "-o", tmp_file.path}));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("Performance counter statistics:"), std::string::npos);
+  ASSERT_NE(s.find("thread_name"), std::string::npos);
+  ASSERT_NE(s.find("pid"), std::string::npos);
+  ASSERT_NE(s.find("tid"), std::string::npos);
+  ASSERT_NE(s.find("cpu"), std::string::npos);
+  std::string comm;
+  ASSERT_TRUE(android::base::ReadFileToString("/proc/self/comm", &comm));
+  ASSERT_NE(s.find(android::base::Trim(comm)), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_with_monitor_new_thread) {
+  std::atomic<bool> stop_thread = false;
+  std::thread new_thread;
+
+  std::thread spawner_thread([&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    new_thread = std::thread([&]() {
+      while (!stop_thread) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    });
+  });
+
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  bool result = StatCmd()->Run({"-p", pid, "--per-thread", "--monitor-new-thread", "--no-inherit",
+                                "--group", "page-faults:u,context-switches:u", "--interval",
+                                "page-faults:u:100", "--duration", "0.1", "-o", tmp_file.path});
+
+  stop_thread = true;
+  spawner_thread.join();
+  if (new_thread.joinable()) {
+    new_thread.join();
+  }
+  ASSERT_TRUE(result);
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("Performance counter statistics:"), std::string::npos);
+  ASSERT_NE(s.find("thread_name"), std::string::npos);
+  ASSERT_NE(s.find("pid"), std::string::npos);
+  ASSERT_NE(s.find("tid"), std::string::npos);
+  std::string comm;
+  ASSERT_TRUE(android::base::ReadFileToString("/proc/self/comm", &comm));
+  ASSERT_NE(s.find(android::base::Trim(comm)), std::string::npos);
+}
+
+TEST(stat_cmd, interval_event_option_invalid) {
+  std::string pid = std::to_string(getpid());
+  // cs-etm is an ETM event.
+  ASSERT_FALSE(StatCmd()->Run({"-p", pid, "--interval", "cs-etm:1000000"}));
+  // arm_spe is an SPE event.
+  ASSERT_FALSE(StatCmd()->Run({"-p", pid, "--interval", "arm_spe_0:1000000"}));
 }
 
 // @CddTest = 6.1/C-0-2
