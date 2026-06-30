@@ -27,16 +27,16 @@
 namespace simpleperf {
 
 #ifdef _WIN32
-#define CLOSE_ON_EXEC_MODE ""
-#define OS_PATH_SEPARATOR '\\'
+constexpr auto CLOSE_ON_EXEC_MODE = "";
+constexpr auto OS_PATH_SEPARATOR = '\\';
 #else
-#define CLOSE_ON_EXEC_MODE "e"
-#define OS_PATH_SEPARATOR '/'
+constexpr auto CLOSE_ON_EXEC_MODE = "e";
+constexpr auto OS_PATH_SEPARATOR = '/';
 #endif
 
 class LineReader {
  public:
-  explicit LineReader(std::string_view file_path) : ifs_(std::string(file_path).c_str()) {}
+  explicit LineReader(std::string_view file_path);
   bool Ok() const { return ifs_.good(); }
   std::string* ReadLine() { return (std::getline(ifs_, buf_)) ? &buf_ : nullptr; }
 
@@ -45,17 +45,16 @@ class LineReader {
   std::string buf_;
 };
 
-class FileHelper {
- public:
-  static android::base::unique_fd OpenReadOnly(const std::string& filename);
-  static android::base::unique_fd OpenWriteOnly(const std::string& filename);
-};
+namespace FileHelper {
+android::base::unique_fd OpenReadOnly(const std::string& filename);
+android::base::unique_fd OpenWriteOnly(const std::string& filename);
+}  // namespace FileHelper
 
-std::vector<std::string> GetEntriesInDir(const std::string& dirpath);
-std::vector<std::string> GetSubDirs(const std::string& dirpath);
-bool IsDir(const std::string& dirpath);
-bool IsRegularFile(const std::string& filename);
-uint64_t GetFileSize(const std::string& filename);
-bool MkdirWithParents(const std::string& path);
+std::vector<std::string> GetEntriesInDir(std::string_view dirpath);
+std::vector<std::string> GetSubDirs(std::string_view dirpath);
+
+bool IsDir(std::string_view dirpath);
+bool IsRegularFile(std::string_view filename);
+uint64_t GetFileSize(std::string_view filename);
 
 }  // namespace simpleperf
