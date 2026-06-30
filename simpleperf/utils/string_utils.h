@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -31,6 +32,10 @@
 #include <android-base/strings.h>
 
 namespace simpleperf {
+
+constexpr size_t SafeStrlen(const char* s, const char* end) {
+  return std::find(s, end, '\0') - s;
+}
 
 template <typename... Args>
 void PrintIndented(size_t indent, std::format_string<Args...> fmt, Args&&... args) {
@@ -57,8 +62,6 @@ std::optional<std::set<T>> ParseUintVector(const std::string& s) {
   }
   return result;
 }
-
-size_t SafeStrlen(const char* s, const char* end);
 
 std::string ReadableCount(uint64_t count);
 std::string ReadableBytes(uint64_t bytes);

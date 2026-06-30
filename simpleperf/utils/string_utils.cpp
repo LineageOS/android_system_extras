@@ -16,19 +16,9 @@
 
 #include "string_utils.h"
 
-#include <algorithm>
-
 #include "math_utils.h"
 
 namespace simpleperf {
-
-size_t SafeStrlen(const char* s, const char* end) {
-  const char* p = s;
-  while (p < end && *p != '\0') {
-    p++;
-  }
-  return p - s;
-}
 
 std::string ReadableCount(uint64_t count) {
   std::string s = std::to_string(count);
