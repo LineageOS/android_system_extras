@@ -164,11 +164,16 @@ class EventSelectionSet {
   bool StopKernelBufferUpdate();
   void CloseEventFiles();
 
-  // Functions for thread name monitoring in stat command:
+  // Functions for stat command:
   // Configure the first event to only record COMM (thread name) records.
   void SetRecordingThreadNamesForStatCmd();
   // Dynamically add new threads to the mmap event data polling (RecordReadPoll).
   bool AddThreadsToMmapEventData(const std::set<pid_t>& threads);
+  // Set up interval event for stat command.
+  bool SetIntervalEventForStatCmd(const std::string& interval_event_name,
+                                  const SampleRate& sample_rate);
+  // Get map from event id to event type and modifier.
+  std::unordered_map<uint64_t, EventTypeAndModifier> GetEventTypeAndModifiersById() const;
 
   const simpleperf::RecordStat& GetRecordStat() { return record_read_helper_->GetStat(); }
 

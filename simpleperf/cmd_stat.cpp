@@ -30,6 +30,7 @@
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
+#include <android-base/parsedouble.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 
@@ -491,11 +492,17 @@ class StatCommand : public Command {
 "--duration time_in_sec  Monitor for time_in_sec seconds instead of running\n"
 "                        [command]. Here time_in_sec may be any positive\n"
 "                        floating point number.\n"
-"--interval time_in_ms   Print stat for every time_in_ms milliseconds.\n"
+"--interval time_in_ms|event_name:count\n"
+"                        Print stat for every time_in_ms milliseconds,\n"
+"                        or after event_name occurs count times.\n"
 "                        Here time_in_ms may be any positive floating point\n"
 "                        number. Simpleperf prints total values from the\n"
 "                        starting point. But this can be changed by\n"
 "                        --interval-only-values.\n"
+"                        Only one event group is allowed when event_name:count\n"
+"                        is used.\n"
+"                        Examples: --interval 10,\n"
+"                                  --interval instructions:u:1M.\n"
 "--interval-only-values  Print numbers of events happened in each interval.\n"
 "-e event1[:modifier1],event2[:modifier2],...\n"
 "                 Select a list of events to count. An event can be:\n"
@@ -573,6 +580,7 @@ class StatCommand : public Command {
         interval_in_ms_(0),
         interval_only_values_(false),
         need_to_process_records_(false),
+        interval_event_count_(0),
         event_selection_set_(true),
         csv_(false),
         in_app_context_(false),
@@ -590,11 +598,14 @@ class StatCommand : public Command {
                     ProbeEvents& probe_events);
   void PrintHardwareCounters();
   bool AddDefaultMeasuredEventTypes();
+  bool SetIntervalEvent();
+  bool HasIntervalEvent() const { return interval_event_count_ > 0; }
   void SetEventSelectionFlags();
   void MonitorEachThread();
   void ReadThreadNames(std::unique_ptr<Workload>& workload);
   void AdjustToIntervalOnlyValues(std::vector<CountersInfo>& counters);
-  bool ShowCounters(const std::vector<CountersInfo>& counters, double duration_in_sec, FILE* fp);
+  bool ShowCounters(const std::vector<CountersInfo>& counters, double duration_in_sec);
+  bool ParseIntervalOption(const std::string& str);
   bool ProcessRecord(Record* r);
   void CheckHardwareCounterMultiplexing();
   void PrintWarningForInaccurateEvents();
@@ -606,7 +617,10 @@ class StatCommand : public Command {
   double interval_in_ms_;
   bool interval_only_values_;
   bool need_to_process_records_;
-  std::vector<std::vector<CounterSum>> last_sum_values_;
+  std::string interval_event_name_;
+  uint64_t interval_event_count_;
+  std::vector<std::unordered_map<uint64_t, CounterSum>> last_sum_values_;
+  std::unordered_map<uint64_t, EventTypeAndModifier> event_type_modifiers_by_id_;
   EventSelectionSet event_selection_set_;
   std::string output_filename_;
   android::base::unique_fd out_fd_;
@@ -626,6 +640,8 @@ class StatCommand : public Command {
   std::optional<SummaryComparator> summary_comparator_;
   bool print_hw_counter_ = false;
   bool use_group_ = false;
+  FILE* out_fp_ = nullptr;
+  std::chrono::time_point<std::chrono::steady_clock> start_time_;
 };
 
 bool StatCommand::Run(const std::vector<std::string>& args) {
@@ -653,6 +669,11 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   DevfreqCounters devfreq_counters;
   if (use_devfreq_counters_) {
     if (!devfreq_counters.Use()) {
+      return false;
+    }
+  }
+  if (HasIntervalEvent()) {
+    if (!SetIntervalEvent()) {
       return false;
     }
   }
@@ -694,7 +715,7 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   } else {
     need_to_check_targets = true;
   }
-  need_to_process_records_ = report_per_thread_;
+  need_to_process_records_ = HasIntervalEvent() || report_per_thread_;
   if (report_per_thread_) {
     // When reporting per thread, we record thread name records to report accurate thread names.
     // Because when we monitor an app launch or use --monitor-new-thread, a thread may change name
@@ -722,6 +743,7 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   if (!event_selection_set_.OpenEventFiles()) {
     return false;
   }
+  event_type_modifiers_by_id_ = event_selection_set_.GetEventTypeAndModifiersById();
   if (need_to_process_records_) {
     if (!event_selection_set_.MmapEventFiles(DESIRED_PAGES_IN_MAPPED_BUFFER,
                                              DESIRED_PAGES_IN_MAPPED_BUFFER, 0, 0, false, false)) {
@@ -749,11 +771,10 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
       return false;
     }
   }
-  FILE* fp = fp_holder ? fp_holder.get() : stdout;
+  out_fp_ = fp_holder ? fp_holder.get() : stdout;
 
   // 4. Add signal/periodic Events.
   IOEventLoop* loop = event_selection_set_.GetIOEventLoop();
-  std::chrono::time_point<std::chrono::steady_clock> start_time;
   std::vector<CountersInfo> counters;
   if (need_to_check_targets && !event_selection_set_.StopWhenNoMoreTargets()) {
     return false;
@@ -778,14 +799,14 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
       return false;
     }
     double duration_in_sec =
-        std::chrono::duration_cast<std::chrono::duration<double>>(end_time - start_time).count();
+        std::chrono::duration_cast<std::chrono::duration<double>>(end_time - start_time_).count();
     if (interval_only_values_) {
       AdjustToIntervalOnlyValues(counters);
     }
     if (report_per_thread_ && !event_selection_set_.SyncKernelBuffer()) {
       return false;
     }
-    if (!ShowCounters(counters, duration_in_sec, fp)) {
+    if (!ShowCounters(counters, duration_in_sec)) {
       return false;
     }
     return true;
@@ -801,7 +822,7 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   }
 
   // 5. Count events while workload running.
-  start_time = std::chrono::steady_clock::now();
+  start_time_ = std::chrono::steady_clock::now();
   if (workload != nullptr && !workload->Start()) {
     return false;
   }
@@ -809,6 +830,9 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
     return false;
   }
   if (need_to_process_records_) {
+    if (!event_selection_set_.StopKernelBufferUpdate()) {
+      return false;
+    }
     if (!event_selection_set_.FinishReadMmapEventData()) {
       return false;
     }
@@ -822,7 +846,6 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   }
 
   // 7. Print warnings when needed.
-  event_selection_set_.StopKernelBufferUpdate();
   event_selection_set_.CloseEventFiles();
   CheckHardwareCounterMultiplexing();
   PrintWarningForInaccurateEvents();
@@ -852,8 +875,10 @@ bool StatCommand::ParseOptions(const std::vector<std::string>& args,
   if (!options.PullDoubleValue("--duration", &duration_in_sec_, 1e-9)) {
     return false;
   }
-  if (!options.PullDoubleValue("--interval", &interval_in_ms_, 1e-9)) {
-    return false;
+  if (auto value = options.PullValue("--interval"); value) {
+    if (!ParseIntervalOption(value->str_value)) {
+      return false;
+    }
   }
   interval_only_values_ = options.PullBoolValue("--interval-only-values");
 
@@ -982,6 +1007,13 @@ bool StatCommand::ParseOptions(const std::vector<std::string>& args,
     if (!report_per_thread_ || child_inherit_) {
       LOG(ERROR) << "--monitor-new-thread should be used with --per-thread and --no-inherit";
       return false;
+    }
+  }
+
+  if (HasIntervalEvent()) {
+    if (!report_per_core_) {
+      LOG(INFO) << "--per-core is enabled because interval event is used.";
+      report_per_core_ = true;
     }
   }
 
@@ -1129,24 +1161,26 @@ void StatCommand::ReadThreadNames(std::unique_ptr<Workload>& workload) {
   }
 }
 
+static inline uint64_t GetCounterKey(int cpu, pid_t tid) {
+  return (static_cast<uint64_t>(cpu) << 32) | tid;
+}
+
 void StatCommand::AdjustToIntervalOnlyValues(std::vector<CountersInfo>& counters) {
   if (last_sum_values_.size() < counters.size()) {
     last_sum_values_.resize(counters.size());
   }
   for (size_t i = 0; i < counters.size(); i++) {
-    std::vector<CounterInfo>& counters_per_event = counters[i].counters;
-    std::vector<CounterSum>& last_sum = last_sum_values_[i];
+    auto& counters_per_event = counters[i].counters;
+    auto& last_sum_map = last_sum_values_[i];
 
-    if (last_sum.size() < counters_per_event.size()) {
-      last_sum.resize(counters_per_event.size());
-    }
     for (size_t j = 0; j < counters_per_event.size(); j++) {
       PerfCounter& counter = counters_per_event[j].counter;
+      uint64_t key = GetCounterKey(counters_per_event[j].cpu, counters_per_event[j].tid);
       CounterSum new_sum;
       new_sum.FromCounter(counter);
-      CounterSum delta = new_sum - last_sum[j];
+      CounterSum delta = new_sum - last_sum_map[key];
       delta.ToCounter(counter);
-      last_sum[j] = new_sum;
+      last_sum_map[key] = new_sum;
     }
   }
 }
@@ -1162,6 +1196,104 @@ bool StatCommand::ProcessRecord(Record* r) {
       }
       it->second.name = comm.comm;
     }
+    return true;
+  }
+  if (r->type() == PERF_RECORD_SAMPLE) {
+    auto& sample = *static_cast<SampleRecord*>(r);
+
+    if (sample.sample_type & PERF_SAMPLE_READ) {
+      int cpu = (sample.sample_type & PERF_SAMPLE_CPU) ? sample.cpu_data.cpu : -1;
+      pid_t tid = (sample.sample_type & PERF_SAMPLE_TID) ? sample.tid_data.tid : -1;
+
+      if (report_per_thread_ && tid != -1) {
+        if (thread_info_.find(tid) == thread_info_.end()) {
+          ThreadInfo& info = thread_info_[tid];
+          info.tid = tid;
+          info.pid = sample.tid_data.pid;
+          if (!GetThreadName(tid, &info.name)) {
+            info.name = "unknown";
+          }
+        }
+      }
+
+      std::vector<CountersInfo> counters_info_list(sample.read_data.counts.size());
+
+      for (size_t i = 0; i < sample.read_data.counts.size(); ++i) {
+        uint64_t count = sample.read_data.counts[i];
+        uint64_t id = sample.read_data.ids.empty() ? sample.Id() : sample.read_data.ids[i];
+
+        auto it = event_type_modifiers_by_id_.find(id);
+        if (it == event_type_modifiers_by_id_.end()) {
+          event_type_modifiers_by_id_ = event_selection_set_.GetEventTypeAndModifiersById();
+          it = event_type_modifiers_by_id_.find(id);
+          CHECK(it != event_type_modifiers_by_id_.end());
+        }
+        const auto& modifier = it->second;
+
+        CountersInfo& ci = counters_info_list[i];
+        ci.group_id = 0;
+        ci.event_name = modifier.event_type.name;
+        ci.event_modifier = modifier.modifier;
+
+        CounterInfo c_info;
+        c_info.cpu = cpu;
+        c_info.tid = tid;
+        c_info.counter.value = count;
+        c_info.counter.time_enabled = sample.read_data.time_enabled;
+        c_info.counter.time_running = sample.read_data.time_running;
+        c_info.counter.id = id;
+
+        ci.counters.push_back(c_info);
+      }
+
+      if (interval_only_values_) {
+        AdjustToIntervalOnlyValues(counters_info_list);
+      }
+
+      auto now = std::chrono::steady_clock::now();
+      double duration_in_sec =
+          std::chrono::duration_cast<std::chrono::duration<double>>(now - start_time_).count();
+
+      if (!ShowCounters(counters_info_list, duration_in_sec)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool StatCommand::ParseIntervalOption(const std::string& str) {
+  size_t colon_pos = str.rfind(':');
+  if (colon_pos == std::string::npos) {
+    if (!android::base::ParseDouble(str, &interval_in_ms_, 1e-9)) {
+      LOG(ERROR) << "invalid --interval: " << str;
+      return false;
+    }
+    return true;
+  }
+  interval_event_name_ = str.substr(0, colon_pos);
+  std::string count_str = str.substr(colon_pos + 1);
+  if (interval_event_name_.empty() || count_str.empty()) {
+    LOG(ERROR) << "invalid --interval: " << str;
+    return false;
+  }
+  if (!android::base::ParseUint(count_str, &interval_event_count_,
+                                std::numeric_limits<uint64_t>::max(), true)) {
+    LOG(ERROR) << "invalid --interval count: " << count_str;
+    return false;
+  }
+  if (interval_event_count_ == 0) {
+    LOG(ERROR) << "invalid --interval count (must be > 0): " << count_str;
+    return false;
+  }
+  return true;
+}
+
+bool StatCommand::SetIntervalEvent() {
+  CHECK(!interval_event_name_.empty());
+  if (!event_selection_set_.SetIntervalEventForStatCmd(interval_event_name_,
+                                                       SampleRate(0, interval_event_count_))) {
+    return false;
   }
   return true;
 }
@@ -1206,19 +1338,18 @@ std::string NormalizeCsvEntry(std::string_view entry) {
   return normalized_entry;
 }
 
-bool StatCommand::ShowCounters(const std::vector<CountersInfo>& counters, double duration_in_sec,
-                               FILE* fp) {
+bool StatCommand::ShowCounters(const std::vector<CountersInfo>& counters, double duration_in_sec) {
   if (csv_) {
-    std::print(fp, "Performance counter statistics,\n");
+    std::print(out_fp_, "Performance counter statistics,\n");
   } else {
-    std::print(fp, "Performance counter statistics:\n\n");
+    std::print(out_fp_, "Performance counter statistics:\n\n");
   }
 
   if (verbose_mode_) {
     for (auto& counters_info : counters) {
       for (auto& counter_info : counters_info.counters) {
         if (csv_) {
-          std::print(fp,
+          std::print(out_fp_,
                      "{},tid,{},cpu,{},count,{},time_enabled,{}"
                      ",time running,{},id,{},\n",
                      NormalizeCsvEntry(counters_info.event_name), counter_info.tid,
@@ -1226,7 +1357,7 @@ bool StatCommand::ShowCounters(const std::vector<CountersInfo>& counters, double
                      counter_info.counter.time_enabled, counter_info.counter.time_running,
                      counter_info.counter.id);
         } else {
-          std::print(fp,
+          std::print(out_fp_,
                      "{}(tid {}, cpu {}): count {}, time_enabled {}"
                      ", time running {}, id {}\n",
                      counters_info.event_name, counter_info.tid, counter_info.cpu,
@@ -1245,12 +1376,12 @@ bool StatCommand::ShowCounters(const std::vector<CountersInfo>& counters, double
   CounterSummaries summaries(builder.Build(), csv_);
   summaries.AutoGenerateSummaries();
   summaries.GenerateComments(duration_in_sec);
-  summaries.Show(fp);
+  summaries.Show(out_fp_);
 
   if (csv_) {
-    std::print(fp, "Total test time,{:f},seconds,\n", duration_in_sec);
+    std::print(out_fp_, "Total test time,{:f},seconds,\n", duration_in_sec);
   } else {
-    std::print(fp, "\nTotal test time: {:f} seconds.\n", duration_in_sec);
+    std::print(out_fp_, "\nTotal test time: {:f} seconds.\n", duration_in_sec);
   }
   return true;
 }
