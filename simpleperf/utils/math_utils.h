@@ -16,28 +16,30 @@
 
 #pragma once
 
-#include <android-base/logging.h>
+#include <bit>
 #include <cstdint>
 #include <expected>
 #include <limits>
 #include <string_view>
 
+#include <android-base/logging.h>
+
 namespace simpleperf {
 
-static constexpr size_t kKilobyte = 1024;
-static constexpr size_t kMegabyte = 1024 * kKilobyte;
-static constexpr uint64_t kGigabyte = 1024 * kMegabyte;
+inline constexpr size_t kKilobyte = 1024;
+inline constexpr size_t kMegabyte = 1024 * kKilobyte;
+inline constexpr uint64_t kGigabyte = 1024 * kMegabyte;
 
-static inline uint64_t AlignDown(uint64_t value, uint64_t alignment) {
+constexpr uint64_t AlignDown(uint64_t value, uint64_t alignment) {
   return value & ~(alignment - 1);
 }
 
-static inline uint64_t Align(uint64_t value, uint64_t alignment) {
+constexpr uint64_t Align(uint64_t value, uint64_t alignment) {
   return AlignDown(value + alignment - 1, alignment);
 }
 
 constexpr bool IsPowerOfTwo(uint64_t value) {
-  return (value != 0 && ((value & (value - 1)) == 0));
+  return std::has_single_bit(value);
 }
 
 constexpr std::expected<uint64_t, std::string_view> SafeAdd(uint64_t a, uint64_t b) {

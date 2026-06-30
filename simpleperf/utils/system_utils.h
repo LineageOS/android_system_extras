@@ -18,13 +18,14 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 
 #include <android-base/logging.h>
 
 namespace simpleperf {
 
-bool GetLogSeverity(const std::string& name, android::base::LogSeverity* severity);
-std::string GetLogSeverityName();
+bool GetLogSeverity(std::string_view name, android::base::LogSeverity* severity);
+std::string_view GetLogSeverityName();
 
 bool IsRoot();
 

@@ -16,8 +16,9 @@
 
 #include "binary_utils.h"
 
-#include <android-base/logging.h>
 #include <stdlib.h>
+
+#include <android-base/logging.h>
 
 #include <7zCrc.h>
 #include <Xz.h>

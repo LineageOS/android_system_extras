@@ -30,6 +30,7 @@ class ArchiveHelper {
  public:
   static std::unique_ptr<ArchiveHelper> CreateInstance(const std::string& filename);
   ~ArchiveHelper();
+
   bool IterateEntries(const std::function<bool(ZipEntry&, const std::string&)>& callback);
   bool FindEntry(const std::string& name, ZipEntry* entry);
   bool GetEntryData(ZipEntry& entry, std::vector<uint8_t>* data);

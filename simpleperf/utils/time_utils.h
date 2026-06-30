@@ -17,9 +17,14 @@
 #pragma once
 
 #include <sys/time.h>
+#include <cmath>
 
 namespace simpleperf {
 
-timeval SecondToTimeval(double time_in_sec);
+constexpr timeval SecondToTimeval(double time_in_sec) {
+  auto sec = static_cast<decltype(timeval::tv_sec)>(time_in_sec);
+  auto usec = static_cast<decltype(timeval::tv_usec)>(std::round((time_in_sec - sec) * 1000000.0));
+  return timeval{sec, usec};
+}
 
 }  // namespace simpleperf
