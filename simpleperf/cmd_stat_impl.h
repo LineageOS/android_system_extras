@@ -33,6 +33,10 @@
 
 namespace simpleperf {
 
+constexpr uint64_t GetCounterKey(int cpu, pid_t tid) {
+  return (static_cast<uint64_t>(cpu) << 32) | static_cast<uint32_t>(tid);
+}
+
 struct CounterSum {
   uint64_t value = 0;
   uint64_t time_enabled = 0;
