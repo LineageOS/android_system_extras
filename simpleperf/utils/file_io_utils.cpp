@@ -16,16 +16,17 @@
 
 #include "file_io_utils.h"
 
-#include <dirent.h>
-#include <errno.h>
 #include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#include <filesystem>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
 
 namespace simpleperf {
+
+LineReader::LineReader(std::string_view file_path)
+    : ifs_(std::filesystem::path(file_path)), buf_() {}
 
 android::base::unique_fd FileHelper::OpenReadOnly(const std::string& filename) {
   int fd = TEMP_FAILURE_RETRY(open(filename.c_str(), O_RDONLY | O_BINARY));
@@ -37,85 +38,69 @@ android::base::unique_fd FileHelper::OpenWriteOnly(const std::string& filename) 
   return android::base::unique_fd(fd);
 }
 
-std::vector<std::string> GetEntriesInDir(const std::string& dirpath) {
+std::vector<std::string> GetEntriesInDir(std::string_view dirpath) {
   std::vector<std::string> result;
-  DIR* dir = opendir(dirpath.c_str());
-  if (dir == nullptr) {
-    PLOG(DEBUG) << "can't open dir " << dirpath;
-    return result;
-  }
-  dirent* entry;
-  while ((entry = readdir(dir)) != nullptr) {
-    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-      continue;
-    }
-    result.push_back(entry->d_name);
-  }
-  closedir(dir);
-  return result;
-}
+  std::error_code ec{};
 
-std::vector<std::string> GetSubDirs(const std::string& dirpath) {
-  std::vector<std::string> entries = GetEntriesInDir(dirpath);
-  std::vector<std::string> result;
-  for (size_t i = 0; i < entries.size(); ++i) {
-    if (IsDir(dirpath + OS_PATH_SEPARATOR + entries[i])) {
-      result.push_back(std::move(entries[i]));
-    }
-  }
-  return result;
-}
-
-bool IsDir(const std::string& dirpath) {
-  struct stat st;
-  if (stat(dirpath.c_str(), &st) == 0) {
-    if (S_ISDIR(st.st_mode)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool IsRegularFile(const std::string& filename) {
-  struct stat st;
-  if (stat(filename.c_str(), &st) == 0) {
-    if (S_ISREG(st.st_mode)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-uint64_t GetFileSize(const std::string& filename) {
-  struct stat st;
-  if (stat(filename.c_str(), &st) == 0) {
-    return static_cast<uint64_t>(st.st_size);
-  }
-  return 0;
-}
-
-bool MkdirWithParents(const std::string& path) {
-  size_t prev_end = 0;
-  while (prev_end < path.size()) {
-    size_t next_end = path.find('/', prev_end + 1);
-    if (next_end == std::string::npos) {
+  auto it = std::filesystem::directory_iterator(dirpath, ec);
+  while (it != std::filesystem::directory_iterator()) {
+    if (ec) {
       break;
     }
-    std::string dir_path = path.substr(0, next_end);
-    if (!IsDir(dir_path)) {
-#if defined(_WIN32)
-      int ret = mkdir(dir_path.c_str());
-#else
-      int ret = mkdir(dir_path.c_str(), 0755);
-#endif
-      if (ret != 0) {
-        PLOG(ERROR) << "failed to create dir " << dir_path;
-        return false;
-      }
-    }
-    prev_end = next_end;
+    result.emplace_back(it->path().filename().string());
+    it.increment(ec);
   }
-  return true;
+
+  if (ec) {
+    LOG(DEBUG) << dirpath << " can't be opened " << ec.message();
+  }
+
+  return result;
+}
+
+std::vector<std::string> GetSubDirs(std::string_view dirpath) {
+  std::vector<std::string> result;
+  std::error_code ec{};
+
+  auto it = std::filesystem::directory_iterator(dirpath, ec);
+  while (it != std::filesystem::directory_iterator()) {
+    if (ec) {
+      break;
+    }
+    if (it->is_directory(ec)) {
+      result.emplace_back(it->path().filename().string());
+    }
+    if (ec) {
+      LOG(DEBUG) << dirpath << " can't be opened " << ec.message();
+      break;
+    }
+
+    it.increment(ec);
+  }
+
+  if (ec) {
+    LOG(DEBUG) << dirpath << " can't be opened " << ec.message();
+  }
+
+  return result;
+}
+
+bool IsDir(std::string_view dirpath) {
+  std::error_code ec;
+  auto result = std::filesystem::is_directory(dirpath, ec);
+  return (ec) ? false : result;
+}
+
+bool IsRegularFile(std::string_view filename) {
+  std::error_code ec;
+  auto result = std::filesystem::is_regular_file(filename, ec);
+  return (ec) ? false : result;
+}
+
+uint64_t GetFileSize(std::string_view filename) {
+  std::error_code ec;
+  auto result = std::filesystem::file_size(filename, ec);
+  return (ec) ? 0 : result;
 }
 
 }  // namespace simpleperf
