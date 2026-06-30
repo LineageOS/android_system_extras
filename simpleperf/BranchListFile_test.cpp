@@ -155,17 +155,18 @@ TEST(BranchListProtoReaderWriter, smoke) {
       auto writer =
           BranchListProtoWriter::CreateForFile(tmpfile.path, compress, max_branches_per_message);
       ASSERT_TRUE(writer);
-      ASSERT_TRUE(writer->Write(etm_data));
-      ASSERT_TRUE(writer->Write(lbr_data));
+      ETMBinaryMap etm_copy = etm_data;
+      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy))));
+      LBRData lbr_copy = lbr_data;
+      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
       writer = nullptr;
       auto reader = BranchListProtoReader::CreateForFile(tmpfile.path);
       ASSERT_TRUE(reader);
       reader->CalculateMaxBranchesPerMessage();
-      ETMBinaryMap new_etm_data;
-      LBRData new_lbr_data;
-      ASSERT_TRUE(reader->Read(new_etm_data, new_lbr_data));
-      ASSERT_TRUE(IsETMDataEqual(etm_data, new_etm_data));
-      ASSERT_TRUE(IsLBRDataEqual(lbr_data, new_lbr_data));
+      NativeBranchProfile read_profile;
+      ASSERT_TRUE(reader->Read(read_profile));
+      ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
+      ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
       ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
     }
   }
@@ -175,17 +176,18 @@ TEST(BranchListProtoReaderWriter, smoke) {
       std::string s;
       auto writer = BranchListProtoWriter::CreateForString(&s, compress, max_branches_per_message);
       ASSERT_TRUE(writer);
-      ASSERT_TRUE(writer->Write(etm_data));
-      ASSERT_TRUE(writer->Write(lbr_data));
+      ETMBinaryMap etm_copy = etm_data;
+      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy))));
+      LBRData lbr_copy = lbr_data;
+      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
       writer = nullptr;
       auto reader = BranchListProtoReader::CreateForString(s);
       ASSERT_TRUE(reader);
       reader->CalculateMaxBranchesPerMessage();
-      ETMBinaryMap new_etm_data;
-      LBRData new_lbr_data;
-      ASSERT_TRUE(reader->Read(new_etm_data, new_lbr_data));
-      ASSERT_TRUE(IsETMDataEqual(etm_data, new_etm_data));
-      ASSERT_TRUE(IsLBRDataEqual(lbr_data, new_lbr_data));
+      NativeBranchProfile read_profile;
+      ASSERT_TRUE(reader->Read(read_profile));
+      ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
+      ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
       ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
     }
   }

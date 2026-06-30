@@ -42,6 +42,7 @@ message NativeBranchProfile {
   TraceSource source = 1;
 
   // List of binaries referenced by index in other messages.
+  // Index 0 is reserved for 'unknown' binary.
   repeated BinaryInfo binaries = 2;
 
   // List of branch edges (LBR/BRBE/SPE data).
