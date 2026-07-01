@@ -165,6 +165,7 @@ TEST(BranchListProtoReaderWriter, smoke) {
       reader->CalculateMaxBranchesPerMessage();
       NativeBranchProfile read_profile;
       ASSERT_TRUE(reader->Read(read_profile));
+      ASSERT_EQ(read_profile.addr_type, AddrType::FILE_VADDR);
       ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
       ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
       ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
@@ -186,6 +187,7 @@ TEST(BranchListProtoReaderWriter, smoke) {
       reader->CalculateMaxBranchesPerMessage();
       NativeBranchProfile read_profile;
       ASSERT_TRUE(reader->Read(read_profile));
+      ASSERT_EQ(read_profile.addr_type, AddrType::FILE_VADDR);
       ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
       ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
       ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);

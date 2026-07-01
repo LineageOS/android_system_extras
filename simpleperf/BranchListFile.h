@@ -218,8 +218,14 @@ enum class TraceSource {
   LBR = 4,
 };
 
+enum class AddrType {
+  FILE_VADDR = 0,
+  FILE_OFFSET = 1,
+};
+
 struct NativeBranchProfile {
   TraceSource source = TraceSource::UNKNOWN;
+  AddrType addr_type = AddrType::FILE_VADDR;
   ETMBinaryMap etm_data;
   LBRData lbr_data;
 
@@ -276,6 +282,7 @@ class BranchListProtoWriter {
   std::string* output_str_;
   bool is_header_written_ = false;
   std::unordered_map<BinaryKey, uint32_t, BinaryKeyHash> binary_to_idx_;
+  AddrType addr_type_ = AddrType::FILE_VADDR;
 };
 
 class BranchListProtoReader {

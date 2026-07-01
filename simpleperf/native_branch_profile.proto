@@ -53,6 +53,15 @@ message NativeBranchProfile {
 
   // List of instruction samples (Intel LBR, ARM BRBE, or ARM SPE).
   repeated InstructionSamples instruction_samples = 5;
+
+  // The address type shows whether the addresses in the file (e.g. in
+  // BranchSequences, BranchEdges, InstructionSamples) are file offsets
+  // or file virtual addresses.
+  enum AddrType {
+    FILE_VADDR = 0;
+    FILE_OFFSET = 1;
+  }
+  AddrType addr_type = 6;
 }
 
 message BinaryInfo {
@@ -101,7 +110,7 @@ message InstructionSamples {
   message Instruction {
     // Index into NativeBranchProfile.binaries.
     uint32 binary_idx = 1;
-    uint64 vaddr = 2;
+    uint64 addr = 2;
     uint64 execution_count = 3;
   }
   repeated Instruction instructions = 1;
@@ -112,10 +121,10 @@ message BranchEdges {
   message Edge {
     // Index into NativeBranchProfile.binaries.
     uint32 from_binary_idx = 1;
-    uint64 from_vaddr = 2;
+    uint64 from_addr = 2;
     // Index into NativeBranchProfile.binaries.
     uint32 to_binary_idx = 3;
-    uint64 to_vaddr = 4;
+    uint64 to_addr = 4;
     uint64 execution_count = 5;
   }
   repeated Edge edges = 1;
@@ -129,7 +138,7 @@ message BranchSequences {
   repeated Entry entries = 2;
 
   message Entry {
-    uint64 vaddr = 1;
+    uint64 addr = 1;
     repeated Sequence sequences = 2;
   }
 

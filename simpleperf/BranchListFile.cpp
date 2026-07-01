@@ -324,6 +324,7 @@ ETMBranchListGenerator::~ETMBranchListGenerator() {}
 NativeBranchProfile NativeBranchProfile::FromETMBinaryMap(ETMBinaryMap&& etm_data) {
   NativeBranchProfile profile;
   profile.source = TraceSource::ARM_ETE;
+  profile.addr_type = AddrType::FILE_VADDR;
   profile.etm_data = std::move(etm_data);
   return profile;
 }
@@ -331,6 +332,7 @@ NativeBranchProfile NativeBranchProfile::FromETMBinaryMap(ETMBinaryMap&& etm_dat
 NativeBranchProfile NativeBranchProfile::FromLBRData(LBRData&& lbr_data) {
   NativeBranchProfile profile;
   profile.source = TraceSource::LBR;
+  profile.addr_type = AddrType::FILE_VADDR;
   profile.lbr_data = std::move(lbr_data);
   return profile;
 }
@@ -370,6 +372,11 @@ void BranchListProtoWriter::InitProfile(proto::NativeBranchProfile& profile, Tra
       break;
   }
   profile.set_source(proto_source);
+  proto::NativeBranchProfile::AddrType proto_addr_type = proto::NativeBranchProfile::FILE_VADDR;
+  if (addr_type_ == AddrType::FILE_OFFSET) {
+    proto_addr_type = proto::NativeBranchProfile::FILE_OFFSET;
+  }
+  profile.set_addr_type(proto_addr_type);
   auto* placeholder = profile.add_binaries();
   placeholder->set_path("unknown");
   binary_to_idx_.clear();
@@ -415,6 +422,7 @@ uint32_t BranchListProtoWriter::GetBinaryIdx(proto::NativeBranchProfile& profile
 }
 
 bool BranchListProtoWriter::Write(const NativeBranchProfile& profile) {
+  addr_type_ = profile.addr_type;
   switch (profile.source) {
     case TraceSource::ARM_ETE:
       return WriteETM(profile.etm_data);
@@ -443,7 +451,7 @@ bool BranchListProtoWriter::WriteETM(const ETMBinaryMap& etm_data) {
 
     for (const auto& [addr, branch_map] : binary.branch_map) {
       auto* proto_entry = proto_seqs->add_entries();
-      proto_entry->set_vaddr(addr);
+      proto_entry->set_addr(addr);
 
       for (const auto& [branch, count] : branch_map) {
         if (branch_count + branch->size() > max_branches_per_message_ && branch_count != 0) {
@@ -458,7 +466,7 @@ bool BranchListProtoWriter::WriteETM(const ETMBinaryMap& etm_data) {
           proto_seqs = profile->add_branch_sequences();
           proto_seqs->set_binary_idx(bin_idx);
           proto_entry = proto_seqs->add_entries();
-          proto_entry->set_vaddr(addr);
+          proto_entry->set_addr(addr);
         }
         branch_count += branch->size();
 
@@ -493,7 +501,7 @@ bool BranchListProtoWriter::WriteLBR(const LBRData& lbr_data) {
     proto::InstructionSamples* proto_instr_samples = profile.add_instruction_samples();
     auto* proto_instr = proto_instr_samples->add_instructions();
     proto_instr->set_binary_idx(sample.binary_id);
-    proto_instr->set_vaddr(sample.vaddr_in_file);
+    proto_instr->set_addr(sample.vaddr_in_file);
     proto_instr->set_execution_count(1);
 
     proto::BranchEdges proto_branch_edges;
@@ -504,9 +512,9 @@ bool BranchListProtoWriter::WriteLBR(const LBRData& lbr_data) {
       }
       auto* proto_edge = proto_branch_edges.add_edges();
       proto_edge->set_from_binary_idx(branch.from_binary_id);
-      proto_edge->set_from_vaddr(branch.from_vaddr_in_file);
+      proto_edge->set_from_addr(branch.from_vaddr_in_file);
       proto_edge->set_to_binary_idx(branch.to_binary_id);
-      proto_edge->set_to_vaddr(branch.to_vaddr_in_file);
+      proto_edge->set_to_addr(branch.to_vaddr_in_file);
       proto_edge->set_execution_count(1);
     }
     if (proto_branch_edges.edges_size() > 0) {
@@ -721,7 +729,17 @@ bool BranchListProtoReader::ReadProtoProfileMessages(NativeBranchProfile& profil
           profile.source = TraceSource::UNKNOWN;
           break;
       }
+      if (proto_profile.addr_type() != proto::NativeBranchProfile::FILE_VADDR) {
+        LOG(ERROR) << "only FILE_VADDR address type is supported";
+        return false;
+      }
+      profile.addr_type = AddrType::FILE_VADDR;
       first_message = false;
+    } else {
+      if (proto_profile.addr_type() != proto::NativeBranchProfile::FILE_VADDR) {
+        LOG(ERROR) << "only FILE_VADDR address type is supported";
+        return false;
+      }
     }
     if (!AddNativeBranchProfile(proto_profile, profile.etm_data, profile.lbr_data)) {
       return false;
@@ -798,7 +816,7 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
     auto& branch_map = binary.branch_map;
 
     for (const auto& proto_entry : proto_seqs.entries()) {
-      uint64_t addr = proto_entry.vaddr();
+      uint64_t addr = proto_entry.addr();
       auto& b_map = branch_map[addr];
 
       for (const auto& proto_seq : proto_entry.sequences()) {
@@ -834,7 +852,7 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
         }
         LBRSample sample;
         sample.binary_id = binary_map[proto_instr.binary_idx()];
-        sample.vaddr_in_file = proto_instr.vaddr();
+        sample.vaddr_in_file = proto_instr.addr();
         uint64_t count = proto_instr.execution_count();
         for (size_t c = 0; c < count; ++c) {
           lbr_data.samples.push_back(sample);
@@ -854,8 +872,8 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
         LBRBranch branch;
         branch.from_binary_id = binary_map[proto_edge.from_binary_idx()];
         branch.to_binary_id = binary_map[proto_edge.to_binary_idx()];
-        branch.from_vaddr_in_file = proto_edge.from_vaddr();
-        branch.to_vaddr_in_file = proto_edge.to_vaddr();
+        branch.from_vaddr_in_file = proto_edge.from_addr();
+        branch.to_vaddr_in_file = proto_edge.to_addr();
         sample.branches.push_back(branch);
       }
 
