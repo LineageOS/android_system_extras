@@ -1452,6 +1452,25 @@ TEST(record_cmd, kprobe_option) {
   ASSERT_TRUE(RunRecordCmd({"--group", "kprobes:do_sys_openat2"}));
 }
 
+static uint64_t GetSymbolOffset(const std::string& elf_path, const std::string& symbol_name) {
+  ElfStatus status;
+  auto elf = ElfFile::Open(elf_path, &status);
+  if (!elf) {
+    return 0;
+  }
+  uint64_t vaddr = 0;
+  auto callback = [&](const ElfFileSymbol& symbol) {
+    if (symbol.name == symbol_name) {
+      vaddr = symbol.vaddr;
+    }
+  };
+  elf->ParseSymbols(callback);
+  if (vaddr == 0) {
+    elf->ParseDynamicSymbols(callback);
+  }
+  return vaddr;
+}
+
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, uprobe_option) {
   TEST_REQUIRE_ROOT();
@@ -1465,14 +1484,18 @@ TEST(record_cmd, uprobe_option) {
     GTEST_LOG_(INFO) << "Skip this test as /system/lib64/libc.so doesn't exist";
     return;
   }
+  uint64_t offset = GetSymbolOffset("/system/lib64/libc.so", "malloc");
+  ASSERT_NE(offset, 0u);
+  std::string offset_str = std::format("0x{:x}", offset);
+
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:myprobe", "--uprobe", "p:myprobe /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:myprobe", "--uprobe", "p:myprobe /system/lib64/libc.so:" + offset_str}));
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:p_libc_0x88e80", "--uprobe", "p /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:p_libc_" + offset_str, "--uprobe", "p /system/lib64/libc.so:" + offset_str}));
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:myprobe", "--uprobe", "r:myprobe /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:myprobe", "--uprobe", "r:myprobe /system/lib64/libc.so:" + offset_str}));
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:p_libc_0x88e80", "--uprobe", "r /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:p_libc_" + offset_str, "--uprobe", "r /system/lib64/libc.so:" + offset_str}));
 }
 
 // @CddTest = 6.1/C-0-2
