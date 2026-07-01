@@ -641,7 +641,9 @@ class StatCommand : public Command {
   bool print_hw_counter_ = false;
   bool use_group_ = false;
   FILE* out_fp_ = nullptr;
-  std::chrono::time_point<std::chrono::steady_clock> start_time_;
+  uint64_t start_time_in_ns_;
+  uint64_t last_print_time_in_ns_;
+  std::unordered_map<uint64_t, uint64_t> last_print_times_;
 };
 
 bool StatCommand::Run(const std::vector<std::string>& args) {
@@ -794,14 +796,17 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
     }
   }
   auto print_counters = [&]() {
-    auto end_time = std::chrono::steady_clock::now();
+    uint64_t end_time_ns = GetSystemClock();
     if (!event_selection_set_.ReadCounters(counters)) {
       return false;
     }
-    double duration_in_sec =
-        std::chrono::duration_cast<std::chrono::duration<double>>(end_time - start_time_).count();
+    double duration_in_sec = 0.0;
     if (interval_only_values_) {
+      duration_in_sec = static_cast<double>(end_time_ns - last_print_time_in_ns_) / 1e9;
+      last_print_time_in_ns_ = end_time_ns;
       AdjustToIntervalOnlyValues(counters);
+    } else {
+      duration_in_sec = static_cast<double>(end_time_ns - start_time_in_ns_) / 1e9;
     }
     if (report_per_thread_ && !event_selection_set_.SyncKernelBuffer()) {
       return false;
@@ -822,7 +827,9 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
   }
 
   // 5. Count events while workload running.
-  start_time_ = std::chrono::steady_clock::now();
+  start_time_in_ns_ = GetSystemClock();
+  last_print_time_in_ns_ = start_time_in_ns_;
+  last_print_times_.clear();
   if (workload != nullptr && !workload->Start()) {
     return false;
   }
@@ -1161,10 +1168,6 @@ void StatCommand::ReadThreadNames(std::unique_ptr<Workload>& workload) {
   }
 }
 
-static inline uint64_t GetCounterKey(int cpu, pid_t tid) {
-  return (static_cast<uint64_t>(cpu) << 32) | tid;
-}
-
 void StatCommand::AdjustToIntervalOnlyValues(std::vector<CountersInfo>& counters) {
   if (last_sum_values_.size() < counters.size()) {
     last_sum_values_.resize(counters.size());
@@ -1246,13 +1249,18 @@ bool StatCommand::ProcessRecord(Record* r) {
         ci.counters.push_back(c_info);
       }
 
+      uint64_t now_in_ns = r->Timestamp();
+      double duration_in_sec = 0.0;
       if (interval_only_values_) {
         AdjustToIntervalOnlyValues(counters_info_list);
+        uint64_t key = GetCounterKey(cpu, tid);
+        auto it = last_print_times_.find(key);
+        uint64_t last_time = (it != last_print_times_.end()) ? it->second : start_time_in_ns_;
+        duration_in_sec = static_cast<double>(now_in_ns - last_time) / 1e9;
+        last_print_times_[key] = now_in_ns;
+      } else {
+        duration_in_sec = static_cast<double>(now_in_ns - start_time_in_ns_) / 1e9;
       }
-
-      auto now = std::chrono::steady_clock::now();
-      double duration_in_sec =
-          std::chrono::duration_cast<std::chrono::duration<double>>(now - start_time_).count();
 
       if (!ShowCounters(counters_info_list, duration_in_sec)) {
         return false;
@@ -1294,6 +1302,9 @@ bool StatCommand::SetIntervalEvent() {
   if (!event_selection_set_.SetIntervalEventForStatCmd(interval_event_name_,
                                                        SampleRate(0, interval_event_count_))) {
     return false;
+  }
+  if (IsSettingClockIdSupported()) {
+    event_selection_set_.SetClockId(CLOCK_MONOTONIC);
   }
   return true;
 }
