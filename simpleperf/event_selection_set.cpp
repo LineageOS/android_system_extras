@@ -1140,6 +1140,78 @@ bool EventSelectionSet::AddThreadsToMmapEventData(const std::set<pid_t>& threads
   return record_read_helper_->AddEventFds(event_fds);
 }
 
+bool EventSelectionSet::SetIntervalEventForStatCmd(const std::string& interval_event_name,
+                                                   const SampleRate& sample_rate) {
+  if (groups_.empty()) {
+    groups_.emplace_back();
+  }
+  if (groups_.size() > 1) {
+    LOG(ERROR) << "Only one event group is allowed when interval event is used.";
+    return false;
+  }
+  std::unique_ptr<EventTypeAndModifier> interval_event = ParseEventType(interval_event_name);
+  if (interval_event == nullptr) {
+    return false;
+  }
+  if (interval_event->event_type.IsEtmEvent() || interval_event->event_type.IsSpeEvent()) {
+    LOG(ERROR) << "Interval event cannot be ETM or SPE event: " << interval_event_name;
+    return false;
+  }
+  auto& group = groups_[0];
+  auto it = std::find_if(
+      group.selections.begin(), group.selections.end(),
+      [&](const EventSelection& s) { return s.event_type_modifier.name == interval_event->name; });
+  if (it == group.selections.end()) {
+    EventSelection selection;
+    if (!BuildAndCheckEventSelection(interval_event_name, false, &selection, true)) {
+      return false;
+    }
+    auto& event_type = selection.event_type_modifier.event_type;
+    if (event_type.IsPmuEvent()) {
+      selection.allowed_cpus = event_type.GetPmuCpumask();
+    }
+    group.selections.insert(group.selections.begin(), std::move(selection));
+  } else {
+    // Move to front (leader)
+    if (it != group.selections.begin()) {
+      std::swap(*group.selections.begin(), *it);
+    }
+  }
+  // Configure flags
+  for (size_t i = 0; i < group.selections.size(); ++i) {
+    auto& selection = group.selections[i];
+    selection.event_attr.sample_type |= PERF_SAMPLE_READ;
+    selection.event_attr.read_format |= PERF_FORMAT_GROUP;
+    if (i > 0) {
+      selection.event_attr.sample_period = 0;
+      selection.event_attr.freq = 0;
+    } else {
+      if (sample_rate.UseFreq()) {
+        selection.event_attr.freq = 1;
+        selection.event_attr.sample_freq = sample_rate.sample_freq;
+      } else {
+        selection.event_attr.freq = 0;
+        selection.event_attr.sample_period = sample_rate.sample_period;
+      }
+      group.set_sample_rate = true;
+    }
+  }
+  return true;
+}
+
+std::unordered_map<uint64_t, EventTypeAndModifier> EventSelectionSet::GetEventTypeAndModifiersById()
+    const {
+  std::unordered_map<uint64_t, EventTypeAndModifier> result;
+  for (const auto& group : groups_) {
+    for (const auto& selection : group.selections) {
+      for (const auto& fd : selection.event_fds) {
+        result[fd->Id()] = selection.event_type_modifier;
+      }
+    }
+  }
+  return result;
+}
+
 bool EventSelectionSet::StopKernelBufferUpdate() {
   if (record_read_helper_) {
     return record_read_helper_->Stop();
@@ -1215,6 +1287,22 @@ bool EventSelectionSet::EnableETMEvents() {
     }
   }
   return true;
+}
+
+std::optional<TimeConvRecord> EventSelectionSet::CreateTimeConvRecord() {
+  for (auto& group : groups_) {
+    for (auto& sel : group.selections) {
+      for (auto& fd : sel.event_fds) {
+        if (fd->HasMappedBuffer()) {
+          if (auto tc = fd->GetTimeConv()) {
+            return TimeConvRecord(tc->time_shift, tc->time_mult, tc->time_zero, tc->time_cycles,
+                                  tc->time_mask, tc->cap_user_time_zero, tc->cap_user_time_short);
+          }
+        }
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 }  // namespace simpleperf

@@ -244,7 +244,6 @@ cc_defaults {
         "SPEDecoder.cpp",
         "ZstdUtil.cpp",
         "branch_list.proto",
-        "native_branch_profile.proto",
         "cmd_dumprecord.cpp",
         "cmd_help.cpp",
         "cmd_inject.cpp",
@@ -258,6 +257,7 @@ cc_defaults {
         "event_attr.cpp",
         "event_type.cpp",
         "kallsyms.cpp",
+        "native_branch_profile.proto",
         "perf_arch.cpp",
         "perf_regs.cpp",
         "read_apk.cpp",
@@ -277,7 +277,6 @@ cc_defaults {
         "utils/memory_utils.cpp",
         "utils/string_utils.cpp",
         "utils/system_utils.cpp",
-        "utils/time_utils.cpp",
     ],
     target: {
         android: {

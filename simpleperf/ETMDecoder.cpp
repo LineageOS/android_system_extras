@@ -693,7 +693,7 @@ class ETMDecoderImpl : public ETMDecoder {
     uint64_t* info = auxtrace_info.data->info;
     for (int i = 0; i < auxtrace_info.data->nr_cpu; i++) {
       if (info[0] == AuxTraceInfoRecord::MAGIC_ETM4) {
-        auto& etm4 = *reinterpret_cast<AuxTraceInfoRecord::ETM4Info*>(info);
+        auto& etm4 = *reinterpret_cast<AuxTraceInfoRecord::ETM4Info<0>*>(info);
         ocsd_etmv4_cfg cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.reg_idr0 = etm4.trcidr0;
@@ -710,7 +710,7 @@ class ETMDecoderImpl : public ETMDecoder {
         info += etm4.nrtrcparams + 3;
       } else {
         CHECK_EQ(info[0], AuxTraceInfoRecord::MAGIC_ETE);
-        auto& ete = *reinterpret_cast<AuxTraceInfoRecord::ETEInfo*>(info);
+        auto& ete = *reinterpret_cast<AuxTraceInfoRecord::ETEInfo<0>*>(info);
         ocsd_ete_cfg cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.reg_idr0 = ete.trcidr0;

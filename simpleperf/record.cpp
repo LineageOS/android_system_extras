@@ -68,6 +68,7 @@ static std::string RecordTypeToString(int record_type) {
       {PERF_RECORD_TRACING_DATA, "tracing_data"},
       {PERF_RECORD_AUXTRACE_INFO, "auxtrace_info"},
       {PERF_RECORD_AUXTRACE, "auxtrace"},
+      {PERF_RECORD_TIME_CONV, "time_conv"},
       {PERF_RECORD_ITRACE_START, "itrace_start"},
       {SIMPLE_PERF_RECORD_KERNEL_SYMBOL, "kernel_symbol"},
       {SIMPLE_PERF_RECORD_DSO, "dso"},
@@ -1162,8 +1163,10 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
     CHECK_SIZE(p, end, sizeof(uint64_t));
     uint64_t magic = *reinterpret_cast<uint64_t*>(p);
     if (magic == MAGIC_ETM4) {
-      CHECK_SIZE(p, end, sizeof(ETM4Info));
-      ETM4Info& e = *reinterpret_cast<ETM4Info*>(p);
+      CHECK_SIZE(p, end, sizeof(ETM4Info<0>));
+      ETM4Info<0>& e = *reinterpret_cast<ETM4Info<0>*>(p);
+      // We expect at least 7 trcparams for ETM4.
+      if (e.nrtrcparams < 7) return false;
       uint64_t size;
       if (__builtin_add_overflow(e.nrtrcparams, 3, &size) ||
           __builtin_mul_overflow(size, sizeof(uint64_t), &size)) {
@@ -1172,8 +1175,10 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
       CHECK_SIZE(p, end, size);
       p += size;
     } else if (magic == MAGIC_ETE) {
-      CHECK_SIZE(p, end, sizeof(ETEInfo));
-      ETEInfo& e = *reinterpret_cast<ETEInfo*>(p);
+      CHECK_SIZE(p, end, sizeof(ETEInfo<0>));
+      ETEInfo<0>& e = *reinterpret_cast<ETEInfo<0>*>(p);
+      // We expect at least 8 trcparams for ETE.
+      if (e.nrtrcparams < 8) return false;
       uint64_t size;
       if (__builtin_add_overflow(e.nrtrcparams, 3, &size) ||
           __builtin_mul_overflow(size, sizeof(uint64_t), &size)) {
@@ -1191,12 +1196,13 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
   return p == end;
 }
 
-AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo>& ete_info) {
+AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data,
+                                       const std::vector<ETEInfo<1>>& ete_info) {
   SetTypeAndMisc(PERF_RECORD_AUXTRACE_INFO, 0);
 
   uint32_t size = header_size() + sizeof(DataType);
   for (auto& ete : ete_info) {
-    size += (ete.trcdevarch == 0) ? sizeof(ETM4Info) : sizeof(ETEInfo);
+    size += (ete.trcdevarch == 0) ? sizeof(ETM4Info<1>) : sizeof(ETEInfo<1>);
   }
   SetSize(size);
   char* new_binary = new char[size];
@@ -1206,11 +1212,23 @@ AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data, const std::vector<E
   MoveToBinaryFormat(data, p);
   for (auto& ete : ete_info) {
     if (ete.trcdevarch == 0) {
-      ETM4Info etm4;
-      static_assert(sizeof(ETM4Info) + sizeof(uint64_t) == sizeof(ETEInfo));
-      memcpy(&etm4, &ete, sizeof(ETM4Info));
+      CHECK_EQ(ete.nrtrcparams, 8);
+      ETM4Info<1> etm4;
+      static_assert(sizeof(ETM4Info<1>) + sizeof(uint64_t) == sizeof(ETEInfo<1>));
+      etm4.magic = ete.magic;
+      etm4.cpu = ete.cpu;
+      etm4.nrtrcparams = ete.nrtrcparams;
+      etm4.trcconfigr = ete.trcconfigr;
+      etm4.trctraceidr = ete.trctraceidr;
+      etm4.trcidr0 = ete.trcidr0;
+      etm4.trcidr1 = ete.trcidr1;
+      etm4.trcidr2 = ete.trcidr2;
+      etm4.trcidr8 = ete.trcidr8;
+      etm4.trcauthstatus = ete.trcauthstatus;
+      etm4.optional_fields[0] = ete.optional_fields[0];
       MoveToBinaryFormat(etm4, p);
     } else {
+      CHECK_EQ(ete.nrtrcparams, 9);
       MoveToBinaryFormat(ete, p);
     }
   }
@@ -1243,7 +1261,7 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
 
   for (int i = 0; i < data->nr_cpu; i++) {
     if (info[0] == MAGIC_ETM4) {
-      ETM4Info& e = *reinterpret_cast<ETM4Info*>(info);
+      ETM4Info<0>& e = *reinterpret_cast<ETM4Info<0>*>(info);
       PrintIndented(indent, "magic 0x{:x}\n", e.magic);
       PrintIndented(indent, "cpu {}\n", e.cpu);
       PrintIndented(indent, "nrtrcparams {}\n", e.nrtrcparams);
@@ -1254,9 +1272,10 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "trcidr2 0x{:x}\n", e.trcidr2);
       PrintIndented(indent, "trcidr8 0x{:x}\n", e.trcidr8);
       PrintIndented(indent, "trcauthstatus 0x{:x}\n", e.trcauthstatus);
+      if (auto ts_source = e.ts_source()) PrintIndented(indent, "ts_source 0x{:x}\n", *ts_source);
       info += e.nrtrcparams + 3;
     } else if (info[0] == MAGIC_ETE) {
-      ETEInfo& e = *reinterpret_cast<ETEInfo*>(info);
+      ETEInfo<0>& e = *reinterpret_cast<ETEInfo<0>*>(info);
       PrintIndented(indent, "magic 0x{:x}\n", e.magic);
       PrintIndented(indent, "cpu {}\n", e.cpu);
       PrintIndented(indent, "nrtrcparams {}\n", e.nrtrcparams);
@@ -1268,6 +1287,7 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "trcidr8 0x{:x}\n", e.trcidr8);
       PrintIndented(indent, "trcauthstatus 0x{:x}\n", e.trcauthstatus);
       PrintIndented(indent, "trcdevarch 0x{:x}\n", e.trcdevarch);
+      if (auto ts_source = e.ts_source()) PrintIndented(indent, "ts_source 0x{:x}\n", *ts_source);
       info += e.nrtrcparams + 3;
     } else {
       CHECK_EQ(info[0], MAGIC_SPE);
@@ -1317,6 +1337,46 @@ void AuxTraceRecord::DumpData(size_t indent) const {
   PrintIndented(indent, "tid {}\n", data->tid);
   PrintIndented(indent, "cpu {}\n", data->cpu);
   PrintIndented(indent, "location.file_offset {}\n", location.file_offset);
+}
+
+TimeConvRecord::TimeConvRecord(uint64_t time_shift, uint64_t time_mult, uint64_t time_zero,
+                               uint64_t time_cycles, uint64_t time_mask, uint8_t cap_user_time_zero,
+                               uint8_t cap_user_time_short) {
+  SetTypeAndMisc(PERF_RECORD_TIME_CONV, 0);
+  SetSize(header_size() + sizeof(DataType));
+  char* new_binary = new char[size()];
+  char* p = new_binary;
+  MoveToBinaryFormat(header, p);
+  data = reinterpret_cast<DataType*>(p);
+  data->time_shift = time_shift;
+  data->time_mult = time_mult;
+  data->time_zero = time_zero;
+  data->time_cycles = time_cycles;
+  data->time_mask = time_mask;
+  data->cap_user_time_zero = cap_user_time_zero;
+  data->cap_user_time_short = cap_user_time_short;
+  memset(data->reserved, 0, sizeof(data->reserved));
+  UpdateBinary(new_binary);
+}
+
+bool TimeConvRecord::Parse(const perf_event_attr&, char* p, char* end) {
+  if (!ParseHeader(p, end)) {
+    return false;
+  }
+  data = reinterpret_cast<DataType*>(p);
+  CHECK_SIZE(p, end, sizeof(*data));
+  p += sizeof(*data);
+  return p == end;
+}
+
+void TimeConvRecord::DumpData(size_t indent) const {
+  PrintIndented(indent, "time_shift {}\n", data->time_shift);
+  PrintIndented(indent, "time_mult {}\n", data->time_mult);
+  PrintIndented(indent, "time_zero {}\n", data->time_zero);
+  PrintIndented(indent, "time_cycles {}\n", data->time_cycles);
+  PrintIndented(indent, "time_mask 0x{:x}\n", data->time_mask);
+  PrintIndented(indent, "cap_user_time_zero {}\n", data->cap_user_time_zero);
+  PrintIndented(indent, "cap_user_time_short {}\n", data->cap_user_time_short);
 }
 
 bool KernelSymbolRecord::Parse(const perf_event_attr&, char* p, char* end) {
@@ -1790,6 +1850,9 @@ std::unique_ptr<Record> ReadRecordFromBuffer(const perf_event_attr& attr, uint32
       break;
     case PERF_RECORD_AUXTRACE:
       r.reset(new AuxTraceRecord);
+      break;
+    case PERF_RECORD_TIME_CONV:
+      r.reset(new TimeConvRecord);
       break;
     case SIMPLE_PERF_RECORD_KERNEL_SYMBOL:
       r.reset(new KernelSymbolRecord);

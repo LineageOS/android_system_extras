@@ -17,35 +17,47 @@
 #include "system_utils.h"
 
 #include <unistd.h>
-#include <map>
 
-#include <android-base/stringprintf.h>
+#include <array>
+#include <format>
+
 #include <build/version.h>
 
 namespace simpleperf {
 
-using android::base::StringPrintf;
-
-static std::map<std::string, android::base::LogSeverity> log_severity_map = {
-    {"verbose", android::base::VERBOSE}, {"debug", android::base::DEBUG},
-    {"info", android::base::INFO},       {"warning", android::base::WARNING},
-    {"error", android::base::ERROR},     {"fatal", android::base::FATAL},
+namespace {
+struct LogMapping {
+  std::string_view name;
+  android::base::LogSeverity severity;
 };
 
-bool GetLogSeverity(const std::string& name, android::base::LogSeverity* severity) {
-  auto it = log_severity_map.find(name);
-  if (it != log_severity_map.end()) {
-    *severity = it->second;
-    return true;
+constexpr std::array<LogMapping, 6> log_severity_map = {{
+    {"verbose", android::base::VERBOSE},
+    {"debug", android::base::DEBUG},
+    {"info", android::base::INFO},
+    {"warning", android::base::WARNING},
+    {"error", android::base::ERROR},
+    {"fatal", android::base::FATAL},
+}};
+}  // namespace
+
+bool GetLogSeverity(std::string_view name, android::base::LogSeverity* severity) {
+  for (const auto& [key, val] : log_severity_map) {
+    if (key == name) {
+      if (severity != nullptr) {
+        *severity = val;
+      }
+      return true;
+    }
   }
   return false;
 }
 
-std::string GetLogSeverityName() {
+std::string_view GetLogSeverityName() {
   android::base::LogSeverity severity = android::base::GetMinimumLogSeverity();
-  for (auto& pair : log_severity_map) {
-    if (severity == pair.second) {
-      return pair.first;
+  for (const auto& [key, val] : log_severity_map) {
+    if (severity == val) {
+      return key;
     }
   }
   return "info";
@@ -74,7 +86,7 @@ size_t GetPageSize() {
 constexpr int SIMPLEPERF_VERSION = 1;
 
 std::string GetSimpleperfVersion() {
-  return StringPrintf("%d.build.%s", SIMPLEPERF_VERSION, android::build::GetBuildNumber().c_str());
+  return std::format("{}.build.{}", SIMPLEPERF_VERSION, android::build::GetBuildNumber());
 }
 
 }  // namespace simpleperf

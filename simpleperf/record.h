@@ -44,6 +44,7 @@ enum user_record_type {
 
   PERF_RECORD_AUXTRACE_INFO = 70,
   PERF_RECORD_AUXTRACE = 71,
+  PERF_RECORD_TIME_CONV = 79,
   PERF_RECORD_COMPRESSED = 81,
 
   SIMPLE_PERF_RECORD_TYPE_START = 32768,
@@ -507,6 +508,7 @@ struct AuxTraceInfoRecord : public Record {
   static constexpr uint64_t MAGIC_ETE = 0x5050505050505050ULL;
   static constexpr uint64_t MAGIC_SPE = 0x1010101010101010ULL;
 
+  template <size_t N>
   struct ETM4Info {
     uint64_t magic;
     uint64_t cpu;
@@ -518,8 +520,14 @@ struct AuxTraceInfoRecord : public Record {
     uint64_t trcidr2;
     uint64_t trcidr8;
     uint64_t trcauthstatus;
+    uint64_t optional_fields[N];
+
+    std::optional<uint64_t> ts_source() const {
+      return (nrtrcparams > 7) ? std::optional(optional_fields[0]) : std::nullopt;
+    }
   };
 
+  template <size_t N>
   struct ETEInfo {
     uint64_t magic;
     uint64_t cpu;
@@ -532,6 +540,11 @@ struct AuxTraceInfoRecord : public Record {
     uint64_t trcidr8;
     uint64_t trcauthstatus;
     uint64_t trcdevarch;
+    uint64_t optional_fields[N];
+
+    std::optional<uint64_t> ts_source() const {
+      return (nrtrcparams > 8) ? std::optional(optional_fields[0]) : std::nullopt;
+    }
   };
 
   struct SPEInfo {
@@ -553,7 +566,7 @@ struct AuxTraceInfoRecord : public Record {
   }* data;
 
   AuxTraceInfoRecord() {}
-  AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo>& ete_info);
+  AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo<1>>& ete_info);
   AuxTraceInfoRecord(const DataType& data, const std::vector<SPEInfo>& spe_info);
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
 
@@ -584,6 +597,28 @@ struct AuxTraceRecord : public Record {
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
   uint32_t Cpu() const override { return data->cpu; }
   static size_t Size() { return sizeof(perf_event_header) + sizeof(DataType); }
+
+ protected:
+  void DumpData(size_t indent) const override;
+};
+
+struct TimeConvRecord : public Record {
+  struct DataType {
+    uint64_t time_shift;
+    uint64_t time_mult;
+    uint64_t time_zero;
+    uint64_t time_cycles;
+    uint64_t time_mask;
+    uint8_t cap_user_time_zero;
+    uint8_t cap_user_time_short;
+    uint8_t reserved[6];
+  }* data;
+
+  TimeConvRecord() {}
+  TimeConvRecord(uint64_t time_shift, uint64_t time_mult, uint64_t time_zero, uint64_t time_cycles,
+                 uint64_t time_mask, uint8_t cap_user_time_zero, uint8_t cap_user_time_short);
+
+  bool Parse(const perf_event_attr& attr, char* p, char* end) override;
 
  protected:
   void DumpData(size_t indent) const override;

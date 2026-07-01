@@ -589,7 +589,7 @@ bool InAppRunner::RunCmdInApp(const std::string& cmd, const std::vector<std::str
                               bool need_tracepoint_events) {
   // 1. Build cmd args running in app's context.
   std::vector<std::string> args = GetPrefixArgs(cmd);
-  args.insert(args.end(), {"--in-app", "--log", GetLogSeverityName()});
+  args.insert(args.end(), {"--in-app", "--log", std::string(GetLogSeverityName())});
   if (log_to_android_buffer) {
     args.emplace_back("--log-to-android-buffer");
   }
