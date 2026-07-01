@@ -22,7 +22,7 @@
 
 #include "cmd_record_impl.h"
 #include "command.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 #include "workload.h"
 
 namespace simpleperf {

@@ -27,7 +27,7 @@
 
 #include "SPERecorder.h"
 #include "environment.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 namespace simpleperf {
 

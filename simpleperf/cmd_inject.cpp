@@ -36,7 +36,7 @@
 #include "record_file.h"
 #include "system/extras/simpleperf/branch_list.pb.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 
@@ -100,8 +100,8 @@ struct AutoFDOBinaryInfo {
     OverflowSafeAdd(range_count_map[std::make_pair(begin, end)], 1);
   }
 
-  void AddBranch(uint64_t from, uint64_t to) {
-    OverflowSafeAdd(branch_count_map[std::make_pair(from, to)], 1);
+  void AddBranch(uint64_t from, uint64_t to, uint64_t count = 1) {
+    OverflowSafeAdd(branch_count_map[std::make_pair(from, to)], count);
   }
 
   void AddInstrRange(const ETMInstrRange& instr_range) {

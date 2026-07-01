@@ -25,7 +25,8 @@
 
 #include "environment.h"
 #include "read_elf.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 

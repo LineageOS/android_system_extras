@@ -25,7 +25,7 @@
 #include <android-base/test_utils.h>
 #include <android-base/unique_fd.h>
 #include "get_test_data.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 #include <gtest/gtest.h>
 

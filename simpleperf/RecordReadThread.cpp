@@ -26,7 +26,8 @@
 #include "environment.h"
 #include "event_type.h"
 #include "record.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 
@@ -211,6 +212,14 @@ bool KernelRecordReader::GetDataFromKernelBuffer() {
   return true;
 }
 
+void KernelRecordReader::ResetReadProgress() {
+  if (init_data_size_ > data_size_) {
+    event_fd_->DiscardMmapData(init_data_size_ - data_size_);
+  }
+  init_data_size_ = 0;
+  data_size_ = 0;
+}
+
 void KernelRecordReader::ReadRecord(size_t pos, size_t size, void* dest) {
   pos = (pos + data_pos_) & buffer_mask_;
   size_t copy_size = std::min(size, buffer_mask_ + 1 - pos);
@@ -218,6 +227,17 @@ void KernelRecordReader::ReadRecord(size_t pos, size_t size, void* dest) {
   if (copy_size < size) {
     memcpy(static_cast<char*>(dest) + copy_size, buffer_, size - copy_size);
   }
+}
+
+char* KernelRecordReader::GetRecordPointer(size_t pos, size_t size, std::vector<char>& buffer) {
+  pos = (pos + data_pos_) & buffer_mask_;
+  if (pos + size <= buffer_mask_ + 1) {
+    return buffer_ + pos;
+  }
+  buffer.resize(size);
+  memcpy(buffer.data(), buffer_ + pos, buffer_mask_ + 1 - pos);
+  memcpy(buffer.data() + (buffer_mask_ + 1 - pos), buffer_, size - (buffer_mask_ + 1 - pos));
+  return buffer.data();
 }
 
 bool KernelRecordReader::MoveToNextRecord(const RecordParser& parser) {
@@ -283,7 +303,7 @@ RecordReadThread::RecordReadThread(size_t record_buffer_size, const perf_event_a
 
 RecordReadThread::~RecordReadThread() {
   if (read_thread_) {
-    StopReadThread();
+    Stop();
   }
 }
 
@@ -312,15 +332,11 @@ bool RecordReadThread::AddEventFds(const std::vector<EventFd*>& event_fds) {
   return SendCmdToReadThread(CMD_ADD_EVENT_FDS, const_cast<std::vector<EventFd*>*>(&event_fds));
 }
 
-bool RecordReadThread::RemoveEventFds(const std::vector<EventFd*>& event_fds) {
-  return SendCmdToReadThread(CMD_REMOVE_EVENT_FDS, const_cast<std::vector<EventFd*>*>(&event_fds));
-}
-
 bool RecordReadThread::SyncKernelBuffer() {
   return SendCmdToReadThread(CMD_SYNC_KERNEL_BUFFER, nullptr);
 }
 
-bool RecordReadThread::StopReadThread() {
+bool RecordReadThread::Stop() {
   bool result = true;
   if (read_thread_ != nullptr) {
     result = SendCmdToReadThread(CMD_STOP_THREAD, nullptr);
@@ -413,18 +429,12 @@ bool RecordReadThread::HandleCmd(IOEventLoop& loop) {
     case CMD_ADD_EVENT_FDS:
       result = HandleAddEventFds(loop, *static_cast<std::vector<EventFd*>*>(cmd_arg_));
       break;
-    case CMD_REMOVE_EVENT_FDS:
-      result = HandleRemoveEventFds(*static_cast<std::vector<EventFd*>*>(cmd_arg_));
-      break;
     case CMD_SYNC_KERNEL_BUFFER:
-      if (has_etm_events_) {
-        result = ReadETMData();
-      } else {
-        result = ReadRecordsFromKernelBuffer();
-      }
+      result = SyncKernelBufferOnThread();
       break;
     case CMD_STOP_THREAD:
-      result = loop.ExitLoop();
+      result = SyncKernelBufferOnThread();
+      result &= loop.ExitLoop();
       break;
     default:
       LOG(ERROR) << "Unknown cmd: " << GetCmd();
@@ -518,23 +528,6 @@ bool RecordReadThread::HandleAddEventFds(IOEventLoop& loop, std::vector<EventFd*
   }
   for (EventFd* fd : event_fds) {
     event_id_to_attr_[fd->Id()] = fd->attr();
-  }
-  return true;
-}
-
-bool RecordReadThread::HandleRemoveEventFds(const std::vector<EventFd*>& event_fds) {
-  for (auto& event_fd : event_fds) {
-    if (event_fd->HasMappedBuffer()) {
-      auto it = std::find_if(
-          kernel_record_readers_.begin(), kernel_record_readers_.end(),
-          [&](const KernelRecordReader& reader) { return reader.GetEventFd() == event_fd; });
-      if (it != kernel_record_readers_.end()) {
-        kernel_record_readers_.erase(it);
-        event_fd->StopPolling();
-        event_fd->DestroyMappedBuffer();
-        event_fd->DestroyAuxBuffer();
-      }
-    }
   }
   return true;
 }
@@ -818,6 +811,152 @@ bool RecordReadThread::ReadETMData() {
     }
   }
   return ReadRecordsFromKernelBuffer();
+}
+
+bool RecordReadThread::SyncKernelBufferOnThread() {
+  if (has_etm_events_) {
+    return ReadETMData();
+  }
+  return ReadRecordsFromKernelBuffer();
+}
+
+RecordReadPoll::RecordReadPoll(const perf_event_attr& attr, size_t mmap_pages)
+    : attr_(attr), mmap_pages_(mmap_pages), record_parser_(attr) {
+  CHECK_EQ(attr.sample_regs_user, 0u);
+}
+
+RecordReadPoll::~RecordReadPoll() {
+  Stop();
+}
+
+bool RecordReadPoll::RegisterDataCallback(IOEventLoop& loop,
+                                          const std::function<bool()>& data_callback) {
+  loop_ = &loop;
+  data_callback_ = data_callback;
+  return true;
+}
+
+bool RecordReadPoll::AddEventFds(const std::vector<EventFd*>& event_fds) {
+  std::vector<EventFd*> new_poll_fds;
+  for (auto& fd : event_fds) {
+    if (fd->attr().sample_period == 0 && fd->attr().comm == 0 && fd->attr().mmap == 0 &&
+        fd->attr().mmap2 == 0) {
+      continue;
+    }
+    int cpu = fd->Cpu();
+    auto it = mapped_event_fds_.find(cpu);
+    if (it == mapped_event_fds_.end()) {
+      if (!fd->CreateMappedBuffer(mmap_pages_, true)) {
+        return false;
+      }
+      mapped_event_fds_[cpu] = fd;
+      kernel_record_readers_.emplace_back(std::make_unique<KernelRecordReader>(fd));
+      new_poll_fds.push_back(fd);
+    } else {
+      if (!fd->ShareMappedBuffer(*(it->second), true)) {
+        return false;
+      }
+    }
+  }
+
+  if (loop_ && data_callback_) {
+    for (auto fd : new_poll_fds) {
+      auto read_callback = [this]() { return SyncKernelBuffer(); };
+      if (!fd->StartPolling(*loop_, read_callback)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool RecordReadPoll::SyncKernelBufferInternal() {
+  if (current_reader_ != nullptr) {
+    if (current_reader_->MoveToNextRecord(record_parser_)) {
+      reader_heap_.push_back(current_reader_);
+    }
+    current_reader_ = nullptr;
+  }
+  reader_heap_.clear();
+  for (auto& reader_ptr : kernel_record_readers_) {
+    reader_ptr->ResetReadProgress();
+    if (reader_ptr->GetDataFromKernelBuffer()) {
+      if (reader_ptr->MoveToNextRecord(record_parser_)) {
+        reader_heap_.push_back(reader_ptr.get());
+      }
+    }
+  }
+  if (!reader_heap_.empty()) {
+    std::make_heap(reader_heap_.begin(), reader_heap_.end(), CompareRecordTime);
+  }
+  return true;
+}
+
+bool RecordReadPoll::SyncKernelBuffer() {
+  if (!SyncKernelBufferInternal()) {
+    return false;
+  }
+  if (data_callback_ && !reader_heap_.empty()) {
+    return data_callback_();
+  }
+  return true;
+}
+
+bool RecordReadPoll::Stop() {
+  if (stopped_) {
+    return true;
+  }
+  stopped_ = true;
+  SyncKernelBufferInternal();
+  if (loop_ != nullptr) {
+    for (auto& pair : mapped_event_fds_) {
+      pair.second->StopPolling();
+    }
+    loop_ = nullptr;
+  }
+  return true;
+}
+
+std::unique_ptr<Record> RecordReadPoll::GetRecord() {
+  if (current_reader_ != nullptr) {
+    if (current_reader_->MoveToNextRecord(record_parser_)) {
+      std::push_heap(reader_heap_.begin(), reader_heap_.end(), CompareRecordTime);
+    } else {
+      reader_heap_.pop_back();
+    }
+    current_reader_ = nullptr;
+  }
+
+  if (reader_heap_.empty()) {
+    if (stopped_) {
+      return nullptr;
+    }
+    SyncKernelBufferInternal();
+    if (reader_heap_.empty()) {
+      return nullptr;
+    }
+  }
+
+  std::pop_heap(reader_heap_.begin(), reader_heap_.end(), CompareRecordTime);
+  current_reader_ = reader_heap_.back();
+
+  const perf_event_header& header = current_reader_->RecordHeader();
+  char* record_ptr = current_reader_->GetRecordPointer(0, header.size, copy_buffer_);
+  std::unique_ptr<Record> r =
+      ReadRecordFromBuffer(attr_, header.type, record_ptr, record_ptr + header.size);
+  if (!r) {
+    reader_heap_.pop_back();
+    current_reader_ = nullptr;
+    return nullptr;
+  }
+
+  return r;
+}
+
+const RecordStat& RecordReadPoll::GetStat() const {
+  LOG(FATAL) << "GetStat is not supported in RecordReadPoll";
+  static RecordStat dummy_stat;
+  return dummy_stat;
 }
 
 }  // namespace simpleperf

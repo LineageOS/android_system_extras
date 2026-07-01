@@ -26,7 +26,7 @@
 #include "RegEx.h"
 #include "dso.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 namespace simpleperf {
 

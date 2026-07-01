@@ -46,7 +46,7 @@ static bool IsAtraceEnabled() {
 #include "event_type.h"
 #include "perf_regs.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/time_utils.h"
 
 namespace simpleperf {
 
@@ -1053,16 +1053,21 @@ bool EventSelectionSet::MmapEventFiles(size_t min_mmap_pages, size_t max_mmap_pa
                                        size_t aux_buffer_size, size_t record_buffer_size,
                                        bool allow_truncating_samples, bool exclude_perf,
                                        std::chrono::milliseconds etm_flush_interval) {
-  record_read_thread_.reset(new simpleperf::RecordReadThread(
-      record_buffer_size, groups_[0].selections[0].event_attr, min_mmap_pages, max_mmap_pages,
-      aux_buffer_size, allow_truncating_samples, exclude_perf, etm_flush_interval));
+  if (for_stat_cmd_) {
+    record_read_helper_.reset(
+        new simpleperf::RecordReadPoll(groups_[0].selections[0].event_attr, max_mmap_pages));
+  } else {
+    record_read_helper_.reset(new simpleperf::RecordReadThread(
+        record_buffer_size, groups_[0].selections[0].event_attr, min_mmap_pages, max_mmap_pages,
+        aux_buffer_size, allow_truncating_samples, exclude_perf, etm_flush_interval));
+  }
   return true;
 }
 
 bool EventSelectionSet::PrepareToReadMmapEventData(const std::function<bool(Record*)>& callback) {
   // Prepare record callback function.
   record_callback_ = callback;
-  if (!record_read_thread_->RegisterDataCallback(*loop_,
+  if (!record_read_helper_->RegisterDataCallback(*loop_,
                                                  [this]() { return ReadMmapEventData(true); })) {
     return false;
   }
@@ -1074,11 +1079,14 @@ bool EventSelectionSet::PrepareToReadMmapEventData(const std::function<bool(Reco
       }
     }
   }
-  return record_read_thread_->AddEventFds(event_fds);
+  return record_read_helper_->AddEventFds(event_fds);
 }
 
 bool EventSelectionSet::SyncKernelBuffer() {
-  return record_read_thread_->SyncKernelBuffer();
+  if (!record_read_helper_) {
+    return true;
+  }
+  return record_read_helper_->SyncKernelBuffer();
 }
 
 // Read records from the RecordBuffer. If with_time_limit is false, read until the RecordBuffer is
@@ -1089,8 +1097,8 @@ bool EventSelectionSet::ReadMmapEventData(bool with_time_limit) {
     start_time_in_ns = GetSystemClock();
   }
   std::unique_ptr<Record> r;
-  while ((r = record_read_thread_->GetRecord()) != nullptr) {
-    if (!record_callback_(r.get())) {
+  while ((r = record_read_helper_->GetRecord()) != nullptr) {
+    if (record_callback_ && !record_callback_(r.get())) {
       return false;
     }
     if (with_time_limit && (GetSystemClock() - start_time_in_ns) >= 1e8) {
@@ -1101,6 +1109,9 @@ bool EventSelectionSet::ReadMmapEventData(bool with_time_limit) {
 }
 
 bool EventSelectionSet::FinishReadMmapEventData() {
+  if (!record_read_helper_) {
+    return true;
+  }
   return ReadMmapEventData(false);
 }
 
@@ -1110,92 +1121,33 @@ EventSelectionSet::EventSelection& EventSelectionSet::GetFirstEventSelection() {
   return groups_[0].selections[0];
 }
 
-void EventSelectionSet::SetOnlyRecordingThreadNames() {
+void EventSelectionSet::SetRecordingThreadNamesForStatCmd() {
   EventSelection& event = GetFirstEventSelection();
   event.event_attr.comm = 1;
-  event.event_attr.mmap = 0;
-  event.event_attr.mmap2 = 0;
-  event.event_attr.freq = 0;
-  event.event_attr.sample_period = INT64_MAX;
-  // Set sample_type to 0 to avoid triggering samples from software events.
-  event.event_attr.sample_type = 0;
 }
 
-bool EventSelectionSet::MmapEventFilesForThreadNames(const std::set<pid_t>& threads,
-                                                     size_t mmap_pages) {
-  EventSelection& event = GetFirstEventSelection();
-  for (auto& fd : event.event_fds) {
-    if (threads.count(fd->ThreadId()) == 1) {
-      int cpu = fd->Cpu();
-      auto it = thread_name_mapped_event_fds_.find(cpu);
-      if (it == thread_name_mapped_event_fds_.end()) {
-        if (!fd->CreateMappedBuffer(mmap_pages, true)) {
-          return false;
-        }
-        thread_name_mapped_event_fds_[cpu] = fd.get();
-      } else {
-        if (!fd->ShareMappedBuffer(*(it->second), true)) {
-          return false;
+bool EventSelectionSet::AddThreadsToMmapEventData(const std::set<pid_t>& threads) {
+  std::vector<EventFd*> event_fds;
+  for (auto& group : groups_) {
+    for (auto& selection : group.selections) {
+      for (auto& event_fd : selection.event_fds) {
+        if (threads.count(event_fd->ThreadId()) == 1) {
+          event_fds.push_back(event_fd.get());
         }
       }
     }
   }
-  return true;
+  return record_read_helper_->AddEventFds(event_fds);
 }
 
-bool EventSelectionSet::ReadThreadNameRecords(const std::function<bool(Record*)>& callback) {
-  std::vector<KernelRecordReader> kernel_record_readers;
-  for (auto& pair : thread_name_mapped_event_fds_) {
-    kernel_record_readers.emplace_back(pair.second);
-  }
-  std::vector<KernelRecordReader*> readers;
-  for (auto& reader : kernel_record_readers) {
-    if (reader.GetDataFromKernelBuffer()) {
-      readers.push_back(&reader);
-    }
-  }
-  if (readers.empty()) {
-    return true;
-  }
-
-  const perf_event_attr& attr = readers[0]->GetEventFd()->attr();
-  RecordParser record_parser(attr);
-  std::vector<char> buffer;
-  auto process_record = [&](KernelRecordReader* reader) {
-    const perf_event_header& header = reader->RecordHeader();
-    if (buffer.size() < header.size) {
-      buffer.resize(header.size);
-    }
-    reader->ReadRecord(0, header.size, buffer.data());
-    std::unique_ptr<Record> r =
-        ReadRecordFromBuffer(attr, buffer.data(), buffer.data() + header.size);
-    return r && callback(r.get());
-  };
-
-  // Use heap to process records in time order.
-  for (auto& reader : readers) {
-    reader->MoveToNextRecord(record_parser);
-  }
-  std::make_heap(readers.begin(), readers.end(), CompareRecordTime);
-  size_t size = readers.size();
-  while (size > 0) {
-    std::pop_heap(readers.begin(), readers.begin() + size, CompareRecordTime);
-    if (!process_record(readers[size - 1])) {
-      return false;
-    }
-    if (readers[size - 1]->MoveToNextRecord(record_parser)) {
-      std::push_heap(readers.begin(), readers.begin() + size, CompareRecordTime);
-    } else {
-      size--;
-    }
+bool EventSelectionSet::StopKernelBufferUpdate() {
+  if (record_read_helper_) {
+    return record_read_helper_->Stop();
   }
   return true;
 }
 
 void EventSelectionSet::CloseEventFiles() {
-  if (record_read_thread_) {
-    record_read_thread_->StopReadThread();
-  }
   for (auto& group : groups_) {
     for (auto& event : group.selections) {
       event.event_fds.clear();

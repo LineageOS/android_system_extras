@@ -52,7 +52,9 @@
 #include "record.h"
 #include "thread_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/math_utils.h"
+#include "utils/system_utils.h"
+#include "utils/time_utils.h"
 
 namespace simpleperf {
 namespace {
@@ -291,13 +293,13 @@ bool MonitorCommand::DoMonitoring() {
   if (!event_selection_set_.GetIOEventLoop()->RunLoop()) {
     return false;
   }
-  if (!event_selection_set_.SyncKernelBuffer()) {
+  if (!event_selection_set_.StopKernelBufferUpdate()) {
     return false;
   }
-  event_selection_set_.CloseEventFiles();
   if (!event_selection_set_.FinishReadMmapEventData()) {
     return false;
   }
+  event_selection_set_.CloseEventFiles();
   LOG(ERROR) << "Processed samples: " << sample_record_count_;
   return true;
 }

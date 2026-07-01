@@ -17,7 +17,8 @@
 #include "RecordFilter.h"
 
 #include "environment.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/string_utils.h"
 
 using android::base::Split;
 using android::base::Trim;

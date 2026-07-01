@@ -25,7 +25,7 @@
 
 #include "environment.h"
 #include "event_type.h"
-#include "utils.h"
+#include "utils/string_utils.h"
 
 namespace simpleperf {
 

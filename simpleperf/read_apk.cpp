@@ -31,7 +31,7 @@
 #include <android-base/strings.h>
 #include <ziparchive/zip_archive.h>
 #include "read_elf.h"
-#include "utils.h"
+#include "utils/archive_utils.h"
 
 namespace simpleperf {
 

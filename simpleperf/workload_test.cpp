@@ -19,7 +19,15 @@
 #include <signal.h>
 
 #include "IOEventLoop.h"
-#include "utils.h"
+#include "utils/archive_utils.h"
+#include "utils/binary_utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/math_utils.h"
+#include "utils/memory_utils.h"
+#include "utils/string_utils.h"
+#include "utils/system_utils.h"
+#include "utils/time_utils.h"
 #include "workload.h"
 
 using namespace simpleperf;

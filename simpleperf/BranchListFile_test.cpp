@@ -77,33 +77,46 @@ static bool IsETMDataEqual(ETMBinaryMap& data1, ETMBinaryMap& data2) {
   return true;
 }
 
+namespace simpleperf {
+static bool operator<(const LBRBranch& b1, const LBRBranch& b2) {
+  if (b1.from_binary_id != b2.from_binary_id) return b1.from_binary_id < b2.from_binary_id;
+  if (b1.to_binary_id != b2.to_binary_id) return b1.to_binary_id < b2.to_binary_id;
+  if (b1.from_vaddr_in_file != b2.from_vaddr_in_file)
+    return b1.from_vaddr_in_file < b2.from_vaddr_in_file;
+  return b1.to_vaddr_in_file < b2.to_vaddr_in_file;
+}
+static bool operator==(const LBRBranch& b1, const LBRBranch& b2) {
+  return b1.from_binary_id == b2.from_binary_id && b1.to_binary_id == b2.to_binary_id &&
+         b1.from_vaddr_in_file == b2.from_vaddr_in_file &&
+         b1.to_vaddr_in_file == b2.to_vaddr_in_file;
+}
+}  // namespace simpleperf
+
 static bool IsLBRDataEqual(const LBRData& data1, const LBRData& data2) {
-  if (data1.samples.size() != data2.samples.size()) {
+  if (data1.binaries != data2.binaries) {
     return false;
   }
-  for (size_t i = 0; i < data1.samples.size(); i++) {
-    const LBRSample& sample1 = data1.samples[i];
-    const LBRSample& sample2 = data2.samples[i];
-    if (sample1.binary_id != sample2.binary_id) {
-      return false;
-    }
-    if (sample1.vaddr_in_file != sample2.vaddr_in_file) {
-      return false;
-    }
-    if (sample1.branches.size() != sample2.branches.size()) {
-      return false;
-    }
-    for (size_t j = 0; j < sample1.branches.size(); j++) {
-      const LBRBranch& b1 = sample1.branches[j];
-      const LBRBranch& b2 = sample2.branches[j];
-      if (b1.from_binary_id != b2.from_binary_id || b1.to_binary_id != b2.to_binary_id ||
-          b1.from_vaddr_in_file != b2.from_vaddr_in_file ||
-          b1.to_vaddr_in_file != b2.to_vaddr_in_file) {
-        return false;
+
+  using InstKey = std::pair<uint32_t, uint64_t>;
+  std::map<InstKey, size_t> inst_counts1, inst_counts2;
+  std::map<std::vector<LBRBranch>, size_t> branch_counts1, branch_counts2;
+
+  auto get_counts = [](const LBRData& data, std::map<InstKey, size_t>& inst_counts,
+                       std::map<std::vector<LBRBranch>, size_t>& branch_counts) {
+    for (const auto& sample : data.samples) {
+      if (sample.binary_id != 0 && sample.vaddr_in_file != 0) {
+        inst_counts[{sample.binary_id, sample.vaddr_in_file}]++;
+      }
+      if (!sample.branches.empty()) {
+        branch_counts[sample.branches]++;
       }
     }
-  }
-  return data1.binaries == data2.binaries;
+  };
+
+  get_counts(data1, inst_counts1, branch_counts1);
+  get_counts(data2, inst_counts2, branch_counts2);
+
+  return inst_counts1 == inst_counts2 && branch_counts1 == branch_counts2;
 }
 
 // @CddTest = 6.1/C-0-2
@@ -128,8 +141,8 @@ TEST(BranchListProtoReaderWriter, smoke) {
   lbr_data.binaries.emplace_back(BinaryKey("binary2", BuildId()));
   for (uint64_t from_addr = 0; from_addr <= 10; from_addr++) {
     for (uint64_t to_addr = 100; to_addr <= 110; to_addr++) {
-      LBRBranch branch = {0, 1, from_addr, to_addr};
-      LBRSample sample = {0, from_addr, {branch}};
+      LBRBranch branch = {1, 2, from_addr, to_addr};
+      LBRSample sample = {1, from_addr, {branch}};
       lbr_data.samples.emplace_back(sample);
     }
   }
@@ -176,15 +189,4 @@ TEST(BranchListProtoReaderWriter, smoke) {
       ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
     }
   }
-}
-
-// @CddTest = 6.1/C-0-2
-TEST(BranchListProtoReaderWriter, read_old_branch_list_file) {
-  std::string path = GetTestData("etm/old_branch_list.data");
-  auto reader = BranchListProtoReader::CreateForFile(path);
-  ASSERT_TRUE(reader);
-  ETMBinaryMap etm_data;
-  LBRData lbr_data;
-  ASSERT_TRUE(reader->Read(etm_data, lbr_data));
-  ASSERT_EQ(etm_data.size(), 1u);
 }

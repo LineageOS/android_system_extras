@@ -34,7 +34,7 @@
 #include "command.h"
 #include "environment.h"
 #include "event_type.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 #include "workload.h"
 
 namespace simpleperf {

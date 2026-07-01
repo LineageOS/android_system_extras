@@ -21,7 +21,7 @@
 #include "command.h"
 #include "get_test_data.h"
 #include "test_util.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 using namespace simpleperf;
 
