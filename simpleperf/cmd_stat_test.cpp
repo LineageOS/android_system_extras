@@ -334,9 +334,25 @@ TEST(stat_cmd, interval_option_in_system_wide) {
 
 // @CddTest = 6.1/C-0-2
 TEST(stat_cmd, interval_only_values_option) {
-  ASSERT_TRUE(StatCmd()->Run({"--interval", "500", "--interval-only-values", "sleep", "2"}));
-  TEST_IN_ROOT(ASSERT_TRUE(
-      StatCmd()->Run({"-a", "--interval", "100", "--interval-only-values", "--duration", "0.3"})));
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  ASSERT_TRUE(StatCmd()->Run({"-p", pid, "--group", "page-faults:u", "--interval", "100",
+                              "--interval-only-values", "--duration", "0.3", "-o", tmp_file.path}));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  std::vector<std::string> lines = android::base::Split(s, "\n");
+  int count = 0;
+  for (const auto& line : lines) {
+    if (android::base::StartsWith(line, "Total test time:")) {
+      double duration;
+      if (sscanf(line.c_str(), "Total test time: %lf seconds", &duration) == 1) {
+        ASSERT_NEAR(duration, 0.1, 0.05);
+        count++;
+      }
+    }
+  }
+  ASSERT_GE(count, 2);
 }
 
 // @CddTest = 6.1/C-0-2
@@ -888,4 +904,20 @@ TEST_F(StatCmdSummariesTest, rate_comment) {
   ASSERT_EQ(*GetComment(1), "1.000 M/sec");
   ASSERT_EQ(*GetComment(2), "1.000 K/sec");
   ASSERT_EQ(*GetComment(3), "1.000 /sec");
+}
+
+TEST(stat_cmd, GetCounterKey) {
+  // Test that keys are unique for different CPUs even when tid is -1.
+  uint64_t key1 = GetCounterKey(0, -1);
+  uint64_t key2 = GetCounterKey(1, -1);
+  ASSERT_NE(key1, key2);
+
+  // Test that keys are unique for different tids on the same CPU.
+  uint64_t key3 = GetCounterKey(0, 100);
+  ASSERT_NE(key1, key3);
+
+  // Test that key incorporates both cpu and tid correctly.
+  // cpu is in high 32 bits, tid is in low 32 bits (zero-extended).
+  ASSERT_EQ(GetCounterKey(1, 2), 0x100000002ULL);
+  ASSERT_EQ(GetCounterKey(1, -1), 0x100000000ULL | 0xffffffffULL);
 }

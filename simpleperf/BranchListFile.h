@@ -173,7 +173,7 @@ struct ETMBinary {
 };
 
 using ETMBinaryMap = std::unordered_map<BinaryKey, ETMBinary, BinaryKeyHash>;
-bool ETMBinaryMapToString(const ETMBinaryMap& binary_map, std::string& s);
+bool ETMBinaryMapToString(ETMBinaryMap&& binary_map, std::string& s);
 bool StringToETMBinaryMap(const std::string& s, ETMBinaryMap& binary_map);
 
 // Convert ETM data into branch lists while recording.
@@ -210,7 +210,28 @@ struct LBRData {
   std::vector<BinaryKey> binaries;
 };
 
-bool LBRDataToString(const LBRData& data, std::string& s);
+enum class TraceSource {
+  UNKNOWN = 0,
+  ARM_ETE = 1,
+  ARM_BRBE = 2,
+  ARM_SPE = 3,
+  LBR = 4,
+};
+
+enum class AddrType {
+  FILE_VADDR = 0,
+  FILE_OFFSET = 1,
+};
+
+struct NativeBranchProfile {
+  TraceSource source = TraceSource::UNKNOWN;
+  AddrType addr_type = AddrType::FILE_VADDR;
+  ETMBinaryMap etm_data;
+  LBRData lbr_data;
+
+  static NativeBranchProfile FromETMBinaryMap(ETMBinaryMap&& etm_data);
+  static NativeBranchProfile FromLBRData(LBRData&& lbr_data);
+};
 
 namespace proto {
 class BranchList;
@@ -232,8 +253,7 @@ class BranchListProtoWriter {
       std::string* output_str, bool compress,
       size_t max_branches_per_message = kMaxBranchesPerMessage);
 
-  bool Write(const ETMBinaryMap& etm_data);
-  bool Write(const LBRData& lbr_data);
+  bool Write(const NativeBranchProfile& profile);
 
  private:
   BranchListProtoWriter(const std::string& output_filename, std::string* output_str, bool compress,
@@ -247,7 +267,9 @@ class BranchListProtoWriter {
   bool WriteHeader();
   bool WriteProtoProfile(proto::NativeBranchProfile& profile);
   bool WriteData(const void* data, size_t size);
-  void InitProfile(proto::NativeBranchProfile& profile, int source);
+  void InitProfile(proto::NativeBranchProfile& profile, TraceSource source);
+  bool WriteETM(const ETMBinaryMap& etm_data);
+  bool WriteLBR(const LBRData& lbr_data);
   uint32_t GetBinaryIdx(proto::NativeBranchProfile& profile, const BinaryKey& key,
                         DsoType dso_type);
   uint32_t AddBinaryToProfile(proto::NativeBranchProfile& profile, const BinaryKey& key,
@@ -260,13 +282,14 @@ class BranchListProtoWriter {
   std::string* output_str_;
   bool is_header_written_ = false;
   std::unordered_map<BinaryKey, uint32_t, BinaryKeyHash> binary_to_idx_;
+  AddrType addr_type_ = AddrType::FILE_VADDR;
 };
 
 class BranchListProtoReader {
  public:
   static std::unique_ptr<BranchListProtoReader> CreateForFile(const std::string& input_filename);
   static std::unique_ptr<BranchListProtoReader> CreateForString(const std::string& input_str);
-  bool Read(ETMBinaryMap& etm_data, LBRData& lbr_data);
+  bool Read(NativeBranchProfile& profile);
 
   // only for testing
   void CalculateMaxBranchesPerMessage() { calculate_max_branches_per_message_ = true; }
@@ -279,7 +302,7 @@ class BranchListProtoReader {
   bool AddETMBinary(const proto::ETMBinary& proto_binary, ETMBinaryMap& etm_data);
   void AddLBRData(const proto::LBRData& proto_lbr_data, LBRData& lbr_data);
   bool ReadProtoBranchListMessages(ETMBinaryMap& etm_data, LBRData& lbr_data);
-  bool ReadProtoProfileMessages(ETMBinaryMap& etm_data, LBRData& lbr_data);
+  bool ReadProtoProfileMessages(NativeBranchProfile& profile);
   bool ReadProtoProfile(uint32_t size, proto::NativeBranchProfile& profile);
   bool AddNativeBranchProfile(const proto::NativeBranchProfile& profile, ETMBinaryMap& etm_data,
                               LBRData& lbr_data);

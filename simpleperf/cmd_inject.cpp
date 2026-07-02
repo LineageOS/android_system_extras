@@ -568,16 +568,15 @@ class BranchListReader {
     if (!reader) {
       return false;
     }
-    ETMBinaryMap etm_data;
-    LBRData lbr_data;
-    if (!reader->Read(etm_data, lbr_data)) {
+    NativeBranchProfile profile;
+    if (!reader->Read(profile)) {
       return false;
     }
-    if (etm_binary_callback_ && !etm_data.empty()) {
-      ProcessETMData(etm_data);
+    if (etm_binary_callback_ && !profile.etm_data.empty()) {
+      ProcessETMData(profile.etm_data);
     }
-    if (lbr_data_callback_ && !lbr_data.samples.empty()) {
-      ProcessLBRData(lbr_data);
+    if (lbr_data_callback_ && !profile.lbr_data.samples.empty()) {
+      ProcessLBRData(profile.lbr_data);
     }
     return true;
   }
@@ -1030,17 +1029,17 @@ class BranchListMergedReader {
 };
 
 // Write branch lists to a protobuf file specified by branch_list.proto.
-static bool WriteBranchListFile(const std::string& output_filename, const ETMBinaryMap& etm_data,
-                                const LBRData& lbr_data, bool compress) {
+static bool WriteBranchListFile(const std::string& output_filename, ETMBinaryMap&& etm_data,
+                                LBRData&& lbr_data, bool compress) {
   auto writer = BranchListProtoWriter::CreateForFile(output_filename, compress);
   if (!writer) {
     return false;
   }
   if (!etm_data.empty()) {
-    return writer->Write(etm_data);
+    return writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_data)));
   }
   if (!lbr_data.samples.empty()) {
-    return writer->Write(lbr_data);
+    return writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_data)));
   }
   // Don't produce empty output file.
   LOG(INFO) << "Skip empty output file.";
@@ -1291,8 +1290,8 @@ class InjectCommand : public Command {
     if (!ReadPerfDataFiles(reader_callback)) {
       return false;
     }
-    return WriteBranchListFile(output_filename_, merger.GetETMData(), merger.GetLBRData(),
-                               compress_);
+    return WriteBranchListFile(output_filename_, std::move(merger.GetETMData()),
+                               std::move(merger.GetLBRData()), compress_);
   }
 
   bool ConvertBranchListToAutoFDO() {
@@ -1350,8 +1349,8 @@ class InjectCommand : public Command {
       return false;
     }
     // Step2: Write ETMBinary.
-    return WriteBranchListFile(output_filename_, merger->GetETMData(), merger->GetLBRData(),
-                               compress_);
+    return WriteBranchListFile(output_filename_, std::move(merger->GetETMData()),
+                               std::move(merger->GetLBRData()), compress_);
   }
 
   std::unique_ptr<RegEx> binary_name_regex_;
