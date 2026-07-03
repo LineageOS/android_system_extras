@@ -16,7 +16,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -34,7 +33,11 @@
 namespace simpleperf {
 
 constexpr size_t SafeStrlen(const char* s, const char* end) {
-  return std::find(s, end, '\0') - s;
+  const char* p = s;
+  while (p < end && *p != '\0') {
+    p++;
+  }
+  return p - s;
 }
 
 template <typename... Args>

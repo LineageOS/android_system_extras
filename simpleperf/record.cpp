@@ -1418,6 +1418,7 @@ bool DsoRecord::Parse(const perf_event_attr&, char* p, char* end) {
   MoveFromBinaryFormat(dso_id, p);
   MoveFromBinaryFormat(min_vaddr, p);
   size_t size = Align(SafeStrlen(p, end) + 1, 8);
+  CHECK_SIZE(p, end, size);
   dso_name = p;
   p += size;
   return p == end;
@@ -1458,6 +1459,7 @@ bool SymbolRecord::Parse(const perf_event_attr&, char* p, char* end) {
   MoveFromBinaryFormat(len, p);
   MoveFromBinaryFormat(dso_id, p);
   size_t size = Align(SafeStrlen(p, end) + 1, 8);
+  CHECK_SIZE(p, end, size);
   name = p;
   p += size;
   return p == end;
@@ -1787,7 +1789,8 @@ bool DebugRecord::Parse(const perf_event_attr&, char* p, char* end) {
   }
   CHECK_SIZE_U64(p, end, 1);
   MoveFromBinaryFormat(time, p);
-  if (memchr(p, '\0', end - p) == nullptr) {
+  size_t len = SafeStrlen(p, end);
+  if (len == static_cast<size_t>(end - p)) {
     return false;
   }
   s = p;
