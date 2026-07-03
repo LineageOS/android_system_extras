@@ -16,20 +16,22 @@
 
 //! Pack profiles into reports.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use macaddr::MacAddr6;
 use std::fs::{self, File, Permissions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
-use uuid::v1::{Context, Timestamp};
 use uuid::Uuid;
-use zip::write::FileOptions;
+use uuid::v1::{Context, Timestamp};
 use zip::CompressionMethod::Deflated;
 use zip::ZipWriter;
+use zip::write::FileOptions;
 
-use crate::config::{clear_processed_files, Config};
+use crate::config::Config;
 
 pub const NO_USAGE_SETTING: i32 = -1;
 
@@ -56,24 +58,88 @@ pub fn pack_report(
     fs::set_permissions(&report, Permissions::from_mode(0o644))?;
 
     let options = FileOptions::default().compression_method(Deflated);
-    let mut zip = ZipWriter::new(report_file);
+    let compressed_bytes_written = Arc::new(AtomicUsize::new(0));
+    let counting_writer =
+        CountingWriter { inner: report_file, count: compressed_bytes_written.clone() };
+    let mut zip = ZipWriter::new(counting_writer);
 
-    fs::read_dir(profile)?
+    let max_size_bytes = (config.max_report_size_mb * 1024 * 1024) as usize;
+    // 512 KB headroom protects against file overshoot during appending and leaves
+    // sufficient space for the ZIP's Central Directory index written at the end.
+    let headroom = 512 * 1024;
+
+    // Calculate the exact limit outside the loop to avoid redundant constant checks.
+    // If max_size_bytes is 0 (unlimited), we use usize::MAX.
+    let limit =
+        if max_size_bytes > 0 { max_size_bytes.saturating_sub(headroom) } else { usize::MAX };
+
+    let filter_oversized = |e: PathBuf| -> Option<(PathBuf, usize)> {
+        match std::fs::metadata(&e) {
+            Ok(metadata) => {
+                let file_size = metadata.len() as usize;
+                if file_size >= limit {
+                    log::warn!(
+                        "Profile {} is larger than the report size limit. Deleting.",
+                        e.display()
+                    );
+                    if let Err(err) = fs::remove_file(&e) {
+                        log::error!("Failed to delete oversized profile {}: {}", e.display(), err);
+                    }
+                    None
+                } else {
+                    Some((e, file_size))
+                }
+            }
+            Err(err) => {
+                log::error!("Failed to read metadata for profile {}: {}", e.display(), err);
+                None
+            }
+        }
+    };
+
+    let mut packaged_files = Vec::new();
+
+    let packaging_result = fs::read_dir(profile)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|e| e.is_file())
-        .try_for_each(|e| -> Result<()> {
+        .filter_map(filter_oversized)
+        .try_for_each(|(e, file_size)| -> Result<()> {
+            // Reached the limit for the CURRENT zip
+            if compressed_bytes_written.load(Ordering::Relaxed) + file_size >= limit {
+                return Err(anyhow!("LimitReached"));
+            }
+
             let filename = e
                 .file_name()
                 .and_then(|f| f.to_str())
                 .ok_or_else(|| anyhow!("Malformed profile path: {}", e.display()))?;
             zip.start_file(filename, options)?;
-            let mut f = File::open(e)?;
+            let mut f = File::open(&e)?;
             let mut buffer = Vec::new();
             f.read_to_end(&mut buffer)?;
             zip.write_all(&buffer)?;
+            packaged_files.push(e);
             Ok(())
-        })?;
+        });
+
+    match packaging_result {
+        Ok(_) => {}
+        Err(err) if err.to_string() == "LimitReached" => {
+            log::info!("Report reached max size limit, stopping package.");
+        }
+        Err(err) => return Err(err),
+    }
+
+    // Abort if no valid profiles were packaged (e.g., all were oversized and deleted)
+    if packaged_files.is_empty() {
+        log::info!("No profiles to package. Aborting report generation.");
+        // Drop the zip writer to release the file handle
+        drop(zip);
+        // Clean up the empty report file
+        fs::remove_file(&report).ok();
+        return Err(anyhow!("No valid profiles to package"));
+    }
 
     if usage_setting != NO_USAGE_SETTING {
         zip.start_file("usage_setting.txt", options)?;
@@ -81,7 +147,11 @@ pub fn pack_report(
         zip.write_all(b"\n")?;
     }
     zip.finish()?;
-    clear_processed_files()?;
+
+    // Delete packaged files
+    for path in packaged_files {
+        fs::remove_file(path)?;
+    }
 
     Ok(report_filename)
 }
@@ -103,4 +173,147 @@ pub fn get_report_ts(filename: &str) -> Result<SystemTime> {
         .ok_or_else(|| anyhow!("filename is not a valid V1 UUID."))?
         .to_unix();
     Ok(SystemTime::UNIX_EPOCH + Duration::new(uuid_ts.0, uuid_ts.1))
+}
+
+struct CountingWriter<W: Write> {
+    inner: W,
+    count: Arc<AtomicUsize>,
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let res = self.inner.write(buf);
+        if let Ok(n) = res {
+            self.count.fetch_add(n, Ordering::Relaxed);
+        }
+        res
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Write + Seek> Seek for CountingWriter<W> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use macaddr::MacAddr6;
+    use rand::Rng;
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::time::Duration;
+
+    struct TestEnv {
+        temp_dir: PathBuf,
+        profile_dir: PathBuf,
+        report_dir: PathBuf,
+        file1_path: PathBuf,
+        file2_path: PathBuf,
+    }
+
+    impl TestEnv {
+        fn new(name: &str, file_size_kb: usize) -> Self {
+            let temp_dir = std::env::temp_dir().join(name);
+            fs::remove_dir_all(&temp_dir).ok();
+
+            let profile_dir = temp_dir.join("profile");
+            let report_dir = temp_dir.join("report");
+            fs::create_dir_all(&profile_dir).unwrap();
+            fs::create_dir_all(&report_dir).unwrap();
+
+            let file1_path = profile_dir.join("file1.txt");
+            let file2_path = profile_dir.join("file2.txt");
+
+            for path in [&file1_path, &file2_path] {
+                let mut f = File::create(path).unwrap();
+                let mut data = vec![0u8; file_size_kb * 1024];
+                rand::thread_rng().fill(&mut data[..]);
+                f.write_all(&data).unwrap();
+            }
+
+            Self { temp_dir, profile_dir, report_dir, file1_path, file2_path }
+        }
+
+        fn try_pack(&self, max_report_size_mb: u64) -> Result<PathBuf> {
+            let config = Config {
+                version: 1,
+                node_id: MacAddr6::nil(),
+                build_fingerprint: "test".to_string(),
+                collection_interval: Duration::from_secs(600),
+                binary_filter: "".to_string(),
+                max_trace_limit_mb: 10,
+                max_report_size_mb,
+                kernel_release: "".to_string(),
+            };
+
+            let report_filename =
+                pack_report(&self.profile_dir, &self.report_dir, &config, NO_USAGE_SETTING)?;
+            Ok(self.report_dir.join(report_filename).with_extension("zip"))
+        }
+
+        fn pack(&self, max_report_size_mb: u64) -> PathBuf {
+            self.try_pack(max_report_size_mb).unwrap()
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.temp_dir).ok();
+        }
+    }
+
+    #[test]
+    fn test_pack_report_size_limit() {
+        let env = TestEnv::new("profcollect_test_limit", 300);
+        let report_path = env.pack(1);
+        assert!(report_path.exists());
+
+        let mut remaining_files = 0;
+        if env.file1_path.exists() {
+            remaining_files += 1;
+        }
+        if env.file2_path.exists() {
+            remaining_files += 1;
+        }
+        assert_eq!(remaining_files, 1);
+    }
+
+    #[test]
+    fn test_pack_report_oversized_profile() {
+        let env = TestEnv::new("profcollect_test_oversized", 600);
+        let result = env.try_pack(1);
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().to_string(), "No valid profiles to package");
+
+        assert!(!env.file1_path.exists());
+        assert!(!env.file2_path.exists());
+        assert_eq!(fs::read_dir(&env.report_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn test_pack_report_within_limit() {
+        let env = TestEnv::new("profcollect_test_within", 100);
+        let report_path = env.pack(1);
+        assert!(report_path.exists());
+
+        assert!(!env.file1_path.exists());
+        assert!(!env.file2_path.exists());
+    }
+
+    #[test]
+    fn test_pack_report_unlimited_size() {
+        let env = TestEnv::new("profcollect_test_unlimited", 600);
+        let report_path = env.pack(0);
+        assert!(report_path.exists());
+
+        assert!(!env.file1_path.exists());
+        assert!(!env.file2_path.exists());
+    }
 }
