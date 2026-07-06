@@ -16,6 +16,11 @@
 
 #include "system_utils.h"
 
+#if defined(__linux__)
+#include <string.h>
+#include <sys/capability.h>
+#endif
+
 #include <unistd.h>
 
 #include <array>
@@ -39,6 +44,7 @@ constexpr std::array<LogMapping, 6> log_severity_map = {{
     {"error", android::base::ERROR},
     {"fatal", android::base::FATAL},
 }};
+
 }  // namespace
 
 bool GetLogSeverity(std::string_view name, android::base::LogSeverity* severity) {
@@ -73,6 +79,32 @@ bool IsRoot() {
 #endif
   }
   return is_root == 1;
+}
+
+bool HasSystemWideRecordingAbility() {
+  static int has_ability = -1;
+  if (has_ability == -1) {
+    has_ability = 0;
+#if defined(__linux__)
+    __user_cap_header_struct header;
+    memset(&header, 0, sizeof(header));
+    header.version = _LINUX_CAPABILITY_VERSION_3;
+    header.pid = 0;
+
+    __user_cap_data_struct data[2];
+    memset(data, 0, sizeof(data));
+
+    if (capget(&header, data) == 0) {
+      uint64_t effective = (static_cast<uint64_t>(data[1].effective) << 32) | data[0].effective;
+      uint64_t cap_perfmon_mask = 1ULL << 38;
+      uint64_t cap_sys_admin_mask = 1ULL << 21;
+      if ((effective & cap_perfmon_mask) != 0 || (effective & cap_sys_admin_mask) != 0) {
+        has_ability = 1;
+      }
+    }
+#endif
+  }
+  return has_ability == 1;
 }
 
 size_t GetPageSize() {

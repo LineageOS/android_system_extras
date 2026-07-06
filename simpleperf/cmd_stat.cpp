@@ -1006,8 +1006,8 @@ bool StatCommand::ParseOptions(const std::vector<std::string>& args,
                   "used at the same time.";
     return false;
   }
-  if (system_wide_collection_ && !IsRoot()) {
-    LOG(ERROR) << "System wide profiling needs root privilege.";
+  if (system_wide_collection_ && !HasSystemWideRecordingAbility()) {
+    LOG(ERROR) << "System wide profiling needs CAP_PERFMON/CAP_SYS_ADMIN capability.";
     return false;
   }
   if (monitor_new_thread_) {
