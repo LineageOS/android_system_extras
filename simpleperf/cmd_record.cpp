@@ -666,8 +666,7 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
     return false;
   }
   if (!add_counters_.empty()) {
-    if (auto version = GetKernelVersion();
-        child_inherit_ && !(version && version.value() >= std::make_pair(6, 12))) {
+    if (child_inherit_ && !IsSampleReadSupportedWithThreadInherit()) {
       LOG(ERROR) << "--no-inherit is needed when using --add-counter on kernels <6.12.";
       return false;
     }
@@ -1461,8 +1460,8 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     return false;
   }
 
-  if (system_wide_collection_ && !IsRoot()) {
-    LOG(ERROR) << "System wide profiling needs root privilege.";
+  if (system_wide_collection_ && !HasSystemWideRecordingAbility()) {
+    LOG(ERROR) << "System wide profiling needs CAP_PERFMON/CAP_SYS_ADMIN capability.";
     return false;
   }
 

@@ -20,6 +20,7 @@
 #include "utils/file_io_utils.h"
 #include "utils/memory_utils.h"
 #include "utils/string_utils.h"
+#include "utils/system_utils.h"
 
 #include <gtest/gtest.h>
 
@@ -168,4 +169,16 @@ TEST(utils, BitsToString) {
 
   // Verifies correct behavior for a longer sequence.
   ASSERT_EQ(BitsToString({true, false, true, false, true}), "0b10101");
+}
+
+TEST(utils, HasSystemWideRecordingAbility) {
+#if defined(__linux__)
+  if (IsRoot()) {
+    ASSERT_TRUE(HasSystemWideRecordingAbility());
+  } else {
+    ASSERT_FALSE(HasSystemWideRecordingAbility());
+  }
+#else
+  ASSERT_FALSE(HasSystemWideRecordingAbility());
+#endif
 }
