@@ -265,6 +265,7 @@ bool IsHardwareEventSupported();
 bool IsSwitchRecordSupported();
 bool IsKernelEventSupported();
 bool IsKernelSupportVgRegister();
+bool IsSampleReadSupportedWithThreadInherit();
 
 }  // namespace simpleperf
 

@@ -675,6 +675,10 @@ bool StatCommand::Run(const std::vector<std::string>& args) {
     }
   }
   if (HasIntervalEvent()) {
+    if (child_inherit_ && !IsSampleReadSupportedWithThreadInherit()) {
+      LOG(ERROR) << "--no-inherit is needed when using event-based interval on kernels <6.12.";
+      return false;
+    }
     if (!SetIntervalEvent()) {
       return false;
     }
@@ -1012,7 +1016,8 @@ bool StatCommand::ParseOptions(const std::vector<std::string>& args,
   }
   if (monitor_new_thread_) {
     if (!report_per_thread_ || child_inherit_) {
-      LOG(ERROR) << "--monitor-new-thread should be used with --per-thread and --no-inherit";
+      LOG(ERROR) << "--monitor-new-thread should be used with --per-thread and --no-inherit "
+                 << "to prevent double counting event count for new threads.";
       return false;
     }
   }

@@ -200,6 +200,13 @@ bool IsKernelSupportVgRegister() {
   return version && version.value() >= std::make_pair(6, 1);
 }
 
+bool IsSampleReadSupportedWithThreadInherit() {
+  // Support for PERF_SAMPLE_READ with inherit was introduced in kernel 6.12
+  // by commit 7e8b255650fcfa1d05a57e4093d8405e6d8dd488 ("Support PERF_SAMPLE_READ with inherit").
+  auto version = GetKernelVersion();
+  return version && version.value() >= std::make_pair(6, 12);
+}
+
 static bool IsKernelUsingContiguousAuxBuffer() {
   // Old kernels allocates contiguous pages for AUX buffer. This is changed by kernel patch
   // "perf/aux: Allocate non-contiguous AUX pages by default". The patch is available on Android

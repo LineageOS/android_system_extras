@@ -210,9 +210,15 @@ TEST(stat_cmd, interval_event_option) {
 
   TemporaryFile tmp_file;
   std::string pid = std::to_string(getpid());
-  bool result =
-      StatCmd()->Run({"-p", pid, "--group", "page-faults:u,context-switches:u", "--interval",
-                      "page-faults:u:50", "--duration", "0.2", "-o", tmp_file.path});
+  std::vector<std::string> args = {"-p",         pid,
+                                   "--group",    "page-faults:u,context-switches:u",
+                                   "--interval", "page-faults:u:50",
+                                   "--duration", "0.2",
+                                   "-o",         tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  bool result = StatCmd()->Run(args);
 
   stop_thread = true;
   busy_thread.join();
@@ -237,8 +243,13 @@ TEST(stat_cmd, interval_event_option_with_e) {
   TemporaryFile tmp_file;
   std::string pid = std::to_string(getpid());
   // -e context-switches:u is used, page-faults:u:100 should be added to the group.
-  ASSERT_TRUE(StatCmd()->Run({"-p", pid, "-e", "context-switches:u", "--interval",
-                              "page-faults:u:100", "--duration", "0.1", "-o", tmp_file.path}));
+  std::vector<std::string> args = {
+      "-p",         pid,   "-e", "context-switches:u", "--interval", "page-faults:u:100",
+      "--duration", "0.1", "-o", tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  ASSERT_TRUE(StatCmd()->Run(args));
 
   std::string s;
   ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
@@ -251,8 +262,12 @@ TEST(stat_cmd, interval_event_option_only) {
   TemporaryFile tmp_file;
   std::string pid = std::to_string(getpid());
   // No -e or --group, should only monitor interval event.
-  ASSERT_TRUE(StatCmd()->Run(
-      {"-p", pid, "--interval", "page-faults:u:100", "--duration", "0.1", "-o", tmp_file.path}));
+  std::vector<std::string> args = {"-p",         pid,   "--interval", "page-faults:u:100",
+                                   "--duration", "0.1", "-o",         tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  ASSERT_TRUE(StatCmd()->Run(args));
 
   std::string s;
   ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
@@ -265,9 +280,21 @@ TEST(stat_cmd, interval_event_option_only) {
 TEST(stat_cmd, interval_event_option_with_per_thread) {
   TemporaryFile tmp_file;
   std::string pid = std::to_string(getpid());
-  ASSERT_TRUE(StatCmd()->Run({"-p", pid, "--per-thread", "--group",
-                              "page-faults:u,context-switches:u", "--interval", "page-faults:u:100",
-                              "--duration", "0.1", "-o", tmp_file.path}));
+  std::vector<std::string> args = {"-p",
+                                   pid,
+                                   "--per-thread",
+                                   "--group",
+                                   "page-faults:u,context-switches:u",
+                                   "--interval",
+                                   "page-faults:u:100",
+                                   "--duration",
+                                   "0.1",
+                                   "-o",
+                                   tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  ASSERT_TRUE(StatCmd()->Run(args));
 
   std::string s;
   ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
