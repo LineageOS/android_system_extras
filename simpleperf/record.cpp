@@ -1159,7 +1159,8 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
         (data->aux_type == AUX_TYPE_SPE && data->version == 1))) {
     return false;
   }
-  for (uint32_t i = 0; i < data->nr_cpu; ++i) {
+  uint32_t nr_cpu = data->nr_cpu;
+  while (nr_cpu > 0) {
     CHECK_SIZE(p, end, sizeof(uint64_t));
     uint64_t magic = *reinterpret_cast<uint64_t*>(p);
     if (magic == MAGIC_ETM4) {
@@ -1192,6 +1193,7 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
     } else {
       return false;
     }
+    nr_cpu--;
   }
   return p == end;
 }
@@ -1259,7 +1261,8 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
   indent++;
   uint64_t* info = data->info;
 
-  for (int i = 0; i < data->nr_cpu; i++) {
+  uint32_t nr_cpu = data->nr_cpu;
+  while (nr_cpu > 0) {
     if (info[0] == MAGIC_ETM4) {
       ETM4Info<0>& e = *reinterpret_cast<ETM4Info<0>*>(info);
       PrintIndented(indent, "magic 0x{:x}\n", e.magic);
@@ -1299,6 +1302,7 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "enabled 0x{:x}\n", e.enabled);
       info = reinterpret_cast<uint64_t*>(&e + 1);
     }
+    nr_cpu--;
   }
 }
 

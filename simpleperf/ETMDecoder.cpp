@@ -702,7 +702,8 @@ class ETMDecoderImpl : public ETMDecoder {
   void CreateDecodeTree(const AuxTraceInfoRecord& auxtrace_info) {
     uint8_t trace_id = 0;
     uint64_t* info = auxtrace_info.data->info;
-    for (int i = 0; i < auxtrace_info.data->nr_cpu; i++) {
+    uint32_t nr_cpu = auxtrace_info.data->nr_cpu;
+    while (nr_cpu > 0) {
       if (info[0] == AuxTraceInfoRecord::MAGIC_ETM4) {
         auto& etm4 = *reinterpret_cast<AuxTraceInfoRecord::ETM4Info<0>*>(info);
         ocsd_etmv4_cfg cfg;
@@ -742,6 +743,7 @@ class ETMDecoderImpl : public ETMDecoder {
       auto result = packet_sinks_.emplace(trace_id, trace_id);
       CHECK(result.second);
       decode_tree_.AttachPacketSink(trace_id, result.first->second);
+      nr_cpu--;
     }
   }
 
