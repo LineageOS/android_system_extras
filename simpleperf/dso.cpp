@@ -671,7 +671,7 @@ class ElfDso : public Dso {
     // vaddr_in_file.
     return ip - map_start + map_pgoff - file_offset_of_min_vaddr + min_vaddr;
   }
-  uint64_t FileOffsetToVaddrInFile(uint64_t offset) override {
+  std::optional<uint64_t> FileOffsetToVaddrInFile(uint64_t offset) override {
     if (type_ == DSO_DEX_FILE) {
       return dex_file_dso_->FileOffsetToVaddrInFile(offset);
     }
@@ -679,11 +679,10 @@ class ElfDso : public Dso {
     uint64_t file_offset_of_min_vaddr;
     GetMinExecutableVaddr(&min_vaddr, &file_offset_of_min_vaddr);
     if (file_offset_of_min_vaddr == uninitialized_value) {
-      return offset;
+      return std::nullopt;
     }
     if (offset < file_offset_of_min_vaddr) {
-      // Return 0 as an invalid file_vaddr.
-      return 0;
+      return std::nullopt;
     }
     return offset - file_offset_of_min_vaddr + min_vaddr;
   }
@@ -773,11 +772,11 @@ class KernelDso : public Dso {
     return std::nullopt;
   }
 
-  uint64_t FileOffsetToVaddrInFile(uint64_t offset) override {
+  std::optional<uint64_t> FileOffsetToVaddrInFile(uint64_t offset) override {
     if (GetKernelStartOffset() != 0 && GetKernelStartAddr() != 0) {
       return offset - GetKernelStartOffset() + GetKernelStartAddr();
     }
-    return offset;
+    return std::nullopt;
   }
 
  protected:
@@ -983,21 +982,21 @@ std::optional<uint64_t> KernelModuleDso::IpToFileOffset(uint64_t ip, uint64_t ma
   return std::nullopt;
 }
 
-uint64_t KernelModuleDso::FileOffsetToVaddrInFile(uint64_t offset) {
+std::optional<uint64_t> KernelModuleDso::FileOffsetToVaddrInFile(uint64_t offset) {
   if (!min_vaddr_) {
     CalculateMinVaddr();
   }
   if (min_vaddr_.value() == 0) {
-    return offset;
+    return std::nullopt;
   }
   if (!LoadTextSection()) {
-    return offset;
+    return std::nullopt;
   }
   if (offset >= text_section_->file_offset &&
       offset < text_section_->file_offset + text_section_->size) {
     return offset - text_section_->file_offset + text_section_->vaddr;
   }
-  return offset;
+  return std::nullopt;
 }
 
 void KernelModuleDso::FindDebugFilePath(BuildId& build_id) {

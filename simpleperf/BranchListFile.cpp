@@ -336,10 +336,10 @@ NativeBranchProfile NativeBranchProfile::FromETMBinaryMap(ETMBinaryMap&& etm_dat
   return profile;
 }
 
-NativeBranchProfile NativeBranchProfile::FromLBRData(LBRData&& lbr_data) {
+NativeBranchProfile NativeBranchProfile::FromLBRData(LBRData&& lbr_data, AddrType addr_type) {
   NativeBranchProfile profile;
   profile.source = TraceSource::LBR;
-  profile.addr_type = AddrType::FILE_VADDR;
+  profile.addr_type = addr_type;
   profile.lbr_data = std::move(lbr_data);
   return profile;
 }
@@ -508,7 +508,7 @@ bool BranchListProtoWriter::WriteLBR(const LBRData& lbr_data) {
     proto::InstructionSamples* proto_instr_samples = profile.add_instruction_samples();
     auto* proto_instr = proto_instr_samples->add_instructions();
     proto_instr->set_binary_idx(sample.binary_id);
-    proto_instr->set_addr(sample.vaddr_in_file);
+    proto_instr->set_addr(sample.addr_in_file);
     proto_instr->set_execution_count(1);
 
     proto::BranchEdges proto_branch_edges;
@@ -519,9 +519,9 @@ bool BranchListProtoWriter::WriteLBR(const LBRData& lbr_data) {
       }
       auto* proto_edge = proto_branch_edges.add_edges();
       proto_edge->set_from_binary_idx(branch.from_binary_id);
-      proto_edge->set_from_addr(branch.from_vaddr_in_file);
+      proto_edge->set_from_addr(branch.from_addr_in_file);
       proto_edge->set_to_binary_idx(branch.to_binary_id);
-      proto_edge->set_to_addr(branch.to_vaddr_in_file);
+      proto_edge->set_to_addr(branch.to_addr_in_file);
       proto_edge->set_execution_count(1);
     }
     if (proto_branch_edges.edges_size() > 0) {
@@ -863,7 +863,7 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
         }
         LBRSample sample;
         sample.binary_id = binary_map[proto_instr.binary_idx()];
-        sample.vaddr_in_file = proto_instr.addr();
+        sample.addr_in_file = proto_instr.addr();
         uint64_t count = proto_instr.execution_count();
         for (size_t c = 0; c < count; ++c) {
           lbr_data.samples.push_back(sample);
@@ -883,8 +883,8 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
         LBRBranch branch;
         branch.from_binary_id = binary_map[proto_edge.from_binary_idx()];
         branch.to_binary_id = binary_map[proto_edge.to_binary_idx()];
-        branch.from_vaddr_in_file = proto_edge.from_addr();
-        branch.to_vaddr_in_file = proto_edge.to_addr();
+        branch.from_addr_in_file = proto_edge.from_addr();
+        branch.to_addr_in_file = proto_edge.to_addr();
         sample.branches.push_back(branch);
       }
 
@@ -942,15 +942,15 @@ void BranchListProtoReader::AddLBRData(const proto::LBRData& proto_lbr_data, LBR
     lbr_data.samples.resize(lbr_data.samples.size() + 1);
     LBRSample& sample = lbr_data.samples.back();
     sample.binary_id = proto_sample.binary_id();
-    sample.vaddr_in_file = proto_sample.vaddr_in_file();
+    sample.addr_in_file = proto_sample.vaddr_in_file();
     sample.branches.resize(proto_sample.branches_size());
     for (size_t j = 0; j < proto_sample.branches_size(); ++j) {
       const auto& proto_branch = proto_sample.branches(j);
       LBRBranch& branch = sample.branches[j];
       branch.from_binary_id = proto_branch.from_binary_id();
       branch.to_binary_id = proto_branch.to_binary_id();
-      branch.from_vaddr_in_file = proto_branch.from_vaddr_in_file();
-      branch.to_vaddr_in_file = proto_branch.to_vaddr_in_file();
+      branch.from_addr_in_file = proto_branch.from_vaddr_in_file();
+      branch.to_addr_in_file = proto_branch.to_vaddr_in_file();
     }
   }
   for (size_t i = 0; i < proto_lbr_data.binaries_size(); ++i) {
@@ -1098,16 +1098,16 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
     for (size_t i = 0; i < lbr_data.samples.size(); ++i) {
       const auto& sample = lbr_data.samples[i];
       PrintIndented(base_indent + 1, "sample[{}].binary_id: {}\n", i, sample.binary_id);
-      PrintIndented(base_indent + 1, "sample[{}].vaddr_in_file: 0x{:x}\n", i, sample.vaddr_in_file);
+      PrintIndented(base_indent + 1, "sample[{}].addr_in_file: 0x{:x}\n", i, sample.addr_in_file);
       PrintIndented(base_indent + 1, "sample[{}].branches:\n", i);
       for (size_t j = 0; j < sample.branches.size(); ++j) {
         const auto& branch = sample.branches[j];
         PrintIndented(base_indent + 2, "branch[{}].from_binary_id: {}\n", j, branch.from_binary_id);
-        PrintIndented(base_indent + 2, "branch[{}].from_vaddr_in_file: 0x{:x}\n", j,
-                      branch.from_vaddr_in_file);
+        PrintIndented(base_indent + 2, "branch[{}].from_addr_in_file: 0x{:x}\n", j,
+                      branch.from_addr_in_file);
         PrintIndented(base_indent + 2, "branch[{}].to_binary_id: {}\n", j, branch.to_binary_id);
-        PrintIndented(base_indent + 2, "branch[{}].to_vaddr_in_file: 0x{:x}\n", j,
-                      branch.to_vaddr_in_file);
+        PrintIndented(base_indent + 2, "branch[{}].to_addr_in_file: 0x{:x}\n", j,
+                      branch.to_addr_in_file);
       }
     }
   }

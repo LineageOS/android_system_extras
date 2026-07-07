@@ -271,6 +271,56 @@ TEST(cmd_inject, merge_mismatched_branch_list_files) {
 }
 
 // @CddTest = 6.1/C-0-2
+TEST(cmd_inject, merge_mismatched_lbr_branch_list_files) {
+  // Create file 1 with FILE_VADDR LBR data.
+  TemporaryFile tmpfile1;
+  close(tmpfile1.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile1.path, false);
+    ASSERT_TRUE(writer);
+    LBRData lbr_data;
+    lbr_data.binaries.emplace_back(BinaryKey("binary1", BuildId("12345678")));
+    lbr_data.samples.push_back({1, 0x1000, {}});
+    ASSERT_TRUE(
+        writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_data), AddrType::FILE_VADDR)));
+  }
+
+  // Create file 2 with FILE_OFFSET LBR data.
+  TemporaryFile tmpfile2;
+  close(tmpfile2.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile2.path, false);
+    ASSERT_TRUE(writer);
+    LBRData lbr_data;
+    lbr_data.binaries.emplace_back(BinaryKey("binary2", BuildId("87654321")));
+    lbr_data.samples.push_back({1, 0x2000, {}});
+    ASSERT_TRUE(writer->Write(
+        NativeBranchProfile::FromLBRData(std::move(lbr_data), AddrType::FILE_OFFSET)));
+  }
+
+  // Merge them. It should succeed (non-fatal) but one of them should be dropped.
+  // Force jobs=1 to make it deterministic (tmpfile1 merged, tmpfile2 dropped).
+  TemporaryFile output_file;
+  close(output_file.release());
+  ASSERT_TRUE(RunInjectCmd({"-i", std::string(tmpfile1.path) + "," + tmpfile2.path, "--output",
+                            "branch-list", "-o", output_file.path, "-j", "1"}));
+
+  // Read back and verify.
+  auto reader = BranchListProtoReader::CreateForFile(output_file.path);
+  ASSERT_TRUE(reader);
+  NativeBranchProfile profile;
+  ASSERT_TRUE(reader->Read(profile));
+
+  auto it1 = std::find(profile.lbr_data.binaries.begin(), profile.lbr_data.binaries.end(),
+                       BinaryKey("binary1", BuildId("12345678")));
+  auto it2 = std::find(profile.lbr_data.binaries.begin(), profile.lbr_data.binaries.end(),
+                       BinaryKey("binary2", BuildId("87654321")));
+
+  ASSERT_NE(it1, profile.lbr_data.binaries.end());
+  ASSERT_EQ(it2, profile.lbr_data.binaries.end());
+}
+
+// @CddTest = 6.1/C-0-2
 TEST(cmd_inject, report_warning_when_overflow) {
   android::base::CapturedStderr capture;
   std::vector<std::unique_ptr<TemporaryFile>> branch_list_files;
