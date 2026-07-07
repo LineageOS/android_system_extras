@@ -678,17 +678,9 @@ class ETMBranchListToAutoFDOConverter {
       autofdo_binary->AddInstrRange(range);
     };
 
-    ETMBranchMap branch_map = binary.GetOrderedBranchMap();
-    if (addr_type == AddrType::FILE_OFFSET) {
-      ETMBranchMap converted_branch_map;
-      for (auto& p : branch_map) {
-        uint64_t vaddr = ConvertBranchAddr(dso.get(), p.first);
-        converted_branch_map[vaddr] = std::move(p.second);
-      }
-      branch_map = std::move(converted_branch_map);
-    }
-
-    auto result = ConvertETMBranchMapToInstrRanges(dso.get(), branch_map, process_instr_range);
+    auto result =
+        ConvertETMBranchMapToInstrRanges(dso.get(), binary.GetOrderedBranchMap(),
+                                         addr_type == AddrType::FILE_OFFSET, process_instr_range);
     if (!result.has_value()) {
       LOG(WARNING) << "failed to build instr ranges for binary " << dso->Path() << ": "
                    << result.error();
@@ -705,26 +697,6 @@ class ETMBranchListToAutoFDOConverter {
     BuildId build_id;
     return GetBuildIdFromDsoPath(dso->GetDebugFilePath(), &build_id) &&
            build_id == expected_build_id;
-  }
-
-  uint64_t ConvertBranchAddr(Dso* dso, uint64_t addr) {
-    uint64_t ip = addr & ~1ULL;
-    bool is_thumb = addr & 1;
-    if (dso->type() == DSO_KERNEL_MODULE) {
-      auto module_dso = static_cast<KernelModuleDso*>(dso);
-      if (ip >= module_dso->GetMemoryStart() && ip < module_dso->GetMemoryEnd()) {
-        uint64_t vaddr = module_dso->IpToVaddrInFile(ip, module_dso->GetMemoryStart(), 0);
-        if (is_thumb) {
-          vaddr |= 1;
-        }
-        return vaddr;
-      }
-    }
-    uint64_t vaddr = dso->FileOffsetToVaddrInFile(ip);
-    if (is_thumb) {
-      vaddr |= 1;
-    }
-    return vaddr;
   }
 };
 
