@@ -84,7 +84,6 @@ rust_test {
         "librustutils",
         "libserde",
         "libserde_json",
-        "libtempfile",
         "libuuid",
         "libzip",
         "profcollectd_aidl_interface-rust",

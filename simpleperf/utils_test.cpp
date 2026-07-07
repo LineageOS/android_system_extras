@@ -22,6 +22,10 @@
 #include "utils/string_utils.h"
 #include "utils/system_utils.h"
 
+#if defined(__ANDROID__)
+#include "utils/app_utils.h"
+#endif
+
 #include <gtest/gtest.h>
 
 #include <android-base/file.h>
@@ -182,3 +186,40 @@ TEST(utils, HasSystemWideRecordingAbility) {
   ASSERT_FALSE(HasSystemWideRecordingAbility());
 #endif
 }
+
+#if defined(__ANDROID__)
+TEST(utils, GetAppInfo) {
+  TemporaryFile tf;
+  ASSERT_TRUE(android::base::WriteStringToFile(
+      "com.test.debuggable 10001 1 /data/user/0/com.test.debuggable gp none 0 1\n"
+      "com.test.profileable_shell 10002 0 /data/user/0/com.test.profileable_shell gp none 1 1\n"
+      "com.test.profileable_platform 10003 0 /data/user/0/com.test.profileable_platform gp none 0 "
+      "1 1\n"
+      "com.test.non_profileable 10004 0 /data/user/0/com.test.non_profileable gp none 0 1 0\n"
+      "com.test.old_format 10005 0 /data/user/0/com.test.old_format gp none\n",
+      tf.path));
+
+  AppInfo info;
+  ASSERT_TRUE(GetAppInfo("com.test.debuggable", &info, tf.path));
+  ASSERT_EQ(info.app_id, 10001U);
+  ASSERT_FALSE(info.profileable);
+
+  ASSERT_TRUE(GetAppInfo("com.test.profileable_shell", &info, tf.path));
+  ASSERT_EQ(info.app_id, 10002U);
+  ASSERT_FALSE(info.profileable);
+
+  ASSERT_TRUE(GetAppInfo("com.test.profileable_platform", &info, tf.path));
+  ASSERT_EQ(info.app_id, 10003U);
+  ASSERT_TRUE(info.profileable);
+
+  ASSERT_TRUE(GetAppInfo("com.test.non_profileable", &info, tf.path));
+  ASSERT_EQ(info.app_id, 10004U);
+  ASSERT_FALSE(info.profileable);
+
+  ASSERT_TRUE(GetAppInfo("com.test.old_format", &info, tf.path));
+  ASSERT_EQ(info.app_id, 10005U);
+  ASSERT_FALSE(info.profileable);
+
+  ASSERT_FALSE(GetAppInfo("com.test.non_existent", &info, tf.path));
+}
+#endif  // defined(__ANDROID__)
