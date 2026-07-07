@@ -643,7 +643,18 @@ class BranchListParser : public PacketCallback {
         return;
       }
       data.branch.dso = map->dso;
-      data.branch.addr = map->GetVaddrInFile(data.addr);
+      auto offset = map->GetFileOffset(data.addr);
+      if (offset.has_value()) {
+        data.branch.addr = offset.value();
+      } else if (map->dso->type() == DSO_KERNEL || map->dso->type() == DSO_KERNEL_MODULE) {
+        // If we can't convert kernel/module IP to file offset (e.g. because vmlinux or kernel
+        // module files are not available at this moment), we use raw IP address. They will be
+        // converted during injection when vmlinux and kernel module files are available.
+        data.branch.addr = data.addr;
+      } else {
+        data.invalid_branch = true;
+        return;
+      }
       if (data.isa == 1) {  // thumb instruction, mark it in bit 0.
         data.branch.addr |= 1;
       }

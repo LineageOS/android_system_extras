@@ -66,6 +66,13 @@ struct MapEntry {
     }
     return 0;
   }
+
+  std::optional<uint64_t> GetFileOffset(uint64_t addr) const {
+    if (Contains(addr)) {
+      return dso->IpToFileOffset(addr, start_addr, pgoff);
+    }
+    return std::nullopt;
+  }
 };
 
 struct MapSet {
