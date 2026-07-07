@@ -150,47 +150,65 @@ TEST(BranchListProtoReaderWriter, smoke) {
   TemporaryFile tmpfile;
   close(tmpfile.fd);
   for (size_t max_branches_per_message : {100}) {
-    // for (size_t max_branches_per_message : {100, 100000000}) {
-    for (bool compress : {false, true}) {
-      auto writer =
-          BranchListProtoWriter::CreateForFile(tmpfile.path, compress, max_branches_per_message);
-      ASSERT_TRUE(writer);
-      ETMBinaryMap etm_copy = etm_data;
-      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy))));
-      LBRData lbr_copy = lbr_data;
-      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
-      writer = nullptr;
-      auto reader = BranchListProtoReader::CreateForFile(tmpfile.path);
-      ASSERT_TRUE(reader);
-      reader->CalculateMaxBranchesPerMessage();
-      NativeBranchProfile read_profile;
-      ASSERT_TRUE(reader->Read(read_profile));
-      ASSERT_EQ(read_profile.addr_type, AddrType::FILE_VADDR);
-      ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
-      ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
-      ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
+    for (AddrType addr_type : {AddrType::FILE_VADDR, AddrType::FILE_OFFSET}) {
+      for (bool compress : {false, true}) {
+        auto writer =
+            BranchListProtoWriter::CreateForFile(tmpfile.path, compress, max_branches_per_message);
+        ASSERT_TRUE(writer);
+        ETMBinaryMap etm_copy = etm_data;
+        ASSERT_TRUE(
+            writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy), addr_type)));
+        if (addr_type == AddrType::FILE_VADDR) {
+          LBRData lbr_copy = lbr_data;
+          ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
+        }
+        writer = nullptr;
+        auto reader = BranchListProtoReader::CreateForFile(tmpfile.path);
+        ASSERT_TRUE(reader);
+        reader->CalculateMaxBranchesPerMessage();
+        NativeBranchProfile read_profile;
+        ASSERT_TRUE(reader->Read(read_profile));
+        ASSERT_EQ(read_profile.addr_type, addr_type);
+        ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
+        if (addr_type == AddrType::FILE_VADDR) {
+          ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
+        } else {
+          ASSERT_TRUE(read_profile.lbr_data.samples.empty());
+        }
+        ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
+      }
     }
   }
 
   for (size_t max_branches_per_message : {100, 100000000}) {
-    for (bool compress : {false, true}) {
-      std::string s;
-      auto writer = BranchListProtoWriter::CreateForString(&s, compress, max_branches_per_message);
-      ASSERT_TRUE(writer);
-      ETMBinaryMap etm_copy = etm_data;
-      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy))));
-      LBRData lbr_copy = lbr_data;
-      ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
-      writer = nullptr;
-      auto reader = BranchListProtoReader::CreateForString(s);
-      ASSERT_TRUE(reader);
-      reader->CalculateMaxBranchesPerMessage();
-      NativeBranchProfile read_profile;
-      ASSERT_TRUE(reader->Read(read_profile));
-      ASSERT_EQ(read_profile.addr_type, AddrType::FILE_VADDR);
-      ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
-      ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
-      ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
+    for (AddrType addr_type : {AddrType::FILE_VADDR, AddrType::FILE_OFFSET}) {
+      for (bool compress : {false, true}) {
+        std::string s;
+        auto writer =
+            BranchListProtoWriter::CreateForString(&s, compress, max_branches_per_message);
+        ASSERT_TRUE(writer);
+        ETMBinaryMap etm_copy = etm_data;
+        ASSERT_TRUE(
+            writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy), addr_type)));
+        if (addr_type == AddrType::FILE_VADDR) {
+          LBRData lbr_copy = lbr_data;
+          ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
+        }
+        writer = nullptr;
+        auto reader = BranchListProtoReader::CreateForString(s);
+        ASSERT_TRUE(reader);
+        reader->CalculateMaxBranchesPerMessage();
+        NativeBranchProfile read_profile;
+        ASSERT_TRUE(reader->Read(read_profile));
+        ASSERT_EQ(read_profile.addr_type, addr_type);
+        ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
+        if (addr_type == AddrType::FILE_VADDR) {
+          ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
+        } else {
+          ASSERT_TRUE(read_profile.lbr_data.samples.empty());
+        }
+        ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
+      }
     }
   }
 }

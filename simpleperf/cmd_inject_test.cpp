@@ -18,6 +18,7 @@
 #include <android-base/test_utils.h>
 #include <gtest/gtest.h>
 
+#include "BranchListFile.h"
 #include "command.h"
 #include "get_test_data.h"
 #include "test_util.h"
@@ -211,6 +212,62 @@ TEST(cmd_inject, merge_branch_list_files) {
   ASSERT_TRUE(android::base::WriteStringToFile("bad content", tmpfile3.path));
   ASSERT_TRUE(RunInjectCmd({"-i", std::string(tmpfile.path) + "," + tmpfile3.path, "--output",
                             "branch-list", "-o", tmpfile2.path}));
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, merge_mismatched_branch_list_files) {
+  // Create file 1 with FILE_VADDR ETM data.
+  TemporaryFile tmpfile1;
+  close(tmpfile1.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile1.path, false);
+    ASSERT_TRUE(writer);
+    ETMBinaryMap etm_data;
+    BinaryKey key("binary1", BuildId("12345678"));
+    ETMBinary binary;
+    binary.dso_type = DSO_ELF_FILE;
+    const ETMBranch* branch = binary.GetBranch(std::vector<bool>{true});
+    binary.branch_map[0x1000][branch] = 1;
+    etm_data[key] = std::move(binary);
+    ASSERT_TRUE(writer->Write(
+        NativeBranchProfile::FromETMBinaryMap(std::move(etm_data), AddrType::FILE_VADDR)));
+  }
+
+  // Create file 2 with FILE_OFFSET ETM data.
+  TemporaryFile tmpfile2;
+  close(tmpfile2.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile2.path, false);
+    ASSERT_TRUE(writer);
+    ETMBinaryMap etm_data;
+    BinaryKey key("binary2", BuildId("87654321"));
+    ETMBinary binary;
+    binary.dso_type = DSO_ELF_FILE;
+    const ETMBranch* branch = binary.GetBranch(std::vector<bool>{true});
+    binary.branch_map[0x2000][branch] = 1;
+    etm_data[key] = std::move(binary);
+    ASSERT_TRUE(writer->Write(
+        NativeBranchProfile::FromETMBinaryMap(std::move(etm_data), AddrType::FILE_OFFSET)));
+  }
+
+  // Merge them. It should succeed (non-fatal) but one of them should be dropped.
+  // Force jobs=1 to make it deterministic (tmpfile1 merged, tmpfile2 dropped).
+  TemporaryFile output_file;
+  close(output_file.release());
+  ASSERT_TRUE(RunInjectCmd({"-i", std::string(tmpfile1.path) + "," + tmpfile2.path, "--output",
+                            "branch-list", "-o", output_file.path, "-j", "1"}));
+
+  // Read back and verify.
+  auto reader = BranchListProtoReader::CreateForFile(output_file.path);
+  ASSERT_TRUE(reader);
+  NativeBranchProfile profile;
+  ASSERT_TRUE(reader->Read(profile));
+
+  bool has_binary1 = profile.etm_data.count(BinaryKey("binary1", BuildId("12345678"))) > 0;
+  bool has_binary2 = profile.etm_data.count(BinaryKey("binary2", BuildId("87654321"))) > 0;
+
+  ASSERT_TRUE(has_binary1);
+  ASSERT_FALSE(has_binary2);
 }
 
 // @CddTest = 6.1/C-0-2

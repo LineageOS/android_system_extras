@@ -2416,7 +2416,7 @@ void RecordCommand::CollectHitFileInfo(const SampleRecord& r, std::unordered_set
 bool RecordCommand::DumpETMBranchListFeature() {
   ETMBinaryMap binary_map = etm_branch_list_generator_->GetETMBinaryMap();
   std::string s;
-  if (!ETMBinaryMapToString(std::move(binary_map), s)) {
+  if (!ETMBinaryMapToString(std::move(binary_map), s, AddrType::FILE_OFFSET)) {
     return false;
   }
   return record_file_writer_->WriteFeature(PerfFileFormat::FEAT_ETM_BRANCH_LIST, s.data(),

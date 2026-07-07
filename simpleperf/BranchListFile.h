@@ -172,9 +172,21 @@ struct ETMBinary {
   }
 };
 
+enum class TraceSource {
+  UNKNOWN = 0,
+  ARM_ETE = 1,
+  ARM_BRBE = 2,
+  ARM_SPE = 3,
+  LBR = 4,
+};
+
+enum class AddrType {
+  FILE_VADDR = 0,
+  FILE_OFFSET = 1,
+};
+
 using ETMBinaryMap = std::unordered_map<BinaryKey, ETMBinary, BinaryKeyHash>;
-bool ETMBinaryMapToString(ETMBinaryMap&& binary_map, std::string& s);
-bool StringToETMBinaryMap(const std::string& s, ETMBinaryMap& binary_map);
+bool ETMBinaryMapToString(ETMBinaryMap&& binary_map, std::string& s, AddrType addr_type);
 
 // Convert ETM data into branch lists while recording.
 class ETMBranchListGenerator {
@@ -210,28 +222,17 @@ struct LBRData {
   std::vector<BinaryKey> binaries;
 };
 
-enum class TraceSource {
-  UNKNOWN = 0,
-  ARM_ETE = 1,
-  ARM_BRBE = 2,
-  ARM_SPE = 3,
-  LBR = 4,
-};
-
-enum class AddrType {
-  FILE_VADDR = 0,
-  FILE_OFFSET = 1,
-};
-
 struct NativeBranchProfile {
   TraceSource source = TraceSource::UNKNOWN;
   AddrType addr_type = AddrType::FILE_VADDR;
   ETMBinaryMap etm_data;
   LBRData lbr_data;
 
-  static NativeBranchProfile FromETMBinaryMap(ETMBinaryMap&& etm_data);
+  static NativeBranchProfile FromETMBinaryMap(ETMBinaryMap&& etm_data, AddrType addr_type);
   static NativeBranchProfile FromLBRData(LBRData&& lbr_data);
 };
+
+bool StringToNativeBranchProfile(const std::string& s, NativeBranchProfile& profile);
 
 namespace proto {
 class BranchList;
@@ -321,6 +322,7 @@ class BranchListProtoReader {
 };
 
 bool DumpBranchListFile(std::string filename);
+void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent);
 
 // for testing
 std::string ETMBranchToProtoString(const std::vector<bool>& branch);

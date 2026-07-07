@@ -63,12 +63,12 @@ static std::optional<proto::ETMBinary::BinaryType> ToProtoBinaryType(DsoType dso
   }
 }
 
-bool ETMBinaryMapToString(ETMBinaryMap&& binary_map, std::string& s) {
+bool ETMBinaryMapToString(ETMBinaryMap&& binary_map, std::string& s, AddrType addr_type) {
   auto writer = BranchListProtoWriter::CreateForString(&s, false);
   if (!writer) {
     return false;
   }
-  if (!writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(binary_map)))) {
+  if (!writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(binary_map), addr_type))) {
     return false;
   }
   return true;
@@ -88,17 +88,23 @@ static std::optional<DsoType> ToDsoType(proto::ETMBinary::BinaryType binary_type
   }
 }
 
-bool StringToETMBinaryMap(const std::string& s, ETMBinaryMap& binary_map) {
+static std::optional<AddrType> GetAddrType(proto::NativeBranchProfile::AddrType addr_type) {
+  switch (addr_type) {
+    case proto::NativeBranchProfile::FILE_VADDR:
+      return AddrType::FILE_VADDR;
+    case proto::NativeBranchProfile::FILE_OFFSET:
+      return AddrType::FILE_OFFSET;
+    default:
+      return std::nullopt;
+  }
+}
+
+bool StringToNativeBranchProfile(const std::string& s, NativeBranchProfile& profile) {
   auto reader = BranchListProtoReader::CreateForString(s);
   if (!reader) {
     return false;
   }
-  NativeBranchProfile profile;
-  if (!reader->Read(profile)) {
-    return false;
-  }
-  binary_map = std::move(profile.etm_data);
-  return true;
+  return reader->Read(profile);
 }
 
 class ETMThreadTreeWhenRecording : public ETMThreadTree {
@@ -321,10 +327,11 @@ std::unique_ptr<ETMBranchListGenerator> ETMBranchListGenerator::Create(bool dump
 
 ETMBranchListGenerator::~ETMBranchListGenerator() {}
 
-NativeBranchProfile NativeBranchProfile::FromETMBinaryMap(ETMBinaryMap&& etm_data) {
+NativeBranchProfile NativeBranchProfile::FromETMBinaryMap(ETMBinaryMap&& etm_data,
+                                                          AddrType addr_type) {
   NativeBranchProfile profile;
   profile.source = TraceSource::ARM_ETE;
-  profile.addr_type = AddrType::FILE_VADDR;
+  profile.addr_type = addr_type;
   profile.etm_data = std::move(etm_data);
   return profile;
 }
@@ -632,6 +639,7 @@ bool BranchListProtoReader::Read(NativeBranchProfile& profile) {
     compress_ = compress == 1;
     bool result = ReadProtoBranchListMessages(profile.etm_data, profile.lbr_data);
     if (result) {
+      profile.addr_type = AddrType::FILE_VADDR;
       if (!profile.etm_data.empty()) {
         profile.source = TraceSource::ARM_ETE;
       } else if (!profile.lbr_data.samples.empty()) {
@@ -717,6 +725,13 @@ bool BranchListProtoReader::ReadProtoProfileMessages(NativeBranchProfile& profil
     if (!ReadProtoProfile(msg_size, proto_profile)) {
       return false;
     }
+    auto opt_addr_type = GetAddrType(proto_profile.addr_type());
+    if (!opt_addr_type) {
+      LOG(ERROR) << "unexpected address type " << proto_profile.addr_type();
+      return false;
+    }
+    AddrType msg_addr_type = opt_addr_type.value();
+
     if (first_message) {
       switch (proto_profile.source()) {
         case proto::NativeBranchProfile::SOURCE_ARM_ETE:
@@ -729,15 +744,11 @@ bool BranchListProtoReader::ReadProtoProfileMessages(NativeBranchProfile& profil
           profile.source = TraceSource::UNKNOWN;
           break;
       }
-      if (proto_profile.addr_type() != proto::NativeBranchProfile::FILE_VADDR) {
-        LOG(ERROR) << "only FILE_VADDR address type is supported";
-        return false;
-      }
-      profile.addr_type = AddrType::FILE_VADDR;
+      profile.addr_type = msg_addr_type;
       first_message = false;
     } else {
-      if (proto_profile.addr_type() != proto::NativeBranchProfile::FILE_VADDR) {
-        LOG(ERROR) << "only FILE_VADDR address type is supported";
+      if (profile.addr_type != msg_addr_type) {
+        LOG(ERROR) << "inconsistent address types in profile";
         return false;
       }
     }
@@ -1029,8 +1040,13 @@ bool DumpBranchListFile(std::string filename) {
   if (!reader || !reader->Read(profile)) {
     return false;
   }
-  ETMBinaryMap& etm_data = profile.etm_data;
-  LBRData& lbr_data = profile.lbr_data;
+  PrintNativeBranchProfile(profile, 0);
+  return true;
+}
+
+void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent) {
+  const ETMBinaryMap& etm_data = profile.etm_data;
+  const LBRData& lbr_data = profile.lbr_data;
 
   if (!etm_data.empty()) {
     std::vector<BinaryKey> sorted_keys;
@@ -1039,66 +1055,70 @@ bool DumpBranchListFile(std::string filename) {
     }
     std::sort(sorted_keys.begin(), sorted_keys.end(),
               [](const BinaryKey& key1, const BinaryKey& key2) { return key1.path < key2.path; });
-    PrintIndented(0, "etm_data:\n");
+    PrintIndented(base_indent, "etm_data:\n");
     for (size_t i = 0; i < sorted_keys.size(); ++i) {
       const auto& key = sorted_keys[i];
-      const auto& binary = etm_data[key];
-      PrintIndented(1, "binary[{}].path: {}\n", i, key.path);
-      PrintIndented(1, "binary[{}].build_id: {}\n", i, key.build_id.ToString());
-      PrintIndented(1, "binary[{}].binary_type: {}\n", i, DsoTypeToString(binary.dso_type));
+      const auto& binary = etm_data.at(key);
+      PrintIndented(base_indent + 1, "binary[{}].path: {}\n", i, key.path);
+      PrintIndented(base_indent + 1, "binary[{}].build_id: {}\n", i, key.build_id.ToString());
+      PrintIndented(base_indent + 1, "binary[{}].binary_type: {}\n", i,
+                    DsoTypeToString(binary.dso_type));
       if (binary.dso_type == DSO_KERNEL) {
-        PrintIndented(1, "binary[{}].kernel_start_addr: 0x{:x}\n", i, key.kernel_start_addr);
+        PrintIndented(base_indent + 1, "binary[{}].kernel_start_addr: 0x{:x}\n", i,
+                      key.kernel_start_addr);
       } else if (binary.dso_type == DSO_KERNEL_MODULE) {
         const auto& module_info = key.kernel_module_info;
-        PrintIndented(1, "binary[{}].kernel_module_memory_start: 0x{:x}\n", i,
+        PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_start: 0x{:x}\n", i,
                       module_info.memory_start);
-        PrintIndented(1, "binary[{}].kernel_module_memory_end: 0x{:x}\n", i,
+        PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_end: 0x{:x}\n", i,
                       module_info.memory_end);
-        PrintIndented(1, "binary[{}].kernel_module_memory_symbol_name: {}\n", i,
+        PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_symbol_name: {}\n", i,
                       module_info.memory_symbol_name);
-        PrintIndented(1, "binary[{}].kernel_module_memory_symbol_addr: 0x{:x}\n", i,
+        PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_symbol_addr: 0x{:x}\n", i,
                       module_info.memory_symbol_addr);
-        PrintIndented(1, "binary[{}].kernel_module_memory_symbol_len: 0x{:x}\n", i,
+        PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_symbol_len: 0x{:x}\n", i,
                       module_info.memory_symbol_len);
       }
-      PrintIndented(1, "binary[{}].addrs:\n", i);
+      PrintIndented(base_indent + 1, "binary[{}].addrs:\n", i);
       size_t addr_id = 0;
       for (const auto& [addr, branches] : binary.GetOrderedBranchMap()) {
-        PrintIndented(2, "addr[{}]: 0x{:x}\n", addr_id++, addr);
+        PrintIndented(base_indent + 2, "addr[{}]: 0x{:x}\n", addr_id++, addr);
         size_t branch_id = 0;
         for (const auto& [branch, count] : branches) {
-          PrintIndented(3, "branch[{}].branch: {}\n", branch_id, BitsToString(branch));
-          PrintIndented(3, "branch[{}].count: {}\n", branch_id, count);
+          PrintIndented(base_indent + 3, "branch[{}].branch: {}\n", branch_id,
+                        BitsToString(branch));
+          PrintIndented(base_indent + 3, "branch[{}].count: {}\n", branch_id, count);
           ++branch_id;
         }
       }
     }
   }
   if (!lbr_data.samples.empty()) {
-    PrintIndented(0, "lbr_data:\n");
+    PrintIndented(base_indent, "lbr_data:\n");
     for (size_t i = 0; i < lbr_data.samples.size(); ++i) {
       const auto& sample = lbr_data.samples[i];
-      PrintIndented(1, "sample[{}].binary_id: {}\n", i, sample.binary_id);
-      PrintIndented(1, "sample[{}].vaddr_in_file: 0x{:x}\n", i, sample.vaddr_in_file);
-      PrintIndented(1, "sample[{}].branches:\n", i);
+      PrintIndented(base_indent + 1, "sample[{}].binary_id: {}\n", i, sample.binary_id);
+      PrintIndented(base_indent + 1, "sample[{}].vaddr_in_file: 0x{:x}\n", i, sample.vaddr_in_file);
+      PrintIndented(base_indent + 1, "sample[{}].branches:\n", i);
       for (size_t j = 0; j < sample.branches.size(); ++j) {
         const auto& branch = sample.branches[j];
-        PrintIndented(2, "branch[{}].from_binary_id: {}\n", j, branch.from_binary_id);
-        PrintIndented(2, "branch[{}].from_vaddr_in_file: 0x{:x}\n", j, branch.from_vaddr_in_file);
-        PrintIndented(2, "branch[{}].to_binary_id: {}\n", j, branch.to_binary_id);
-        PrintIndented(2, "branch[{}].to_vaddr_in_file: 0x{:x}\n", j, branch.to_vaddr_in_file);
+        PrintIndented(base_indent + 2, "branch[{}].from_binary_id: {}\n", j, branch.from_binary_id);
+        PrintIndented(base_indent + 2, "branch[{}].from_vaddr_in_file: 0x{:x}\n", j,
+                      branch.from_vaddr_in_file);
+        PrintIndented(base_indent + 2, "branch[{}].to_binary_id: {}\n", j, branch.to_binary_id);
+        PrintIndented(base_indent + 2, "branch[{}].to_vaddr_in_file: 0x{:x}\n", j,
+                      branch.to_vaddr_in_file);
       }
     }
   }
   if (!lbr_data.binaries.empty()) {
-    PrintIndented(0, "lbr_binaries:\n");
+    PrintIndented(base_indent, "lbr_binaries:\n");
     for (size_t i = 0; i < lbr_data.binaries.size(); ++i) {
       const auto& binary = lbr_data.binaries[i];
-      PrintIndented(1, "binary[{}].path: {}\n", i, binary.path);
-      PrintIndented(1, "binary[{}].build_id: {}\n", i, binary.build_id.ToString());
+      PrintIndented(base_indent + 1, "binary[{}].path: {}\n", i, binary.path);
+      PrintIndented(base_indent + 1, "binary[{}].build_id: {}\n", i, binary.build_id.ToString());
     }
   }
-  return true;
 }
 
 }  // namespace simpleperf

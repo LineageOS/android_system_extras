@@ -594,26 +594,11 @@ bool DumpRecordCommand::DumpFeatureSection() {
       if (!record_file_reader_->ReadFeatureSection(FEAT_ETM_BRANCH_LIST, &data)) {
         return false;
       }
-      ETMBinaryMap binary_map;
-      if (!StringToETMBinaryMap(data, binary_map)) {
+      NativeBranchProfile profile;
+      if (!StringToNativeBranchProfile(data, profile)) {
         return false;
       }
-      PrintIndented(1, "etm_branch_list:\n");
-      for (const auto& [key, binary] : binary_map) {
-        PrintIndented(2, "path: {}\n", key.path);
-        PrintIndented(2, "build_id: {}\n", key.build_id.ToString());
-        PrintIndented(2, "binary_type: {}\n", DsoTypeToString(binary.dso_type));
-        if (binary.dso_type == DSO_KERNEL) {
-          PrintIndented(2, "kernel_start_addr: 0x{:x}\n", key.kernel_start_addr);
-        }
-        for (const auto& [addr, branches] : binary.GetOrderedBranchMap()) {
-          PrintIndented(3, "addr: 0x{:x}\n", addr);
-          for (const auto& [branch, count] : branches) {
-            PrintIndented(3, "branch: {}\n", BitsToString(branch));
-            PrintIndented(3, "count: {}\n", count);
-          }
-        }
-      }
+      PrintNativeBranchProfile(profile, 1);
     } else if (feature == FEAT_INIT_MAP) {
       PrintIndented(1, "init_map:\n");
       auto callback = [&](std::unique_ptr<Record> r) { return ProcessRecord(r.get()); };
