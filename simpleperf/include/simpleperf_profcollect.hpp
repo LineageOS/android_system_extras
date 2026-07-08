@@ -14,7 +14,14 @@
  * limitations under the License.
  */
 
+#include <stdint.h>
+
 extern "C" {
+
+struct ProfcollectAppInfo {
+  uint32_t app_id;
+  bool profileable;
+};
 
 bool IsETMDriverAvailable();
 bool IsETMDeviceAvailable();
@@ -24,4 +31,5 @@ bool RunInjectCmd(const char** args, int arg_count);
 void SetLogFile(const char* filename);
 void ResetLogFile();
 const char* RunDeviceConfigCmd(const char** args, int arg_count);
+bool GetAppInfo(const char* package_name, ProfcollectAppInfo* info);
 }

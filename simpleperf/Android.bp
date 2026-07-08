@@ -163,6 +163,11 @@ cc_defaults {
     ],
     stl: "libc++_static",
     target: {
+        android: {
+            static_libs: [
+                "libpackagelistparser",
+            ],
+        },
         linux: {
             static_libs: [
                 "libcutils",
@@ -206,6 +211,7 @@ cc_defaults {
     shared_libs: [
         "libbase",
         "libcutils",
+        "libpackagelistparser",
         "libevent",
         "liblog",
         "liblzma",
@@ -282,6 +288,7 @@ cc_defaults {
         android: {
             srcs: [
                 "cmd_boot_record.cpp",
+                "utils/app_utils.cpp",
             ],
         },
         linux: {

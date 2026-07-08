@@ -25,6 +25,7 @@
 
 #include <wakelock/wakelock.h>
 #include <include/simpleperf_profcollect.hpp>
+#include "utils/app_utils.h"
 
 #include "ETMRecorder.h"
 #include "android-base/logging.h"
@@ -186,4 +187,14 @@ const char* RunDeviceConfigCmd(const char** args, int arg_count) {
   }
   close(stdout_pipe[0]);
   return cmd_output.c_str();
+}
+
+bool GetAppInfo(const char* package_name, ProfcollectAppInfo* info) {
+  simpleperf::AppInfo cpp_info;
+  if (simpleperf::GetAppInfo(package_name, &cpp_info)) {
+    info->app_id = cpp_info.app_id;
+    info->profileable = cpp_info.profileable;
+    return true;
+  }
+  return false;
 }

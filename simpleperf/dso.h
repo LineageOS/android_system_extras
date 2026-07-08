@@ -184,6 +184,7 @@ class Dso {
   virtual uint64_t IpToVaddrInFile(uint64_t ip, uint64_t map_start, uint64_t map_pgoff) = 0;
   virtual std::optional<uint64_t> IpToFileOffset(uint64_t ip, uint64_t map_start,
                                                  uint64_t map_pgoff);
+  virtual uint64_t FileOffsetToVaddrInFile(uint64_t offset) { return offset; }
 
   const Symbol* FindSymbol(uint64_t vaddr_in_dso);
   void LoadSymbols();
@@ -237,6 +238,7 @@ class KernelModuleDso : public Dso {
   uint64_t IpToVaddrInFile(uint64_t ip, uint64_t map_start, uint64_t) override;
   std::optional<uint64_t> IpToFileOffset(uint64_t ip, uint64_t map_start,
                                          uint64_t map_pgoff) override;
+  uint64_t FileOffsetToVaddrInFile(uint64_t offset) override;
 
   void FindDebugFilePath(BuildId& build_id);
   void SetFirstSymbolInMemory(const Symbol& symbol);
@@ -248,6 +250,7 @@ class KernelModuleDso : public Dso {
 
  private:
   void CalculateMinVaddr();
+  bool LoadTextSection();
 
   uint64_t memory_start_;
   uint64_t memory_end_;
