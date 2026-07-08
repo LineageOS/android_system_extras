@@ -38,13 +38,13 @@ bool ParseEtmDumpOption(const std::string& s, ETMDumpOption* option);
 struct ETMInstrRange {
   // the binary containing the instruction range
   Dso* dso = nullptr;
-  // the address of the first instruction in the binary
+  // the address of the first instruction in the binary (file vaddr)
   uint64_t start_addr = 0;
-  // the address of the last instruction in the binary
+  // the address of the last instruction in the binary (file vaddr)
   uint64_t end_addr = 0;
   // If the last instruction is a branch instruction, and it branches
   // to a fixed location in the same binary, then branch_to_addr points
-  // to the branched to instruction.
+  // to the branched to instruction (file vaddr).
   uint64_t branch_to_addr = 0;
   // times the branch is taken
   uint64_t branch_taken_count = 0;
@@ -55,7 +55,8 @@ struct ETMInstrRange {
 struct ETMBranchList {
   // the binary containing the branch list
   Dso* dso = nullptr;
-  // the instruction address before the first branch. Bit 0 is set for thumb instructions.
+  // the instruction address before the first branch (file offset). Bit 0 is set for thumb
+  // instructions.
   uint64_t addr = 0;
   // the branch list (one bit for each branch, true for branch taken, false for not taken)
   std::vector<bool> branch;
@@ -98,6 +99,7 @@ class ETMDecoder {
 using ETMBranchMap = std::map<uint64_t, std::map<std::vector<bool>, uint64_t>>;
 
 android::base::expected<void, std::string> ConvertETMBranchMapToInstrRanges(
-    Dso* dso, const ETMBranchMap& branch_map, const ETMDecoder::InstrRangeCallbackFn& callback);
+    Dso* dso, const ETMBranchMap& branch_map, bool is_file_offset,
+    const ETMDecoder::InstrRangeCallbackFn& callback);
 
 }  // namespace simpleperf

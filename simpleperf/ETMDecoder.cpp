@@ -994,7 +994,7 @@ class BranchDecoder {
   InstructionDecoder instruction_decoder_;
 };
 
-static uint64_t ConvertToVaddrInFile(Dso* dso, uint64_t addr) {
+static uint64_t ConvertToVaddrInFile(Dso* dso, uint64_t addr, bool is_file_offset) {
   if (dso->type() == DSO_KERNEL_MODULE) {
     // For a kernel module, we may or may not have converted ip addresses to vaddr in file, based on
     // whether the kernel module file is accessible on device. So we need to handle both cases.
@@ -1003,11 +1003,15 @@ static uint64_t ConvertToVaddrInFile(Dso* dso, uint64_t addr) {
       return module_dso->IpToVaddrInFile(addr, module_dso->GetMemoryStart(), 0);
     }
   }
+  if (is_file_offset) {
+    return dso->FileOffsetToVaddrInFile(addr);
+  }
   return addr;
 }
 
 android::base::expected<void, std::string> ConvertETMBranchMapToInstrRanges(
-    Dso* dso, const ETMBranchMap& branch_map, const ETMDecoder::InstrRangeCallbackFn& callback) {
+    Dso* dso, const ETMBranchMap& branch_map, bool is_file_offset,
+    const ETMDecoder::InstrRangeCallbackFn& callback) {
   BranchDecoder decoder;
   if (auto result = decoder.Init(dso); !result.has_value()) {
     return result;
@@ -1026,7 +1030,8 @@ android::base::expected<void, std::string> ConvertETMBranchMapToInstrRanges(
   std::unordered_map<uint64_t, MapEntry> cache;
 
   for (const auto& addr_p : branch_map) {
-    const uint64_t init_start_addr = ConvertToVaddrInFile(dso, addr_p.first & ~1ULL);
+    const uint64_t init_start_addr =
+        ConvertToVaddrInFile(dso, addr_p.first & ~1ULL, is_file_offset);
 
     for (const auto& branch_p : addr_p.second) {
       const std::vector<bool>& branch = branch_p.first;
