@@ -61,7 +61,8 @@ bool GetAppInfo(const std::string& package_name, AppInfo* info,
   }
 
   info->app_id = arg.info->uid;
-  info->profileable = arg.info->profileable;
+  info->profileable = (arg.info->profileable == PKG_PROFILEABLE ||
+                       arg.info->profileable == PKG_PROFILEABLE_FROM_SHELL);
 
   packagelist_free(arg.info);
   return true;
