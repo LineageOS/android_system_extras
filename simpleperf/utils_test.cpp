@@ -192,7 +192,7 @@ TEST(utils, GetAppInfo) {
   TemporaryFile tf;
   ASSERT_TRUE(android::base::WriteStringToFile(
       "com.test.debuggable 10001 1 /data/user/0/com.test.debuggable gp none 0 1\n"
-      "com.test.profileable_shell 10002 0 /data/user/0/com.test.profileable_shell gp none 1 1\n"
+      "com.test.profileable_shell 10002 0 /data/user/0/com.test.profileable_shell gp none 1 1 1\n"
       "com.test.profileable_platform 10003 0 /data/user/0/com.test.profileable_platform gp none 0 "
       "1 1\n"
       "com.test.non_profileable 10004 0 /data/user/0/com.test.non_profileable gp none 0 1 0\n"
@@ -206,7 +206,7 @@ TEST(utils, GetAppInfo) {
 
   ASSERT_TRUE(GetAppInfo("com.test.profileable_shell", &info, tf.path));
   ASSERT_EQ(info.app_id, 10002U);
-  ASSERT_FALSE(info.profileable);
+  ASSERT_TRUE(info.profileable);
 
   ASSERT_TRUE(GetAppInfo("com.test.profileable_platform", &info, tf.path));
   ASSERT_EQ(info.app_id, 10003U);

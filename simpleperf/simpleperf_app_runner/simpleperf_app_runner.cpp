@@ -213,7 +213,11 @@ int main(int argc, char* argv[]) {
     }
     if (info->debuggable) {
       std::println("debuggable");
-    } else if (info->profileable_from_shell) {
+    } else if (info->profileable == PKG_PROFILEABLE_FROM_SHELL) {
+      // simpleperf_app_runner is run from the adb shell, so it only permits
+      // profiling applications that are profileable from shell. Apps that are
+      // only profileable by system services (PKG_PROFILEABLE) are treated as
+      // non-profileable in this context.
       std::println("profileable");
     } else {
       std::println("non_profileable");
@@ -240,7 +244,7 @@ int main(int argc, char* argv[]) {
   if (info->uid < AID_APP_START || info->uid > AID_APP_END) {
     error(1, 0, "package isn't an application: %s", pkgname);
   }
-  if (!(info->debuggable || info->profileable_from_shell)) {
+  if (!(info->debuggable || info->profileable == PKG_PROFILEABLE_FROM_SHELL)) {
     error(1, 0, "package is neither debuggable nor profileable from shell: %s", pkgname);
   }
 
