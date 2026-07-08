@@ -199,7 +199,7 @@ bool PerfEventSetForCounting::ReadRawCounters(std::vector<Counter>* counters) {
 void PerfEventSetForCounting::AddCounter(Counter& a, const Counter& b) {
   a.value += b.value;
   a.time_enabled_in_ns += b.time_enabled_in_ns;
-  a.time_running_in_ns += b.time_enabled_in_ns;
+  a.time_running_in_ns += b.time_running_in_ns;
 }
 
 void PerfEventSetForCounting::SubCounter(Counter& a, const Counter& b) {
