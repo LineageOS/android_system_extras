@@ -16,6 +16,8 @@
 
 #include "BranchListFile.h"
 
+#include <algorithm>
+
 #include <android-base/strings.h>
 #include "ETMDecoder.h"
 #include "ZstdUtil.h"
@@ -41,7 +43,10 @@ std::string ETMBranchToProtoString(const std::vector<bool>& branch) {
 
 std::vector<bool> ProtoStringToETMBranch(const std::string& s, size_t bit_size) {
   std::vector<bool> branch(bit_size, false);
-  for (size_t i = 0; i < bit_size; i++) {
+  // Avoid out-of-bounds read when bit_size is larger than the bits available in string s.
+  // s.size() * 8 is safe from overflow due to physical memory limits.
+  size_t safe_bit_size = std::min(bit_size, s.size() * 8);
+  for (size_t i = 0; i < safe_bit_size; i++) {
     if (s[i >> 3] & (1 << (i & 7))) {
       branch[i] = true;
     }

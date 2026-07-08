@@ -36,6 +36,14 @@ TEST(BranchListFile, etm_branch_to_proto_string) {
   }
 }
 
+TEST(BranchListFile, ProtoStringToETMBranch_out_of_bounds) {
+  std::string s = "a";  // 1 byte = 8 bits
+  // If we request 9 bits, it should not crash, and the 9th bit should be false.
+  std::vector<bool> branch = ProtoStringToETMBranch(s, 9);
+  ASSERT_EQ(branch.size(), 9);
+  ASSERT_EQ(branch[8], false);
+}
+
 static bool IsETMDataEqual(ETMBinaryMap& data1, ETMBinaryMap& data2) {
   if (data1.size() != data2.size()) {
     return false;
