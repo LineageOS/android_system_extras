@@ -28,6 +28,8 @@
 
 #include <build/version.h>
 
+#include "environment.h"
+
 namespace simpleperf {
 
 namespace {
@@ -86,20 +88,28 @@ bool HasSystemWideRecordingAbility() {
   if (has_ability == -1) {
     has_ability = 0;
 #if defined(__linux__)
-    __user_cap_header_struct header;
-    memset(&header, 0, sizeof(header));
-    header.version = _LINUX_CAPABILITY_VERSION_3;
-    header.pid = 0;
+    std::optional<int> paranoid = ReadPerfEventAllowStatus();
+    // It follows the check of perf_allow_cpu() in the Linux kernel, which allows CPU events
+    // without capabilities if perf_event_paranoid <= 0:
+    // https://github.com/torvalds/linux/blob/0e35b9b6ec0ffcc5e23cbdec09f5c622ad532b53/include/linux/perf_event.h#L1795
+    if (paranoid.has_value() && paranoid.value() <= 0) {
+      has_ability = 1;
+    } else {
+      __user_cap_header_struct header;
+      memset(&header, 0, sizeof(header));
+      header.version = _LINUX_CAPABILITY_VERSION_3;
+      header.pid = 0;
 
-    __user_cap_data_struct data[2];
-    memset(data, 0, sizeof(data));
+      __user_cap_data_struct data[2];
+      memset(data, 0, sizeof(data));
 
-    if (capget(&header, data) == 0) {
-      uint64_t effective = (static_cast<uint64_t>(data[1].effective) << 32) | data[0].effective;
-      uint64_t cap_perfmon_mask = 1ULL << 38;
-      uint64_t cap_sys_admin_mask = 1ULL << 21;
-      if ((effective & cap_perfmon_mask) != 0 || (effective & cap_sys_admin_mask) != 0) {
-        has_ability = 1;
+      if (capget(&header, data) == 0) {
+        uint64_t effective = (static_cast<uint64_t>(data[1].effective) << 32) | data[0].effective;
+        uint64_t cap_perfmon_mask = 1ULL << 38;
+        uint64_t cap_sys_admin_mask = 1ULL << 21;
+        if ((effective & cap_perfmon_mask) != 0 || (effective & cap_sys_admin_mask) != 0) {
+          has_ability = 1;
+        }
       }
     }
 #endif
