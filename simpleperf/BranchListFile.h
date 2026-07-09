@@ -206,14 +206,14 @@ struct LBRBranch {
   uint32_t from_binary_id = 0;
   // If to_binary_id >= 1, it refers to LBRData.binaries[to_binary_id - 1]. Otherwise, it's invalid.
   uint32_t to_binary_id = 0;
-  uint64_t from_vaddr_in_file = 0;
-  uint64_t to_vaddr_in_file = 0;
+  uint64_t from_addr_in_file = 0;
+  uint64_t to_addr_in_file = 0;
 };
 
 struct LBRSample {
   // If binary_id >= 1, it refers to LBRData.binaries[binary_id - 1]. Otherwise, it's invalid.
   uint32_t binary_id = 0;
-  uint64_t vaddr_in_file = 0;
+  uint64_t addr_in_file = 0;
   std::vector<LBRBranch> branches;
 };
 
@@ -229,7 +229,7 @@ struct NativeBranchProfile {
   LBRData lbr_data;
 
   static NativeBranchProfile FromETMBinaryMap(ETMBinaryMap&& etm_data, AddrType addr_type);
-  static NativeBranchProfile FromLBRData(LBRData&& lbr_data);
+  static NativeBranchProfile FromLBRData(LBRData&& lbr_data, AddrType addr_type);
 };
 
 bool StringToNativeBranchProfile(const std::string& s, NativeBranchProfile& profile);

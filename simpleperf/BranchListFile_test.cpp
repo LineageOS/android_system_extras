@@ -36,6 +36,14 @@ TEST(BranchListFile, etm_branch_to_proto_string) {
   }
 }
 
+TEST(BranchListFile, ProtoStringToETMBranch_out_of_bounds) {
+  std::string s = "a";  // 1 byte = 8 bits
+  // If we request 9 bits, it should not crash, and the 9th bit should be false.
+  std::vector<bool> branch = ProtoStringToETMBranch(s, 9);
+  ASSERT_EQ(branch.size(), 9);
+  ASSERT_EQ(branch[8], false);
+}
+
 static bool IsETMDataEqual(ETMBinaryMap& data1, ETMBinaryMap& data2) {
   if (data1.size() != data2.size()) {
     return false;
@@ -81,14 +89,13 @@ namespace simpleperf {
 static bool operator<(const LBRBranch& b1, const LBRBranch& b2) {
   if (b1.from_binary_id != b2.from_binary_id) return b1.from_binary_id < b2.from_binary_id;
   if (b1.to_binary_id != b2.to_binary_id) return b1.to_binary_id < b2.to_binary_id;
-  if (b1.from_vaddr_in_file != b2.from_vaddr_in_file)
-    return b1.from_vaddr_in_file < b2.from_vaddr_in_file;
-  return b1.to_vaddr_in_file < b2.to_vaddr_in_file;
+  if (b1.from_addr_in_file != b2.from_addr_in_file)
+    return b1.from_addr_in_file < b2.from_addr_in_file;
+  return b1.to_addr_in_file < b2.to_addr_in_file;
 }
 static bool operator==(const LBRBranch& b1, const LBRBranch& b2) {
   return b1.from_binary_id == b2.from_binary_id && b1.to_binary_id == b2.to_binary_id &&
-         b1.from_vaddr_in_file == b2.from_vaddr_in_file &&
-         b1.to_vaddr_in_file == b2.to_vaddr_in_file;
+         b1.from_addr_in_file == b2.from_addr_in_file && b1.to_addr_in_file == b2.to_addr_in_file;
 }
 }  // namespace simpleperf
 
@@ -104,8 +111,8 @@ static bool IsLBRDataEqual(const LBRData& data1, const LBRData& data2) {
   auto get_counts = [](const LBRData& data, std::map<InstKey, size_t>& inst_counts,
                        std::map<std::vector<LBRBranch>, size_t>& branch_counts) {
     for (const auto& sample : data.samples) {
-      if (sample.binary_id != 0 && sample.vaddr_in_file != 0) {
-        inst_counts[{sample.binary_id, sample.vaddr_in_file}]++;
+      if (sample.binary_id != 0 && sample.addr_in_file != 0) {
+        inst_counts[{sample.binary_id, sample.addr_in_file}]++;
       }
       if (!sample.branches.empty()) {
         branch_counts[sample.branches]++;
@@ -158,10 +165,9 @@ TEST(BranchListProtoReaderWriter, smoke) {
         ETMBinaryMap etm_copy = etm_data;
         ASSERT_TRUE(
             writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy), addr_type)));
-        if (addr_type == AddrType::FILE_VADDR) {
-          LBRData lbr_copy = lbr_data;
-          ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
-        }
+        LBRData lbr_copy = lbr_data;
+        ASSERT_TRUE(
+            writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy), addr_type)));
         writer = nullptr;
         auto reader = BranchListProtoReader::CreateForFile(tmpfile.path);
         ASSERT_TRUE(reader);
@@ -170,11 +176,7 @@ TEST(BranchListProtoReaderWriter, smoke) {
         ASSERT_TRUE(reader->Read(read_profile));
         ASSERT_EQ(read_profile.addr_type, addr_type);
         ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
-        if (addr_type == AddrType::FILE_VADDR) {
-          ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
-        } else {
-          ASSERT_TRUE(read_profile.lbr_data.samples.empty());
-        }
+        ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
         ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
       }
     }
@@ -190,10 +192,9 @@ TEST(BranchListProtoReaderWriter, smoke) {
         ETMBinaryMap etm_copy = etm_data;
         ASSERT_TRUE(
             writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy), addr_type)));
-        if (addr_type == AddrType::FILE_VADDR) {
-          LBRData lbr_copy = lbr_data;
-          ASSERT_TRUE(writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy))));
-        }
+        LBRData lbr_copy = lbr_data;
+        ASSERT_TRUE(
+            writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_copy), addr_type)));
         writer = nullptr;
         auto reader = BranchListProtoReader::CreateForString(s);
         ASSERT_TRUE(reader);
@@ -202,11 +203,7 @@ TEST(BranchListProtoReaderWriter, smoke) {
         ASSERT_TRUE(reader->Read(read_profile));
         ASSERT_EQ(read_profile.addr_type, addr_type);
         ASSERT_TRUE(IsETMDataEqual(etm_data, read_profile.etm_data));
-        if (addr_type == AddrType::FILE_VADDR) {
-          ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
-        } else {
-          ASSERT_TRUE(read_profile.lbr_data.samples.empty());
-        }
+        ASSERT_TRUE(IsLBRDataEqual(lbr_data, read_profile.lbr_data));
         ASSERT_LE(reader->GetMaxBranchesPerMessage(), max_branches_per_message);
       }
     }
