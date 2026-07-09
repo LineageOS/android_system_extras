@@ -80,7 +80,7 @@ class ETMV4IDecodeTree {
     packet_decoder->setProtocolConfig(config);
     packet_decoder->getErrorLogAttachPt()->replace_first(&error_logger_);
     frame_decoder_.getIDStreamAttachPt(trace_id)->attach(packet_decoder.get());
-    auto result = packet_decoders_.emplace(trace_id, packet_decoder.release());
+    auto result = packet_decoders_.emplace(trace_id, std::move(packet_decoder));
     if (!result.second) {
       LOG(ERROR) << "trace id " << trace_id << " has been used";
     }
@@ -699,7 +699,7 @@ class ETMDecoderImpl : public ETMDecoder {
     thread_tree.DisableThreadExitRecords();
   }
 
-  void CreateDecodeTree(const AuxTraceInfoRecord& auxtrace_info) {
+  bool CreateDecodeTree(const AuxTraceInfoRecord& auxtrace_info) {
     uint8_t trace_id = 0;
     uint64_t* info = auxtrace_info.data->info;
     uint32_t nr_cpu = auxtrace_info.data->nr_cpu;
@@ -718,10 +718,9 @@ class ETMDecoderImpl : public ETMDecoder {
         cfg.core_prof = profile_CortexA;
         trace_id = cfg.reg_traceidr & 0x7f;
         trace_ids_.emplace(etm4.cpu, trace_id);
-        configs_.emplace(trace_id, new EtmV4Config(&cfg));
+        configs_.emplace(trace_id, std::make_unique<EtmV4Config>(&cfg));
         info += etm4.nrtrcparams + 3;
-      } else {
-        CHECK_EQ(info[0], AuxTraceInfoRecord::MAGIC_ETE);
+      } else if (info[0] == AuxTraceInfoRecord::MAGIC_ETE) {
         auto& ete = *reinterpret_cast<AuxTraceInfoRecord::ETEInfo<0>*>(info);
         ocsd_ete_cfg cfg;
         memset(&cfg, 0, sizeof(cfg));
@@ -736,15 +735,24 @@ class ETMDecoderImpl : public ETMDecoder {
         cfg.core_prof = profile_CortexA;
         trace_id = cfg.reg_traceidr & 0x7f;
         trace_ids_.emplace(ete.cpu, trace_id);
-        configs_.emplace(trace_id, new ETEConfig(&cfg));
+        configs_.emplace(trace_id, std::make_unique<ETEConfig>(&cfg));
         info += ete.nrtrcparams + 3;
+      } else {
+        LOG(ERROR) << "unexpected magic in auxtrace info: " << info[0];
+        return false;
       }
-      decode_tree_.CreateDecoder(configs_[trace_id].get());
+      if (!decode_tree_.CreateDecoder(configs_[trace_id].get())) {
+        return false;
+      }
       auto result = packet_sinks_.emplace(trace_id, trace_id);
-      CHECK(result.second);
+      if (!result.second) {
+        LOG(ERROR) << "duplicate trace id " << static_cast<int>(trace_id);
+        return false;
+      }
       decode_tree_.AttachPacketSink(trace_id, result.first->second);
       nr_cpu--;
     }
+    return true;
   }
 
   void EnableDump(const ETMDumpOption& option) override {
@@ -908,7 +916,9 @@ bool ParseEtmDumpOption(const std::string& s, ETMDumpOption* option) {
 std::unique_ptr<ETMDecoder> ETMDecoder::Create(const AuxTraceInfoRecord& auxtrace_info,
                                                ETMThreadTree& thread_tree) {
   auto decoder = std::make_unique<ETMDecoderImpl>(thread_tree);
-  decoder->CreateDecodeTree(auxtrace_info);
+  if (!decoder->CreateDecodeTree(auxtrace_info)) {
+    return nullptr;
+  }
   return std::unique_ptr<ETMDecoder>(decoder.release());
 }
 
