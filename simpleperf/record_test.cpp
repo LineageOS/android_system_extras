@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include "ETMDecoder.h"
 #include "event_attr.h"
 #include "event_type.h"
 #include "record.h"
@@ -280,4 +281,62 @@ TEST_F(RecordTest, ReadRecordFromBuffer_BufferTooSmall) {
   // preventing a potential heap-buffer-overflow.
   std::unique_ptr<Record> r = ReadRecordFromBuffer(event_attr, buffer, buffer + sizeof(buffer));
   ASSERT_EQ(r, nullptr);
+}
+
+class DummyETMThreadTree : public ETMThreadTree {
+ public:
+  void DisableThreadExitRecords() override {}
+  const ThreadEntry* FindThread(int) override { return nullptr; }
+  const MapSet& GetKernelMaps() override { return maps_; }
+
+ private:
+  MapSet maps_;
+};
+
+TEST(record, AuxTraceInfoRecord_DuplicateTraceId) {
+  size_t header_size = sizeof(perf_event_header);
+  size_t data_type_size = 32;   // sizeof(AuxTraceInfoRecord::DataType) without info array
+  size_t info_block_size = 80;  // nrtrcparams(7) + 3 = 10 uint64_t
+  size_t total_size = header_size + data_type_size + 2 * info_block_size;
+
+  std::vector<char> buffer(total_size, 0);
+
+  char* p = buffer.data();
+
+  perf_event_header* header = reinterpret_cast<perf_event_header*>(p);
+  header->type = PERF_RECORD_AUXTRACE_INFO;
+  header->misc = 0;
+  header->size = total_size;
+  p += header_size;
+
+  *reinterpret_cast<uint32_t*>(p + 0) = AuxTraceInfoRecord::AUX_TYPE_ETM;
+  *reinterpret_cast<uint32_t*>(p + 4) = 0;
+  *reinterpret_cast<uint64_t*>(p + 8) = 1;   // version
+  *reinterpret_cast<uint32_t*>(p + 16) = 2;  // nr_cpu
+  *reinterpret_cast<uint32_t*>(p + 20) = 0;  // pmu_type
+  *reinterpret_cast<uint64_t*>(p + 24) = 0;  // snapshot
+  p += data_type_size;
+
+  AuxTraceInfoRecord::ETM4Info<0>* etm1 = reinterpret_cast<AuxTraceInfoRecord::ETM4Info<0>*>(p);
+  etm1->magic = AuxTraceInfoRecord::MAGIC_ETM4;
+  etm1->cpu = 0;
+  etm1->nrtrcparams = 7;
+  etm1->trctraceidr = 10;  // trace id 10
+  p += info_block_size;
+
+  AuxTraceInfoRecord::ETM4Info<0>* etm2 = reinterpret_cast<AuxTraceInfoRecord::ETM4Info<0>*>(p);
+  etm2->magic = AuxTraceInfoRecord::MAGIC_ETM4;
+  etm2->cpu = 1;
+  etm2->nrtrcparams = 7;
+  etm2->trctraceidr = 10;  // trace id 10 (duplicate!)
+  p += info_block_size;
+
+  AuxTraceInfoRecord record;
+  perf_event_attr attr;
+  ASSERT_TRUE(record.Parse(attr, buffer.data(), buffer.data() + total_size));
+
+  DummyETMThreadTree thread_tree;
+  std::unique_ptr<ETMDecoder> decoder = ETMDecoder::Create(record, thread_tree);
+
+  ASSERT_EQ(decoder, nullptr);
 }
