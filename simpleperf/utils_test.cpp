@@ -177,7 +177,9 @@ TEST(utils, BitsToString) {
 
 TEST(utils, HasSystemWideRecordingAbility) {
 #if defined(__linux__)
-  if (IsRoot()) {
+  std::optional<int> paranoid = ReadPerfEventAllowStatus();
+  bool paranoid_allow_cpu = paranoid.has_value() && paranoid.value() <= 0;
+  if (IsRoot() || paranoid_allow_cpu) {
     ASSERT_TRUE(HasSystemWideRecordingAbility());
   } else {
     ASSERT_FALSE(HasSystemWideRecordingAbility());

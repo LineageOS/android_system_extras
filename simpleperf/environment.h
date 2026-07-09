@@ -77,6 +77,7 @@ bool ReadThreadNameAndPid(pid_t tid, std::string* comm, pid_t* pid);
 bool GetProcessForThread(pid_t tid, pid_t* pid);
 bool GetThreadName(pid_t tid, std::string* name);
 bool CheckPerfEventLimit();
+std::optional<int> ReadPerfEventAllowStatus();
 bool SetPerfEventLimits(uint64_t sample_freq, size_t cpu_percent, uint64_t mlock_kb);
 bool GetMaxSampleFrequency(uint64_t* max_sample_freq);
 bool SetMaxSampleFrequency(uint64_t max_sample_freq);

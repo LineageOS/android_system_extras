@@ -223,7 +223,7 @@ bool GetModuleBuildId(const std::string& module_name, BuildId* build_id,
  */
 static const char* perf_event_allow_path = "/proc/sys/kernel/perf_event_paranoid";
 
-static std::optional<int> ReadPerfEventAllowStatus() {
+std::optional<int> ReadPerfEventAllowStatus() {
   std::string s;
   if (!android::base::ReadFileToString(perf_event_allow_path, &s)) {
     PLOG(DEBUG) << "failed to read " << perf_event_allow_path;
