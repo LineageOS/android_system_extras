@@ -139,9 +139,18 @@ using UnorderedETMBranchMap = std::unordered_map<
     uint64_t, std::unordered_map<const ETMBranch*, uint64_t, ETMBranchHash, ETMBranchEqual>>;
 
 struct ETMBinary {
-  DsoType dso_type;
+  DsoType dso_type = DSO_UNKNOWN_FILE;
   UnorderedETMBranchMap branch_map;
   std::unordered_set<ETMBranch> branch_pool;
+
+  ETMBinary() = default;
+  ~ETMBinary() = default;
+
+  ETMBinary(const ETMBinary& other) = delete;
+  ETMBinary& operator=(const ETMBinary& other) = delete;
+
+  ETMBinary(ETMBinary&&) = default;
+  ETMBinary& operator=(ETMBinary&&) = default;
 
   const ETMBranch* GetBranch(const ETMBranch& branch) {
     return &(*branch_pool.insert(branch).first);
