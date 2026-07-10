@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include "ETMDecoder.h"
+#include "SPEDecoder.h"
 #include "event_attr.h"
 #include "event_type.h"
 #include "record.h"
@@ -339,4 +340,11 @@ TEST(record, AuxTraceInfoRecord_DuplicateTraceId) {
   std::unique_ptr<ETMDecoder> decoder = ETMDecoder::Create(record, thread_tree);
 
   ASSERT_EQ(decoder, nullptr);
+}
+
+TEST_F(RecordTest, SpeSampleRecordCheck) {
+  SampleRecord r;
+  ASSERT_FALSE(r.IsSpeSampleRecord());
+  SpeSampleRecord spe_r;
+  ASSERT_TRUE(spe_r.IsSpeSampleRecord());
 }

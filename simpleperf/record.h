@@ -431,6 +431,7 @@ struct SampleRecord : public Record {
                uint64_t additional_sample_type = 0, const std::vector<uint64_t>& user_regs = {});
 
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
+  virtual bool IsSpeSampleRecord() const { return false; }
   void ReplaceRegAndStackWithCallChain(const std::vector<uint64_t>& ips);
   // Remove kernel callchain, return true if there is a user space callchain left, otherwise
   // return false.

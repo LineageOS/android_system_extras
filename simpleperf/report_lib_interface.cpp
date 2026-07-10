@@ -739,13 +739,17 @@ const EventInfo& ReportLib::FindEvent(const SampleRecord& r) {
   }
   size_t attr_index = record_file_reader_->GetAttrIndexOfRecord(&r);
   if (IsSpeEventName(events_[attr_index].name)) {
-    const SpeSampleRecord& spe_record = static_cast<const SpeSampleRecord&>(r);
-    uint64_t index = spe_record.GetSpeEventId();
-    if ((attr_index + index) < events_.size()) {
-      return events_[attr_index + index];
+    if (r.IsSpeSampleRecord()) {
+      const SpeSampleRecord& spe_record = static_cast<const SpeSampleRecord&>(r);
+      uint64_t index = spe_record.GetSpeEventId();
+      if ((attr_index + index) < events_.size()) {
+        return events_[attr_index + index];
+      } else {
+        LOG(ERROR) << "Invalid SPE event id, attribute index: " << attr_index
+                   << " event id: " << index << "; size of events array: " << events_.size();
+      }
     } else {
-      LOG(ERROR) << "Invalid SPE event id, attribute index: " << attr_index
-                 << " event id: " << index << "; size of events array: " << events_.size();
+      LOG(ERROR) << "Expected SpeSampleRecord for SPE event: " << events_[attr_index].name;
     }
   }
   return events_[attr_index];

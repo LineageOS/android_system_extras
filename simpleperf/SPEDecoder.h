@@ -65,6 +65,7 @@ struct SpeSampleRecord : public SampleRecord {
         spe_event_id_(spe_event_id) {};
   uint64_t GetSpeEventId() const { return spe_event_id_; };
   void SetSpeEventId(uint64_t event_id) { spe_event_id_ = event_id; }
+  bool IsSpeSampleRecord() const override { return true; }
 
  private:
   uint64_t spe_event_id_;  // Single event id after the Sample is replicated for all events.
