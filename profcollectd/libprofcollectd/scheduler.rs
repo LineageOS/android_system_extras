@@ -115,7 +115,12 @@ impl Scheduler {
             _ => Duration::from_millis(sampling_period as u64),
         };
         if check_space_limit(&TRACE_OUTPUT_DIR, config)? {
-            trace_provider.lock().unwrap().trace_app(&TRACE_OUTPUT_DIR, tag, &duration, &pids_str);
+            trace_provider.lock().unwrap().trace_process(
+                &TRACE_OUTPUT_DIR,
+                tag,
+                &duration,
+                &pids_str,
+            );
         }
         Ok(())
     }
