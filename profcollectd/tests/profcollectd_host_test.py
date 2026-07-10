@@ -133,6 +133,7 @@ class ProfcollectdHostTest(unittest.TestCase):
         ("system/bin/profcollectctl", "/system/bin/profcollectctl"),
         ("system/lib64/liblibprofcollectd.dylib.so", "/system/lib64/liblibprofcollectd.dylib.so"),
         ("system/lib64/libsimpleperf_profcollect.so", "/system/lib64/libsimpleperf_profcollect.so"),
+        ("system/lib64/libsimpleperf.so", "/system/lib64/libsimpleperf.so"),
     ]
     for local, remote in binaries:
       self.run_adb(["push", str(Path(self.product_out) / local), remote])
