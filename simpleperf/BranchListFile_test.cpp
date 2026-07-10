@@ -85,6 +85,21 @@ static bool IsETMDataEqual(ETMBinaryMap& data1, ETMBinaryMap& data2) {
   return true;
 }
 
+static ETMBinaryMap CopyETMData(const ETMBinaryMap& src) {
+  ETMBinaryMap dest;
+  for (const auto& [key, src_binary] : src) {
+    ETMBinary& dest_binary = dest[key];
+    dest_binary.dso_type = src_binary.dso_type;
+    for (const auto& [addr, src_b_map] : src_binary.branch_map) {
+      auto& dest_b_map = dest_binary.branch_map[addr];
+      for (const auto& [branch_ptr, count] : src_b_map) {
+        dest_b_map[dest_binary.GetBranch(*branch_ptr)] = count;
+      }
+    }
+  }
+  return dest;
+}
+
 namespace simpleperf {
 static bool operator<(const LBRBranch& b1, const LBRBranch& b2) {
   if (b1.from_binary_id != b2.from_binary_id) return b1.from_binary_id < b2.from_binary_id;
@@ -162,7 +177,7 @@ TEST(BranchListProtoReaderWriter, smoke) {
         auto writer =
             BranchListProtoWriter::CreateForFile(tmpfile.path, compress, max_branches_per_message);
         ASSERT_TRUE(writer);
-        ETMBinaryMap etm_copy = etm_data;
+        ETMBinaryMap etm_copy = CopyETMData(etm_data);
         ASSERT_TRUE(
             writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy), addr_type)));
         LBRData lbr_copy = lbr_data;
@@ -189,7 +204,7 @@ TEST(BranchListProtoReaderWriter, smoke) {
         auto writer =
             BranchListProtoWriter::CreateForString(&s, compress, max_branches_per_message);
         ASSERT_TRUE(writer);
-        ETMBinaryMap etm_copy = etm_data;
+        ETMBinaryMap etm_copy = CopyETMData(etm_data);
         ASSERT_TRUE(
             writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_copy), addr_type)));
         LBRData lbr_copy = lbr_data;
