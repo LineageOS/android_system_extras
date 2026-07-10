@@ -21,6 +21,9 @@
 #include <sys/capability.h>
 #endif
 
+#if defined(__ANDROID__)
+#include <private/android_filesystem_config.h>
+#endif
 #include <unistd.h>
 
 #include <array>
@@ -81,6 +84,14 @@ bool IsRoot() {
 #endif
   }
   return is_root == 1;
+}
+
+bool IsProfcollectd() {
+#if defined(__ANDROID__)
+  return getuid() == AID_PROFCOLLECTD;
+#else
+  return false;
+#endif
 }
 
 bool HasSystemWideRecordingAbility() {

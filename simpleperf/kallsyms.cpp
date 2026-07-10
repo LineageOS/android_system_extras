@@ -95,7 +95,7 @@ ScopedKptrUnrestrict::ScopedKptrUnrestrict() {
     return;
   }
 
-  if (GetAndroidVersion() >= 12 && IsRoot()) {
+  if (GetAndroidVersion() >= 12 && (IsRoot() || IsProfcollectd())) {
     // Enable kernel addresses by setting property.
     if (!android::base::SetProperty(kLowerPtrRestrictAndroidProp, "1")) {
       LOG(DEBUG) << "Unable to set " << kLowerPtrRestrictAndroidProp << " to 1.";
