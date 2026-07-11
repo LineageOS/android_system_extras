@@ -327,7 +327,7 @@ cc_defaults {
 }
 
 cc_library_static {
-    name: "libsimpleperf",
+    name: "libsimpleperf_static",
     defaults: [
         "libsimpleperf_srcs",
         "simpleperf_static_libs",
@@ -341,17 +341,38 @@ cc_library_static {
     use_version_lib: false,
 }
 
+cc_library_shared {
+    name: "libsimpleperf",
+    defaults: [
+        "libsimpleperf_srcs",
+        "simpleperf_shared_libs",
+    ],
+    host_supported: false,
+    proto: {
+        type: "lite",
+    },
+    static_libs: [
+        "libbuildversion",
+    ],
+    use_version_lib: true,
+    ldflags: ["-Wl,--exclude-libs=ALL"],
+}
+
 // simpleperf shipped in system image
 cc_binary {
     name: "simpleperf",
     defaults: [
-        "simpleperf_shared_libs",
+        "simpleperf_cflags",
     ],
     host_supported: false,
     srcs: [
         "main.cpp",
     ],
-    static_libs: ["libsimpleperf"],
+    shared_libs: [
+        "libbase",
+        "liblog",
+        "libsimpleperf",
+    ],
     target: {
         android: {
             compile_multilib: "first",
@@ -362,18 +383,20 @@ cc_binary {
 
 cc_library {
     name: "libsimpleperf_profcollect",
-    defaults: ["simpleperf_shared_libs"],
+    defaults: ["simpleperf_cflags"],
     srcs: ["profcollect.cpp"],
     host_supported: false,
     ldflags: ["-Wl,--exclude-libs=ALL"],
     static_libs: [
         "libcmd",
-        "libsimpleperf",
     ],
     shared_libs: [
+        "libbase",
         "libbinder",
+        "liblog",
         "libpower",
         "libselinux",
+        "libsimpleperf",
         "libutils",
     ],
 }
@@ -422,7 +445,7 @@ cc_binary {
         "main.cpp",
     ],
     static_libs: [
-        "libsimpleperf",
+        "libsimpleperf_static",
     ],
 
     min_sdk_version: "29",
@@ -510,7 +533,7 @@ cc_library {
         "record_lib_interface.cpp",
     ],
     static_libs: [
-        "libsimpleperf",
+        "libsimpleperf_static",
     ],
     target: {
         darwin: {
@@ -535,7 +558,7 @@ cc_library_shared {
         "report_lib_interface.cpp",
         "report_utils_interface.cpp",
     ],
-    static_libs: ["libsimpleperf"],
+    static_libs: ["libsimpleperf_static"],
 
     target: {
         android: {
@@ -667,7 +690,7 @@ cc_test {
     ],
     static_libs: [
         "libgmock",
-        "libsimpleperf",
+        "libsimpleperf_static",
     ],
     target: {
         android: {
@@ -703,7 +726,7 @@ cc_benchmark {
         "test_util.cpp",
     ],
     static_libs: [
-        "libsimpleperf",
+        "libsimpleperf_static",
     ],
     sanitize: {
         memtag_heap: false,
@@ -721,7 +744,7 @@ cc_test {
     srcs: [
         "cpu_hotplug_test.cpp",
     ],
-    static_libs: ["libsimpleperf"],
+    static_libs: ["libsimpleperf_static"],
     target: {
         android: {
             test_suites: ["device-tests"],
@@ -750,7 +773,7 @@ cc_library_static {
     ],
     whole_static_libs: [
         "libgmock",
-        "libsimpleperf",
+        "libsimpleperf_static",
         "libsimpleperf_regex",
     ],
 }
@@ -811,7 +834,7 @@ cc_fuzz {
         "libsimpleperf_report_fuzzer.cpp",
     ],
     static_libs: [
-        "libsimpleperf",
+        "libsimpleperf_static",
     ],
     target: {
         linux: {
@@ -841,7 +864,7 @@ cc_fuzz {
         "simpleperf_writer_fuzzer.cpp",
     ],
     static_libs: [
-        "libsimpleperf",
+        "libsimpleperf_static",
     ],
     target: {
         linux: {
