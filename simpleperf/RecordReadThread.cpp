@@ -28,6 +28,7 @@
 #include "record.h"
 #include "utils/binary_utils.h"
 #include "utils/math_utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 
@@ -398,7 +399,10 @@ std::unique_ptr<Record> RecordReadThread::GetRecord() {
 }
 
 void RecordReadThread::RunReadThread() {
-  IncreaseThreadPriority();
+  // If running in profcollectd, we prefer to reduce system impact by not using nice -20.
+  if (!IsProfcollectd()) {
+    IncreaseThreadPriority();
+  }
   IOEventLoop loop;
   CHECK(loop.AddReadEvent(read_cmd_fd_, [&]() { return HandleCmd(loop); }));
   loop.RunLoop();
