@@ -22,6 +22,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fs::{read_dir, remove_file};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
@@ -162,26 +163,33 @@ fn get_kernel_release() -> String {
     }
 }
 
-pub fn clear_data() -> Result<()> {
-    fn remove_files(path: &Path) -> Result<()> {
-        read_dir(path)?
+fn remove_files_in_dir<F>(path: &Path, predicate: F) -> Result<()>
+where
+    F: Fn(&std::fs::DirEntry) -> bool,
+{
+    if let Ok(entries) = read_dir(path) {
+        entries
             .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|e| e.is_file() && e != *LOG_FILE)
-            .try_for_each(remove_file)?;
-        Ok(())
+            .filter(|e| e.path().is_file() && predicate(e))
+            .try_for_each(|e| remove_file(e.path()))?;
     }
-
-    remove_files(&TRACE_OUTPUT_DIR)?;
-    remove_files(&PROFILE_OUTPUT_DIR)?;
-    remove_files(&REPORT_OUTPUT_DIR)?;
     Ok(())
 }
+
+pub fn clear_data() -> Result<()> {
+    for dir in [&TRACE_OUTPUT_DIR, &PROFILE_OUTPUT_DIR, &REPORT_OUTPUT_DIR] {
+        remove_files_in_dir(dir, |e| e.path() != *LOG_FILE)?;
+    }
+    Ok(())
+}
+
 pub fn clear_processed_files() -> Result<()> {
-    read_dir(&PROFILE_OUTPUT_DIR as &Path)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|e| e.is_file() && e != (&CONFIG_FILE as &Path))
-        .try_for_each(remove_file)?;
+    remove_files_in_dir(&PROFILE_OUTPUT_DIR, |e| e.path() != *CONFIG_FILE)
+}
+
+pub fn check_and_cleanup_root_files() -> Result<()> {
+    for dir in [&TRACE_OUTPUT_DIR, &PROFILE_OUTPUT_DIR, &REPORT_OUTPUT_DIR] {
+        remove_files_in_dir(dir, |e| e.metadata().is_ok_and(|m| m.uid() == 0))?;
+    }
     Ok(())
 }

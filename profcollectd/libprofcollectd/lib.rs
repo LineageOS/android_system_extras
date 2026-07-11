@@ -61,6 +61,7 @@ impl IProviderStatusCallback for ProviderStatusCallback {
 pub fn init_service() -> Result<()> {
     binder::ProcessState::start_thread_pool();
 
+    config::check_and_cleanup_root_files()?;
     let profcollect_binder_service = ProfcollectdBinderService::new()?;
     binder::add_service(
         PROFCOLLECTD_SERVICE_NAME,

@@ -2,8 +2,9 @@ service profcollectd /system/bin/profcollectd
     class late_start
     disabled
     oneshot
-    user root
-    group root shell wakelock
+    user profcollectd
+    group profcollectd readproc wakelock package_info
+    capabilities SYS_PTRACE
     task_profiles ServiceCapacityLow
 
 service profcollectctl_set_property /system/bin/profcollectctl set-property
@@ -22,10 +23,15 @@ service profcollectctl_reset /system/bin/profcollectctl reset
 
 on post-fs-data
     # Create directory for profcollectd.
-    mkdir /data/misc/profcollectd 0770 shell shell
-    mkdir /data/misc/profcollectd/trace 0770 shell shell
-    mkdir /data/misc/profcollectd/output 0770 shell shell
-    mkdir /data/misc/profcollectd/report 0770 shell shell
+    mkdir /data/misc/profcollectd 0770 profcollectd system
+    mkdir /data/misc/profcollectd/trace 0770 profcollectd system
+    mkdir /data/misc/profcollectd/output 2770 profcollectd system
+    mkdir /data/misc/profcollectd/report 2770 profcollectd system
+
+on post-fs-data && property:ro.debuggable=1
+    # Allow shell to traverse directories on debuggable builds for BetterBug upload
+    chmod 0771 /data/misc/profcollectd
+    chmod 2771 /data/misc/profcollectd/report
 
 on property:sys.boot_completed=1
     # Sync device configs to system properties. This is a workaround for b/433651427,

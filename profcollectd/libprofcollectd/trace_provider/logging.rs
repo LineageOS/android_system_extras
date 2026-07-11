@@ -71,18 +71,6 @@ impl TraceProvider for LoggingTraceProvider {
         );
     }
 
-    fn trace_app(&self, trace_dir: &Path, tag: &str, sampling_period: &Duration, processes: &str) {
-        let trace_file = trace_provider::get_path(trace_dir, tag, LOGGING_TRACEFILE_EXTENSION);
-
-        log::info!(
-            "Trace event triggered, tag {}, app processes {}, sampling for {}ms, saving to {}",
-            tag,
-            processes,
-            sampling_period.as_millis(),
-            trace_file.display()
-        );
-    }
-
     fn process(&self, _trace_dir: &Path, _profile_dir: &Path, _binary_filter: &str) -> Result<()> {
         log::info!("Process event triggered");
         Ok(())

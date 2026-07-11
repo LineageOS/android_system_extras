@@ -28,6 +28,7 @@ bool GetLogSeverity(std::string_view name, android::base::LogSeverity* severity)
 std::string_view GetLogSeverityName();
 
 bool IsRoot();
+bool IsProfcollectd();
 bool HasSystemWideRecordingAbility();
 
 size_t GetPageSize();

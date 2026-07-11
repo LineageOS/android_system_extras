@@ -180,6 +180,7 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
             &mmap_pages_str,
             "-o",
             trace_file.to_str().unwrap(),
+            "--restricted-env",
         ];
         simpleperf_profcollect::run_record_cmd(&args);
     }
@@ -191,11 +192,39 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
         sampling_period: &Duration,
         processes: &str,
     ) {
-        self.record(trace_dir, tag, sampling_period, processes, false);
-    }
-
-    fn trace_app(&self, trace_dir: &Path, tag: &str, sampling_period: &Duration, processes: &str) {
-        self.record(trace_dir, tag, sampling_period, processes, true);
+        let trace_file = trace_provider::get_path(trace_dir, tag, ETM_TRACEFILE_EXTENSION);
+        let event_name = "cs-etm:u";
+        let duration: String = sampling_period.as_secs_f64().to_string();
+        let buffer_config = match get_memory_adaptive_buffer_config() {
+            Ok(config) => config,
+            Err(e) => {
+                log::warn!("Failed to get memory adaptive buffer config: {}", e);
+                return;
+            }
+        };
+        let user_buffer_size_str = buffer_config.user_buffer_size.to_string();
+        let aux_buffer_size_str = buffer_config.aux_buffer_size.to_string();
+        let mmap_pages_str = buffer_config.mmap_pages.to_string();
+        let args: Vec<&str> = vec![
+            "-p",
+            processes,
+            "-e",
+            event_name,
+            "--duration",
+            &duration,
+            "-z",
+            "--no-dump-symbols",
+            "--user-buffer-size",
+            &user_buffer_size_str,
+            "--aux-buffer-size",
+            &aux_buffer_size_str,
+            "-m",
+            &mmap_pages_str,
+            "-o",
+            trace_file.to_str().unwrap(),
+            "--restricted-env",
+        ];
+        simpleperf_profcollect::run_record_cmd(&args);
     }
 
     fn process(&self, trace_dir: &Path, profile_dir: &Path, binary_filter: &str) -> Result<()> {
@@ -254,50 +283,5 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
 impl SimpleperfEtmTraceProvider {
     pub fn supported() -> bool {
         simpleperf_profcollect::is_etm_driver_available()
-    }
-
-    fn record(
-        &self,
-        trace_dir: &Path,
-        tag: &str,
-        sampling_period: &Duration,
-        processes: &str,
-        restricted: bool,
-    ) {
-        let trace_file = trace_provider::get_path(trace_dir, tag, ETM_TRACEFILE_EXTENSION);
-        let event_name = "cs-etm:u";
-        let duration: String = sampling_period.as_secs_f64().to_string();
-        let buffer_config = match get_memory_adaptive_buffer_config() {
-            Ok(config) => config,
-            Err(e) => {
-                log::warn!("Failed to get memory adaptive buffer config: {}", e);
-                return;
-            }
-        };
-        let user_buffer_size_str = buffer_config.user_buffer_size.to_string();
-        let aux_buffer_size_str = buffer_config.aux_buffer_size.to_string();
-        let mmap_pages_str = buffer_config.mmap_pages.to_string();
-        let mut args: Vec<&str> = vec![
-            "-p",
-            processes,
-            "-e",
-            event_name,
-            "--duration",
-            &duration,
-            "-z",
-            "--no-dump-symbols",
-            "--user-buffer-size",
-            &user_buffer_size_str,
-            "--aux-buffer-size",
-            &aux_buffer_size_str,
-            "-m",
-            &mmap_pages_str,
-            "-o",
-            trace_file.to_str().unwrap(),
-        ];
-        if restricted {
-            args.push("--restricted-env");
-        }
-        simpleperf_profcollect::run_record_cmd(&args);
     }
 }
