@@ -18,12 +18,19 @@
 
 #include <algorithm>
 #include <bit>
+#include <ios>
+#include <memory>
 #include <print>
 #include <unordered_map>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <android-base/logging.h>
 #include <android-base/macros.h>
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 
 #include "OfflineUnwinder.h"
 #include "dso.h"
@@ -84,7 +91,7 @@ static std::string RecordTypeToString(int record_type) {
   if (it != record_type_names.end()) {
     return it->second;
   }
-  return android::base::StringPrintf("unknown(%d)", record_type);
+  return android::base::StrCat("unknown(", std::to_string(record_type), ")");
 }
 
 template <>

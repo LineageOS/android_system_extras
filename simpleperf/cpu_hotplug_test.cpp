@@ -24,13 +24,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <print>
+#include <string>
 #include <thread>
 #include <unordered_map>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 
 #include "environment.h"
 #include "event_attr.h"
@@ -92,7 +94,8 @@ class ScopedMpdecisionKiller {
 #endif
 
 static bool IsCpuOnline(int cpu, bool* has_error) {
-  std::string filename = android::base::StringPrintf("/sys/devices/system/cpu/cpu%d/online", cpu);
+  std::string filename =
+      android::base::StrCat("/sys/devices/system/cpu/cpu", std::to_string(cpu), "/online");
   std::string content;
   bool ret = android::base::ReadFileToString(filename, &content);
   if (!ret) {
@@ -113,7 +116,8 @@ static bool SetCpuOnline(int cpu, bool online) {
   if (ret == online) {
     return true;
   }
-  std::string filename = android::base::StringPrintf("/sys/devices/system/cpu/cpu%d/online", cpu);
+  std::string filename =
+      android::base::StrCat("/sys/devices/system/cpu/cpu", std::to_string(cpu), "/online");
   std::string content = online ? "1" : "0";
   ret = android::base::WriteStringToFile(content, filename);
   if (!ret) {

@@ -27,7 +27,6 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 
 #include "JITDebugReader.h"
@@ -52,15 +51,15 @@ struct MemStat {
   std::string vm_rss;
 
   std::string ToString() const {
-    return android::base::StringPrintf("VmPeak:%s;VmSize:%s;VmHWM:%s;VmRSS:%s", vm_peak.c_str(),
-                                       vm_size.c_str(), vm_hwm.c_str(), vm_rss.c_str());
+    return android::base::StrCat("VmPeak:", vm_peak, ";VmSize:", vm_size,
+                                 ";VmHWM:", vm_hwm, ";VmRSS:", vm_rss);
   }
 };
 
 static bool GetMemStat(MemStat* stat) {
   std::string s;
-  if (!android::base::ReadFileToString(android::base::StringPrintf("/proc/%d/status", getpid()),
-                                       &s)) {
+  if (!android::base::ReadFileToString(
+          android::base::StrCat("/proc/", std::to_string(getpid()), "/status"), &s)) {
     PLOG(ERROR) << "Failed to read process status";
     return false;
   }

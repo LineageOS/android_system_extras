@@ -21,7 +21,6 @@
 #include <unistd.h>
 
 #include <android-base/file.h>
-#include <android-base/stringprintf.h>
 
 #include <map>
 #include <memory>

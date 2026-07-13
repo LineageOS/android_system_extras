@@ -29,7 +29,6 @@
 
 #include <android-base/file.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <packagelistparser/packagelistparser.h>
 #include <private/android_filesystem_config.h>
@@ -44,7 +43,6 @@ using android::base::ParseInt;
 using android::base::ParseUint;
 using android::base::Realpath;
 using android::base::StartsWith;
-using android::base::StringPrintf;
 using namespace simpleperf;
 
 // simpleperf_app_runner is used to run simpleperf to profile apps with <profileable shell="true">

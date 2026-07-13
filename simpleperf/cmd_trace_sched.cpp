@@ -387,7 +387,7 @@ void TraceSchedCommand::ReportProcessInfo(const std::vector<ProcessInfo>& proces
     return StringPrintf("%.2f%%", entry->percentage);
   });
   displayer.AddDisplayFunction(
-      "Pid", [](const ReportEntry* entry) { return StringPrintf("%d", entry->pid); });
+      "Pid", [](const ReportEntry* entry) { return std::to_string(entry->pid); });
   displayer.AddDisplayFunction("Name", [](const ReportEntry* entry) { return entry->name; });
   for (auto& entry : entries) {
     displayer.AdjustWidth(&entry);

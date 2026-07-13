@@ -25,12 +25,18 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <utils/Trace.h>
+
+#include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 
 #include "environment.h"
 #include "event_attr.h"
@@ -111,8 +117,9 @@ EventFd::~EventFd() {
 }
 
 std::string EventFd::Name() const {
-  return android::base::StringPrintf("perf_event_file(event %s, tid %d, cpu %d)",
-                                     event_name_.c_str(), tid_, cpu_);
+  return android::base::StrCat("perf_event_file(event ", event_name_, ", tid ",
+                               std::to_string(tid_), ", cpu ",
+                               std::to_string(cpu_), ")");
 }
 
 uint64_t EventFd::Id() const {
@@ -158,8 +165,10 @@ bool EventFd::ReadCounter(PerfCounter& counter) const {
 void EventFd::TraceCounter(uint64_t value) {
   if (!trace_name_.has_value()) {
     trace_name_ =
-        (tid_ >= 0) ? android::base::StringPrintf("%s_tid%d_cpu%d", event_name_.c_str(), tid_, cpu_)
-                    : android::base::StringPrintf("%s_cpu%d", event_name_.c_str(), cpu_);
+        (tid_ >= 0)
+            ? android::base::StrCat(event_name_, "_tid", std::to_string(tid_), "_cpu",
+                                    std::to_string(cpu_))
+            : android::base::StrCat(event_name_, "_cpu", std::to_string(cpu_));
   }
   ATRACE_INT64(trace_name_->c_str(), value - last_counter_value_);
   last_counter_value_ = value;

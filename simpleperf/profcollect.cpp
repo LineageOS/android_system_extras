@@ -15,11 +15,17 @@
  */
 
 #include <time.h>
+
 #include <algorithm>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include <android-base/file.h>
 #include <android-base/properties.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <cmd.h>
 
@@ -139,8 +145,9 @@ static void FileLogger(android::base::LogId id, android::base::LogSeverity sever
     localtime_r(&t, &now);
     char timestamp[32];
     strftime(timestamp, sizeof(timestamp), "%m-%d %H:%M:%S", &now);
-    std::string s = android::base::StringPrintf("%s %c %s %s:%u] %s\n", tag, severity_char,
-                                                timestamp, file, line, message);
+    std::string s = android::base::StrCat(tag, " ", std::string_view(&severity_char, 1), " ",
+                                          timestamp, " ", file, ":", std::to_string(line),
+                                          "] ", message, "\n");
     WriteStringToFd(s, log_fd);
   }
   saved_log_func(id, severity, tag, file, line, message);
