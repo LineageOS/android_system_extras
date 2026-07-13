@@ -26,36 +26,13 @@ mod trace_provider;
 pub use device_config::write_config_to_properties;
 
 use anyhow::{Context, Result};
-use nix::sys::sysinfo;
 use profcollectd_aidl_interface::aidl::com::android::server::profcollect::IProfCollectd::{
     self, BnProfCollectd,
 };
-use profcollectd_aidl_interface::aidl::com::android::server::profcollect::IProviderStatusCallback::{IProviderStatusCallback, BnProviderStatusCallback};
 use profcollectd_aidl_interface::binder::{self, BinderFeatures};
-use service::{err_to_binder_status, ProfcollectdBinderService};
-use std::time::Duration;
+use service::ProfcollectdBinderService;
 
 const PROFCOLLECTD_SERVICE_NAME: &str = "profcollectd";
-
-struct ProviderStatusCallback;
-
-impl binder::Interface for ProviderStatusCallback {}
-
-impl IProviderStatusCallback for ProviderStatusCallback {
-    fn onProviderReady(&self) -> binder::Result<()> {
-        // If we have waited too long for the provider to be ready, then we have passed
-        // boot phase, and no need to collect boot profile.
-        const TIMEOUT_TO_COLLECT_BOOT_PROFILE: Duration = Duration::from_secs(3);
-        let elapsed = sysinfo::sysinfo()
-            .context("Failed to get sysinfo")
-            .map_err(err_to_binder_status)?
-            .uptime();
-        if elapsed < TIMEOUT_TO_COLLECT_BOOT_PROFILE {
-            trace_system("boot", 0).map_err(err_to_binder_status)?;
-        }
-        Ok(())
-    }
-}
 
 /// Initialize profcollectd service.
 pub fn init_service() -> Result<()> {
@@ -69,10 +46,6 @@ pub fn init_service() -> Result<()> {
             .as_binder(),
     )
     .context("Failed to register service.")?;
-
-    let cb =
-        BnProviderStatusCallback::new_binder(ProviderStatusCallback, BinderFeatures::default());
-    get_profcollectd_service()?.registerProviderStatusCallback(&cb)?;
 
     binder::ProcessState::join_thread_pool();
     Ok(())
