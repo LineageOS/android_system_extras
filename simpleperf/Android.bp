@@ -211,10 +211,10 @@ cc_defaults {
     shared_libs: [
         "libbase",
         "libcutils",
-        "libpackagelistparser",
         "libevent",
         "liblog",
         "liblzma",
+        "libpackagelistparser",
         "libpcre2",
         "libprocinfo",
         "libprotobuf-cpp-lite",
@@ -773,8 +773,8 @@ cc_library_static {
     ],
     whole_static_libs: [
         "libgmock",
-        "libsimpleperf_static",
         "libsimpleperf_regex",
+        "libsimpleperf_static",
     ],
 }
 
@@ -815,6 +815,9 @@ cc_defaults {
 
         triage_assignee: "yabinc@google.com",
         componentid: 1284821,
+        hotlists: [
+            "8368383",
+        ],
         cc: ["android-llvm-dev@google.com"],
     },
 }
