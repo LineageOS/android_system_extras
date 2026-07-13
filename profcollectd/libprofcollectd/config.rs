@@ -18,7 +18,7 @@
 
 use anyhow::Result;
 use macaddr::MacAddr6;
-use rand::Rng;
+use rand::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fs::{read_dir, remove_file};
@@ -149,7 +149,7 @@ where
 }
 
 fn generate_random_node_id() -> MacAddr6 {
-    let mut node_id = rand::thread_rng().r#gen::<[u8; 6]>();
+    let mut node_id = rand::rng().random::<[u8; 6]>();
     node_id[0] |= 0x1;
     MacAddr6::from(node_id)
 }
