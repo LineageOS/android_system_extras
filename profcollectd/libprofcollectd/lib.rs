@@ -82,7 +82,7 @@ pub fn report(user_ids: &[i32]) -> Result<String> {
 
 /// Clear all local data.
 pub fn reset() {
-    storage::clear_data();
+    storage::clear_all_data();
 }
 
 /// Inits logging for Android

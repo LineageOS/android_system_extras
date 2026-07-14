@@ -24,7 +24,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 use uuid::Uuid;
 use uuid::v1::{Context, Timestamp};
 use zip::CompressionMethod::Deflated;
@@ -193,17 +193,6 @@ fn get_report_filename(node_id: &MacAddr6, user_id: Option<u32>) -> Result<Strin
         Some(id) => Ok(format!("{}_{}", uuid, id)),
         None => Ok(uuid.to_string()),
     }
-}
-
-/// Get report creation timestamp through its filename (version 1 UUID).
-pub fn get_report_ts(filename: &str) -> Result<SystemTime> {
-    let uuid_str =
-        filename.split('_').next().ok_or_else(|| anyhow!("Invalid filename: {}", filename))?;
-    let uuid_ts = Uuid::parse_str(uuid_str)?
-        .get_timestamp()
-        .ok_or_else(|| anyhow!("filename is not a valid V1 UUID."))?
-        .to_unix();
-    Ok(SystemTime::UNIX_EPOCH + Duration::new(uuid_ts.0, uuid_ts.1))
 }
 
 struct CountingWriter<W: Write> {

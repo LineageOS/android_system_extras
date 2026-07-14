@@ -14,6 +14,7 @@
 # limitations under the License.
 
 from contextlib import contextmanager
+import datetime
 import os
 from pathlib import Path
 import re
@@ -491,6 +492,109 @@ class ProfcollectdHostTest(unittest.TestCase):
     self.verify_report_files(
         report_filename,
         ["test_report_1.data", "test_report_2.data", "config.json", "trace.log"],
+    )
+
+  def get_expired_report_filename(self):
+    # 15 days ago in 100-ns intervals since 1582
+    intervals = int((time.time() - 15 * 24 * 3600 + 12219292800) * 10000000)
+    time_low = intervals & 0xFFFFFFFF
+    time_mid = (intervals >> 32) & 0xFFFF
+    time_hi = (intervals >> 48) & 0x0FFF
+    time_hi_and_version = time_hi | 0x1000
+    u = uuid.UUID(
+        fields=(
+            time_low,
+            time_mid,
+            time_hi_and_version,
+            0x80,
+            0x00,
+            0x123456789ABC,
+        )
+    )
+    return str(u)
+
+  def test_remove_old_report(self):
+    expired_ts = (
+        datetime.datetime.now() - datetime.timedelta(days=15)
+    ).strftime("%Y-%m-%dT%H:%M:%S")
+
+    # Create a very old report file
+    print("Creating a fake old report...")
+    old_report_filename = self.get_expired_report_filename()
+    self.run_adb([
+        "shell",
+        "touch",
+        "-d",
+        expired_ts,
+        f"{self.report_dir}/{old_report_filename}.zip",
+    ])
+    # Verify it exists
+    old_reports = self.find_files(self.report_dir, f"{old_report_filename}.zip")
+    self.assertTrue(old_reports, "Failed to create fake old report")
+
+    # Create a fake expired profile right inside profile dir
+    print("Creating a fake expired profile...")
+    self.run_adb([
+        "shell",
+        "touch",
+        "-d",
+        expired_ts,
+        f"{PROFILE_DIR}/fake.data",
+    ])
+    fake_profiles = self.find_files(PROFILE_DIR, "fake.data")
+    self.assertTrue(fake_profiles, "Failed to create fake profile")
+
+    # Create a fake expired raw trace right inside trace dir
+    print("Creating a fake expired raw trace...")
+    self.run_adb([
+        "shell",
+        "touch",
+        "-d",
+        expired_ts,
+        f"{TRACE_DIR}/fake_old.etmtrace",
+    ])
+    fake_traces = self.find_files(TRACE_DIR, "fake_old.etmtrace")
+    self.assertTrue(fake_traces, "Failed to create fake expired raw trace")
+
+    # Create a fresh profile right now so that pack_report succeeds when generating report
+    print("Creating a current fresh profile...")
+    self.run_adb([
+        "shell",
+        "touch",
+        f"{PROFILE_DIR}/current.data",
+    ])
+    current_profiles = self.find_files(PROFILE_DIR, "current.data")
+    self.assertTrue(current_profiles, "Failed to create current fresh profile")
+
+    # Generate report (which invokes process and triggers cleanup_old_user_data)
+    print("Generating report...")
+    report_res = self.run_adb(
+        ["shell", "profcollectctl", "report", "--user", str(TEST_USER_ID)]
+    )
+    match = re.search(r"Report created at: ([\w-]+)", report_res.stdout)
+    self.assertIsNotNone(match, "Failed to parse report filename from stdout")
+    report_filename = match.group(1)
+    print(f"Generated report: {report_filename}")
+
+    # Verify old report is deleted right by cleanup
+    old_reports_after = self.find_files(
+        self.report_dir, f"{old_report_filename}.zip"
+    )
+    self.assertFalse(old_reports_after, "Old report was not deleted")
+
+    # Verify expired profile is deleted right by cleanup
+    fake_profiles_after = self.find_files(PROFILE_DIR, "fake.data")
+    self.assertFalse(fake_profiles_after, "Expired profile was not deleted")
+
+    # Verify expired raw trace is deleted right by cleanup
+    fake_traces_after = self.find_files(TRACE_DIR, "fake_old.etmtrace")
+    self.assertFalse(fake_traces_after, "Expired raw trace was not deleted")
+
+    # Verify new report exists right in report dir
+    report_files = self.find_files(self.report_dir, f"{report_filename}.zip")
+    self.assertTrue(
+        report_files,
+        f"Report file {report_filename}.zip not found in {self.report_dir}",
     )
 
 

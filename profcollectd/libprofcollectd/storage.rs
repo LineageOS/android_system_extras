@@ -22,26 +22,76 @@ use nix::libc;
 use std::fs::{self, read_dir, remove_file};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::config::REPORT_RETENTION_SECS;
 
 fn remove_files_in_dir<F>(path: &Path, predicate: F)
 where
     F: Fn(&std::fs::DirEntry) -> bool,
 {
-    if let Ok(entries) = read_dir(path) {
-        entries.filter_map(|e| e.ok()).filter(|e| e.path().is_file() && predicate(e)).for_each(
-            |e| {
-                if let Err(err) = remove_file(e.path()) {
-                    log::warn!("Failed to remove {}: {}", e.path().display(), err);
-                }
-            },
-        );
+    match read_dir(path) {
+        Ok(entries) => {
+            entries.filter_map(|e| e.ok()).filter(|e| e.path().is_file() && predicate(e)).for_each(
+                |e| {
+                    let file_path = e.path();
+                    if let Err(err) = remove_file(&file_path) {
+                        log::warn!("Failed to remove file {}: {:?}", file_path.display(), err);
+                    }
+                },
+            );
+        }
+        Err(err) => {
+            log::warn!("Failed to read directory {}: {:?}", path.display(), err);
+        }
     }
 }
 
-pub fn clear_data() {
+/// Clear all profcollect data from legacy DE storage (except for log file) and scan all
+/// `/data/misc_ce/{user}/profcollectd` directories to clean user CE storage.
+/// Note: This function can only be used by `profcollectctl` when running as root.
+pub fn clear_all_data() {
     let legacy = ProfcollectPaths::legacy();
     for dir in [&legacy.trace_dir, &legacy.profile_dir, &legacy.report_dir] {
         remove_files_in_dir(dir, |e| e.path() != legacy.log_file);
+    }
+
+    let Ok(entries) = fs::read_dir("/data/misc_ce") else {
+        return;
+    };
+
+    for entry in entries.filter_map(|e| e.ok()) {
+        let user_dir = entry.path();
+        if !user_dir.is_dir() {
+            continue;
+        }
+        let Some(user_id_str) = user_dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Ok(user_id) = user_id_str.parse::<u32>() else {
+            continue;
+        };
+
+        let ce_paths = ProfcollectPaths::ce(user_id);
+        if !ce_paths.check_available() {
+            continue;
+        }
+        for dir in [&ce_paths.trace_dir, &ce_paths.profile_dir, &ce_paths.report_dir] {
+            remove_files_in_dir(dir, |_| true);
+        }
+    }
+}
+
+pub fn cleanup_old_user_data(paths: &ProfcollectPaths) {
+    let is_expired = |entry: &std::fs::DirEntry| -> bool {
+        entry.metadata().and_then(|m| m.modified()).is_ok_and(|ts| {
+            SystemTime::now().duration_since(ts).is_ok_and(|d| d.as_secs() > REPORT_RETENTION_SECS)
+        })
+    };
+    for dir in [&paths.trace_dir, &paths.profile_dir, &paths.report_dir] {
+        remove_files_in_dir(dir, |e| {
+            e.path() != paths.config_file && e.path() != paths.log_file && is_expired(e)
+        });
     }
 }
 
@@ -116,18 +166,25 @@ impl ProfcollectPaths {
             return Err(anyhow!(msg));
         }
         use std::os::unix::fs::PermissionsExt;
+        const PERM_MODE_MASK: u32 = 0o7777;
+        const TRACE_DIR_MODE: u32 = 0o770;
+        const PROFILE_REPORT_DIR_MODE: u32 = 0o2770;
+
         let ensure_dir = |dir: &Path, mode: u32| -> Result<()> {
-            if dir.is_dir() {
-                return Ok(());
+            if let Ok(metadata) = fs::metadata(dir) {
+                if metadata.is_dir() && (metadata.permissions().mode() & PERM_MODE_MASK) == mode {
+                    return Ok(());
+                }
             }
             fs::create_dir_all(dir)?;
             fs::set_permissions(dir, fs::Permissions::from_mode(mode))?;
             Ok(())
         };
 
-        ensure_dir(&self.trace_dir, 0o770)?;
-        ensure_dir(&self.profile_dir, 0o2770)?;
-        ensure_dir(&self.report_dir, 0o2770)?;
+        ensure_dir(&self.trace_dir, TRACE_DIR_MODE)?;
+        for dir in [&self.profile_dir, &self.report_dir] {
+            ensure_dir(dir, PROFILE_REPORT_DIR_MODE)?;
+        }
         Ok(())
     }
 }

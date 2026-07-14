@@ -22,15 +22,14 @@ use binder::{SpIBinder, Status};
 use profcollectd_aidl_interface::aidl::com::android::server::profcollect::IProfCollectd::IProfCollectd;
 use profcollectd_aidl_interface::aidl::com::android::server::profcollect::IProviderStatusCallback::IProviderStatusCallback;
 use std::ffi::CString;
-use std::fs::{read_dir, read_to_string, remove_file, write};
+use std::fs::{read_to_string, remove_file, write};
 use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
 
-use crate::config::{Config, REPORT_RETENTION_SECS, is_debuggable};
-use crate::report::{get_report_ts, pack_merged_report, pack_report};
+use crate::config::{Config, is_debuggable};
+use crate::report::{pack_merged_report, pack_report};
 use crate::scheduler::Scheduler;
-use crate::storage::{ProfcollectPaths, clear_data};
+use crate::storage::{ProfcollectPaths, cleanup_old_user_data};
 
 pub fn err_to_binder_status(msg: Error) -> Status {
     let msg = format!("{msg:#?}");
@@ -104,6 +103,7 @@ impl IProfCollectd for ProfcollectdBinderService {
         for &user_id in user_ids {
             match get_user_paths(user_id, "process") {
                 Ok(Some(paths)) => {
+                    cleanup_old_user_data(&paths);
                     if let Err(e) =
                         lock.scheduler.process(&lock.config, &paths.trace_dir, &paths.profile_dir)
                     {
@@ -150,6 +150,9 @@ impl IProfCollectd for ProfcollectdBinderService {
             ));
         }
 
+        // Clear trace log
+        lock.scheduler.clear_trace_log().map_err(err_to_binder_status)?;
+
         if !is_debuggable() {
             let filename = ce_reports[0]
                 .file_stem()
@@ -164,6 +167,7 @@ impl IProfCollectd for ProfcollectdBinderService {
         // Special handling for debuggable builds (userdebug/eng) to merge per-user reports
         // into a single report in legacy DE storage for uploaders to consume.
         let legacy_paths = ProfcollectPaths::legacy();
+        cleanup_old_user_data(&legacy_paths);
 
         let filename =
             pack_merged_report(&ce_reports, &legacy_paths.report_dir, &lock.config, usage_setting)
@@ -221,32 +225,9 @@ impl ProfcollectdBinderService {
 
         if config_changed {
             log::info!("Config change detected, resetting profcollect.");
-            clear_data();
 
             write(&legacy_paths.config_file, new_config.to_string())?;
             new_scheduler.clear_trace_log()?;
-        }
-
-        // Clear profile reports out of retention period.
-        for report in read_dir(&legacy_paths.report_dir)? {
-            let report = report?.path();
-            let report_name = report
-                .file_stem()
-                .and_then(|f| f.to_str())
-                .ok_or_else(|| anyhow!("Malformed path {}", report.display()))?;
-            let report_ts = get_report_ts(report_name);
-            if let Err(e) = report_ts {
-                log::error!(
-                    "Cannot decode creation timestamp for report {report_name}, caused by {e}, deleting"
-                );
-                remove_file(report)?;
-                continue;
-            }
-            let report_age = report_ts.unwrap().elapsed()?;
-            if report_age > Duration::from_secs(REPORT_RETENTION_SECS) {
-                log::info!("Report {report_name} past retention period, deleting");
-                remove_file(report)?;
-            }
         }
 
         Ok(ProfcollectdBinderService {
