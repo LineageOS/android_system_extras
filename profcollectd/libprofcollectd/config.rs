@@ -149,3 +149,6 @@ fn get_kernel_release() -> String {
         _ => String::new(),
     }
 }
+pub fn is_debuggable() -> bool {
+    rustutils::android::system_properties::read_bool("ro.debuggable", false).unwrap_or(false)
+}

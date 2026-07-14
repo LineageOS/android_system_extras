@@ -27,8 +27,8 @@ use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::config::{Config, REPORT_RETENTION_SECS};
-use crate::report::{get_report_ts, pack_report};
+use crate::config::{Config, REPORT_RETENTION_SECS, is_debuggable};
+use crate::report::{get_report_ts, pack_merged_report, pack_report};
 use crate::scheduler::Scheduler;
 use crate::storage::{ProfcollectPaths, clear_data};
 
@@ -50,19 +50,33 @@ struct Lock {
 impl binder::Interface for ProfcollectdBinderService {}
 
 impl IProfCollectd for ProfcollectdBinderService {
-    fn trace_system(&self, tag: &str, duration_ms: i32) -> BinderResult<()> {
-        let legacy_paths = ProfcollectPaths::legacy();
+    fn trace_system(&self, tag: &str, user_id: i32, duration_ms: i32) -> BinderResult<()> {
+        let Some(paths) = get_user_paths(user_id, "trace_system").map_err(err_to_binder_status)?
+        else {
+            return Ok(());
+        };
+
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_system(&lock.config, &legacy_paths.trace_dir, tag, duration_ms)
+            .trace_system(&lock.config, &paths.trace_dir, tag, duration_ms)
             .context("Failed to perform system-wide trace.")
             .map_err(err_to_binder_status)
     }
-    fn trace_process(&self, tag: &str, process: &str, duration_ms: i32) -> BinderResult<()> {
-        let legacy_paths = ProfcollectPaths::legacy();
+    fn trace_process(
+        &self,
+        tag: &str,
+        process: &str,
+        user_id: i32,
+        duration_ms: i32,
+    ) -> BinderResult<()> {
+        let Some(paths) = get_user_paths(user_id, "trace_process").map_err(err_to_binder_status)?
+        else {
+            return Ok(());
+        };
+
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_process(&lock.config, &legacy_paths.trace_dir, tag, process, duration_ms)
+            .trace_process(&lock.config, &paths.trace_dir, tag, process, duration_ms)
             .context("Failed to perform process trace.")
             .map_err(err_to_binder_status)
     }
@@ -73,41 +87,96 @@ impl IProfCollectd for ProfcollectdBinderService {
         user_id: i32,
         duration_ms: i32,
     ) -> BinderResult<()> {
-        let legacy_paths = ProfcollectPaths::legacy();
+        let Some(paths) = get_user_paths(user_id, "trace_app").map_err(err_to_binder_status)?
+        else {
+            return Ok(());
+        };
+
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_app(
-                &lock.config,
-                &legacy_paths.trace_dir,
-                tag,
-                app_package_name,
-                user_id,
-                duration_ms,
-            )
+            .trace_app(&lock.config, &paths.trace_dir, tag, app_package_name, user_id, duration_ms)
             .context("Failed to perform app trace.")
             .map_err(err_to_binder_status)
     }
-    fn process(&self) -> BinderResult<()> {
-        let legacy_paths = ProfcollectPaths::legacy();
+    fn process(&self, user_ids: &[i32]) -> BinderResult<()> {
+        log::info!("Binder process() called for users {:?}", user_ids);
         let lock = &mut *self.lock();
-        lock.scheduler
-            .process(&lock.config, &legacy_paths.trace_dir, &legacy_paths.profile_dir)
-            .context("Failed to process profiles.")
-            .map_err(err_to_binder_status)
+        for &user_id in user_ids {
+            match get_user_paths(user_id, "process") {
+                Ok(Some(paths)) => {
+                    if let Err(e) =
+                        lock.scheduler.process(&lock.config, &paths.trace_dir, &paths.profile_dir)
+                    {
+                        log::error!("Failed to process user {} profiles: {:?}", user_id, e);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log::error!("Failed to process user {} profiles: {:?}", user_id, e),
+            }
+        }
+        Ok(())
     }
-    fn report(&self, usage_setting: i32) -> BinderResult<String> {
-        self.process()?;
+    fn report(&self, usage_setting: i32, user_ids: &[i32]) -> BinderResult<String> {
+        log::info!("Binder report() called for users {:?}", user_ids);
+        self.process(user_ids)?;
 
-        let legacy_paths = ProfcollectPaths::legacy();
         let lock = &mut *self.lock();
-        pack_report(
-            &legacy_paths.profile_dir,
-            &legacy_paths.report_dir,
-            &lock.config,
-            usage_setting,
-        )
-        .context("Failed to create profile report.")
-        .map_err(err_to_binder_status)
+        let mut ce_reports = Vec::new();
+
+        for &user_id in user_ids {
+            if let Some(ce_paths) =
+                get_user_paths(user_id, "report").map_err(err_to_binder_status)?
+            {
+                let ce_report = pack_report(&ce_paths, user_id as u32, &lock.config, usage_setting);
+
+                let ce_report_name = match ce_report {
+                    Ok(name) => name,
+                    Err(e) => {
+                        log::error!("Failed to pack CE report for user {}: {:?}", user_id, e);
+                        continue;
+                    }
+                };
+
+                let ce_report_file = ce_paths.report_dir.join(format!("{}.zip", ce_report_name));
+
+                ce_reports.push(ce_report_file);
+            }
+        }
+
+        if ce_reports.is_empty() {
+            return Err(Status::new_service_specific_error(
+                1,
+                Some(c"No report generated for any user"),
+            ));
+        }
+
+        if !is_debuggable() {
+            let filename = ce_reports[0]
+                .file_stem()
+                .ok_or_else(|| {
+                    Status::new_service_specific_error(1, Some(c"Malformed report path"))
+                })?
+                .to_string_lossy()
+                .into_owned();
+            return Ok(filename);
+        }
+
+        // Special handling for debuggable builds (userdebug/eng) to merge per-user reports
+        // into a single report in legacy DE storage for uploaders to consume.
+        let legacy_paths = ProfcollectPaths::legacy();
+
+        let filename =
+            pack_merged_report(&ce_reports, &legacy_paths.report_dir, &lock.config, usage_setting)
+                .context("Failed to pack legacy report.")
+                .map_err(err_to_binder_status)?;
+
+        // Delete CE reports after merging
+        for path in ce_reports {
+            if let Err(e) = remove_file(&path) {
+                log::warn!("Failed to delete CE report file {}: {:?}", path.display(), e);
+            }
+        }
+        Ok(filename)
     }
     fn get_supported_provider(&self) -> BinderResult<String> {
         Ok(self.lock().scheduler.get_trace_provider_name().to_string())
@@ -188,4 +257,17 @@ impl ProfcollectdBinderService {
     fn lock(&self) -> MutexGuard<'_, Lock> {
         self.lock.lock().unwrap()
     }
+}
+
+fn get_user_paths(user_id: i32, action_name: &str) -> Result<Option<ProfcollectPaths>> {
+    if user_id < 0 {
+        return Err(anyhow!("Invalid user ID"));
+    }
+    let paths = ProfcollectPaths::ce(user_id as u32);
+    if !paths.check_available() {
+        log::info!("Storage for user {} locked or unavailable. Skipping {}.", user_id, action_name);
+        return Ok(None);
+    }
+    paths.ensure_subdirs()?;
+    Ok(Some(paths))
 }

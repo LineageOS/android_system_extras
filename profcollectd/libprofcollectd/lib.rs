@@ -58,8 +58,8 @@ fn get_profcollectd_service() -> Result<binder::Strong<dyn IProfCollectd::IProfC
 }
 
 /// Immediately schedule a one-off trace.
-pub fn trace_system(tag: &str, duration_ms: i32) -> Result<()> {
-    get_profcollectd_service()?.trace_system(tag, duration_ms)?;
+pub fn trace_system(tag: &str, user_id: i32, duration_ms: i32) -> Result<()> {
+    get_profcollectd_service()?.trace_system(tag, user_id, duration_ms)?;
     Ok(())
 }
 
@@ -70,14 +70,14 @@ pub fn trace_app(tag: &str, package_name: &str, user_id: i32, duration_ms: i32) 
 }
 
 /// Process traces.
-pub fn process() -> Result<()> {
-    get_profcollectd_service()?.process()?;
+pub fn process(user_ids: &[i32]) -> Result<()> {
+    get_profcollectd_service()?.process(user_ids)?;
     Ok(())
 }
 
 /// Process traces and report profile.
-pub fn report() -> Result<String> {
-    Ok(get_profcollectd_service()?.report(report::NO_USAGE_SETTING)?)
+pub fn report(user_ids: &[i32]) -> Result<String> {
+    Ok(get_profcollectd_service()?.report(report::NO_USAGE_SETTING, user_ids)?)
 }
 
 /// Clear all local data.

@@ -19,7 +19,7 @@
 use anyhow::{Result, anyhow};
 use macaddr::MacAddr6;
 use std::fs::{self, File, Permissions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,19 +32,35 @@ use zip::ZipWriter;
 use zip::write::FileOptions;
 
 use crate::config::Config;
+use crate::storage::ProfcollectPaths;
 
 pub const NO_USAGE_SETTING: i32 = -1;
 
 pub static UUID_CONTEXT: Context = Context::new(0);
 
+fn zip_file<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    path: &Path,
+    name: &str,
+    options: FileOptions,
+) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    zip.start_file(name, options)?;
+    let mut f = File::open(path)?;
+    std::io::copy(&mut f, zip)?;
+    Ok(())
+}
+
 pub fn pack_report(
-    profile: &Path,
-    report: &Path,
+    paths: &ProfcollectPaths,
+    user_id: u32,
     config: &Config,
     usage_setting: i32,
 ) -> Result<String> {
-    let mut report = PathBuf::from(report);
-    let report_filename = get_report_filename(&config.node_id)?;
+    let mut report = paths.report_dir.clone();
+    let report_filename = get_report_filename(&config.node_id, Some(user_id))?;
     report.push(&report_filename);
     report.set_extension("zip");
 
@@ -53,9 +69,9 @@ pub fn pack_report(
 
     let report_file = fs::OpenOptions::new().create_new(true).write(true).open(&report)?;
 
-    // Set report file ACL bits to 644, so that this can be shared to uploaders.
+    // Set report file ACL bits to 640, so that uploaders in the group can access it.
     // Who has permission to actually read the file is protected by SELinux policy.
-    fs::set_permissions(&report, Permissions::from_mode(0o644))?;
+    fs::set_permissions(&report, Permissions::from_mode(0o640))?;
 
     let options = FileOptions::default().compression_method(Deflated);
     let compressed_bytes_written = Arc::new(AtomicUsize::new(0));
@@ -99,7 +115,7 @@ pub fn pack_report(
 
     let mut packaged_files = Vec::new();
 
-    let packaging_result = fs::read_dir(profile)?
+    let packaging_result = fs::read_dir(&paths.profile_dir)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|e| e.is_file())
@@ -114,11 +130,7 @@ pub fn pack_report(
                 .file_name()
                 .and_then(|f| f.to_str())
                 .ok_or_else(|| anyhow!("Malformed profile path: {}", e.display()))?;
-            zip.start_file(filename, options)?;
-            let mut f = File::open(&e)?;
-            let mut buffer = Vec::new();
-            f.read_to_end(&mut buffer)?;
-            zip.write_all(&buffer)?;
+            zip_file(&mut zip, &e, filename, options)?;
             packaged_files.push(e);
             Ok(())
         });
@@ -141,6 +153,21 @@ pub fn pack_report(
         return Err(anyhow!("No valid profiles to package"));
     }
 
+    // Explicitly add config and log files (which are in DE storage).
+    let add_explicit_file =
+        |zip: &mut ZipWriter<CountingWriter<File>>, path: &Path| -> Result<()> {
+            if path.exists() {
+                let filename = path
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .ok_or_else(|| anyhow!("Malformed path: {}", path.display()))?;
+                zip_file(zip, path, filename, options)?;
+            }
+            Ok(())
+        };
+    add_explicit_file(&mut zip, &paths.config_file)?;
+    add_explicit_file(&mut zip, &paths.log_file)?;
+
     if usage_setting != NO_USAGE_SETTING {
         zip.start_file("usage_setting.txt", options)?;
         zip.write_all(usage_setting.to_string().as_bytes())?;
@@ -155,19 +182,24 @@ pub fn pack_report(
     Ok(report_filename)
 }
 
-fn get_report_filename(node_id: &MacAddr6) -> Result<String> {
+fn get_report_filename(node_id: &MacAddr6, user_id: Option<u32>) -> Result<String> {
     let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
     let ts = Timestamp::from_unix(&UUID_CONTEXT, since_epoch.as_secs(), since_epoch.subsec_nanos());
     let uuid = Uuid::new_v1(
         ts,
         node_id.as_bytes().try_into().expect("Invalid number of bytes in V1 UUID"),
     );
-    Ok(uuid.to_string())
+    match user_id {
+        Some(id) => Ok(format!("{}_{}", uuid, id)),
+        None => Ok(uuid.to_string()),
+    }
 }
 
 /// Get report creation timestamp through its filename (version 1 UUID).
 pub fn get_report_ts(filename: &str) -> Result<SystemTime> {
-    let uuid_ts = Uuid::parse_str(filename)?
+    let uuid_str =
+        filename.split('_').next().ok_or_else(|| anyhow!("Invalid filename: {}", filename))?;
+    let uuid_ts = Uuid::parse_str(uuid_str)?
         .get_timestamp()
         .ok_or_else(|| anyhow!("filename is not a valid V1 UUID."))?
         .to_unix();
@@ -199,10 +231,48 @@ impl<W: Write + Seek> Seek for CountingWriter<W> {
     }
 }
 
+pub fn pack_merged_report(
+    report_paths: &[PathBuf],
+    output_dir: &Path,
+    config: &Config,
+    usage_setting: i32,
+) -> Result<String> {
+    let mut report = PathBuf::from(output_dir);
+    let report_filename = get_report_filename(&config.node_id, None)?;
+    report.push(&report_filename);
+    report.set_extension("zip");
+
+    fs::remove_file(&report).ok();
+    let report_file = fs::OpenOptions::new().create_new(true).write(true).open(&report)?;
+    // Set report file ACL bits to 644, so that this can be shared to uploaders.
+    fs::set_permissions(&report, Permissions::from_mode(0o644))?;
+
+    let options = FileOptions::default().compression_method(Deflated);
+    let mut zip = ZipWriter::new(report_file);
+
+    for path in report_paths {
+        let filename = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .ok_or_else(|| anyhow!("Malformed report path: {}", path.display()))?;
+        zip_file(&mut zip, path, filename, options)?;
+    }
+
+    if usage_setting != NO_USAGE_SETTING {
+        zip.start_file("usage_setting.txt", options)?;
+        zip.write_all(usage_setting.to_string().as_bytes())?;
+        zip.write_all(b"\n")?;
+    }
+    zip.finish()?;
+
+    Ok(report_filename)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::storage::ProfcollectPaths;
     use macaddr::MacAddr6;
     use rand::Rng;
     use std::fs::{self, File};
@@ -252,8 +322,17 @@ mod tests {
                 kernel_release: "".to_string(),
             };
 
-            let report_filename =
-                pack_report(&self.profile_dir, &self.report_dir, &config, NO_USAGE_SETTING)?;
+            let paths = ProfcollectPaths {
+                root_dir: self.temp_dir.clone(),
+                trace_dir: self.temp_dir.join("trace"),
+                profile_dir: self.profile_dir.clone(),
+                report_dir: self.report_dir.clone(),
+                config_file: self.profile_dir.join("config.json"),
+                log_file: self.profile_dir.join("trace.log"),
+                is_ce: false,
+            };
+
+            let report_filename = pack_report(&paths, 0, &config, NO_USAGE_SETTING)?;
             Ok(self.report_dir.join(report_filename).with_extension("zip"))
         }
 
