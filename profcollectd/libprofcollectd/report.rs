@@ -147,7 +147,6 @@ pub fn pack_report(
         zip.write_all(b"\n")?;
     }
     zip.finish()?;
-
     // Delete packaged files
     for path in packaged_files {
         fs::remove_file(path)?;

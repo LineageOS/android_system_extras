@@ -89,7 +89,7 @@ fn main() -> Result<()> {
             println!("Report created at: {}", &path);
         }
         Commands::Reset => {
-            libprofcollectd::reset().context("Failed to reset.")?;
+            libprofcollectd::reset();
             println!("Reset done.");
         }
         Commands::SetProperty => {

@@ -21,6 +21,7 @@ mod device_config;
 mod report;
 mod scheduler;
 mod service;
+mod storage;
 mod trace_provider;
 
 pub use device_config::write_config_to_properties;
@@ -38,7 +39,7 @@ const PROFCOLLECTD_SERVICE_NAME: &str = "profcollectd";
 pub fn init_service() -> Result<()> {
     binder::ProcessState::start_thread_pool();
 
-    config::check_and_cleanup_root_files()?;
+    storage::check_and_cleanup_root_files();
     let profcollect_binder_service = ProfcollectdBinderService::new()?;
     binder::add_service(
         PROFCOLLECTD_SERVICE_NAME,
@@ -80,9 +81,8 @@ pub fn report() -> Result<String> {
 }
 
 /// Clear all local data.
-pub fn reset() -> Result<()> {
-    config::clear_data()?;
-    Ok(())
+pub fn reset() {
+    storage::clear_data();
 }
 
 /// Inits logging for Android

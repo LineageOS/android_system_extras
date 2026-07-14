@@ -27,11 +27,10 @@ use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::config::{
-    CONFIG_FILE, Config, PROFILE_OUTPUT_DIR, REPORT_OUTPUT_DIR, REPORT_RETENTION_SECS, clear_data,
-};
+use crate::config::{Config, REPORT_RETENTION_SECS};
 use crate::report::{get_report_ts, pack_report};
 use crate::scheduler::Scheduler;
+use crate::storage::{ProfcollectPaths, clear_data};
 
 pub fn err_to_binder_status(msg: Error) -> Status {
     let msg = format!("{msg:#?}");
@@ -52,16 +51,18 @@ impl binder::Interface for ProfcollectdBinderService {}
 
 impl IProfCollectd for ProfcollectdBinderService {
     fn trace_system(&self, tag: &str, duration_ms: i32) -> BinderResult<()> {
+        let legacy_paths = ProfcollectPaths::legacy();
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_system(&lock.config, tag, duration_ms)
+            .trace_system(&lock.config, &legacy_paths.trace_dir, tag, duration_ms)
             .context("Failed to perform system-wide trace.")
             .map_err(err_to_binder_status)
     }
     fn trace_process(&self, tag: &str, process: &str, duration_ms: i32) -> BinderResult<()> {
+        let legacy_paths = ProfcollectPaths::legacy();
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_process(&lock.config, tag, process, duration_ms)
+            .trace_process(&lock.config, &legacy_paths.trace_dir, tag, process, duration_ms)
             .context("Failed to perform process trace.")
             .map_err(err_to_binder_status)
     }
@@ -72,26 +73,41 @@ impl IProfCollectd for ProfcollectdBinderService {
         user_id: i32,
         duration_ms: i32,
     ) -> BinderResult<()> {
+        let legacy_paths = ProfcollectPaths::legacy();
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_app(&lock.config, tag, app_package_name, user_id, duration_ms)
+            .trace_app(
+                &lock.config,
+                &legacy_paths.trace_dir,
+                tag,
+                app_package_name,
+                user_id,
+                duration_ms,
+            )
             .context("Failed to perform app trace.")
             .map_err(err_to_binder_status)
     }
     fn process(&self) -> BinderResult<()> {
+        let legacy_paths = ProfcollectPaths::legacy();
         let lock = &mut *self.lock();
         lock.scheduler
-            .process(&lock.config)
+            .process(&lock.config, &legacy_paths.trace_dir, &legacy_paths.profile_dir)
             .context("Failed to process profiles.")
             .map_err(err_to_binder_status)
     }
     fn report(&self, usage_setting: i32) -> BinderResult<String> {
         self.process()?;
 
+        let legacy_paths = ProfcollectPaths::legacy();
         let lock = &mut *self.lock();
-        pack_report(&PROFILE_OUTPUT_DIR, &REPORT_OUTPUT_DIR, &lock.config, usage_setting)
-            .context("Failed to create profile report.")
-            .map_err(err_to_binder_status)
+        pack_report(
+            &legacy_paths.profile_dir,
+            &legacy_paths.report_dir,
+            &lock.config,
+            usage_setting,
+        )
+        .context("Failed to create profile report.")
+        .map_err(err_to_binder_status)
     }
     fn get_supported_provider(&self) -> BinderResult<String> {
         Ok(self.lock().scheduler.get_trace_provider_name().to_string())
@@ -127,7 +143,8 @@ impl ProfcollectdBinderService {
         let new_scheduler = Scheduler::new()?;
         let new_config = Config::from_env()?;
 
-        let config_changed = read_to_string(*CONFIG_FILE)
+        let legacy_paths = ProfcollectPaths::legacy();
+        let config_changed = read_to_string(&legacy_paths.config_file)
             .ok()
             .and_then(|s| Config::from_str(&s).ok())
             .filter(|c| new_config == *c)
@@ -135,14 +152,14 @@ impl ProfcollectdBinderService {
 
         if config_changed {
             log::info!("Config change detected, resetting profcollect.");
-            clear_data()?;
+            clear_data();
 
-            write(*CONFIG_FILE, new_config.to_string())?;
+            write(&legacy_paths.config_file, new_config.to_string())?;
             new_scheduler.clear_trace_log()?;
         }
 
         // Clear profile reports out of retention period.
-        for report in read_dir(*REPORT_OUTPUT_DIR)? {
+        for report in read_dir(&legacy_paths.report_dir)? {
             let report = report?.path();
             let report_name = report
                 .file_stem()
