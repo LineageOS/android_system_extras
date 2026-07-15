@@ -24,7 +24,6 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 
 #include "ETMRecorder.h"
@@ -187,7 +186,7 @@ class TracepointSystemFinder : public EventTypeFinder {
       if (!result.empty()) {
         result.push_back('\n');
       }
-      result += android::base::StringPrintf("%s %" PRIu64, type.name.c_str(), type.config);
+      result += android::base::StrCat(type.name, " ", std::to_string(type.config));
     }
     return result;
   }
@@ -578,7 +577,8 @@ std::string ScopedEventTypes::BuildString(const std::vector<const EventType*>& e
       result.push_back('\n');
     }
     result +=
-        android::base::StringPrintf("%s,%u,%" PRIu64, type->name.c_str(), type->type, type->config);
+        android::base::StrCat(type->name, ",", std::to_string(type->type), ",",
+                              std::to_string(type->config));
   }
   return result;
 }

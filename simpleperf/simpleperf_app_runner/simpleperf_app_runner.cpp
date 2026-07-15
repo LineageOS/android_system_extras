@@ -29,7 +29,6 @@
 
 #include <android-base/file.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <packagelistparser/packagelistparser.h>
 #include <private/android_filesystem_config.h>
@@ -44,7 +43,6 @@ using android::base::ParseInt;
 using android::base::ParseUint;
 using android::base::Realpath;
 using android::base::StartsWith;
-using android::base::StringPrintf;
 using namespace simpleperf;
 
 // simpleperf_app_runner is used to run simpleperf to profile apps with <profileable shell="true">
@@ -256,7 +254,7 @@ int main(int argc, char* argv[]) {
       error(1, 0, "user id is too big: %d", user_id);
     }
     user_app_id = (AID_USER_OFFSET * user_id) + info->uid;
-    data_dir = std::format("/data/user/{}/{}", user_id, pkgname);
+    data_dir = android::base::StrCat("/data/user/", std::to_string(user_id), "/", pkgname);
   }
 
   // Switch to the app's user id and group id.

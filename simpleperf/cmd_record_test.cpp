@@ -21,11 +21,14 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <filesystem>
 #include <map>
 #include <memory>
-#include <regex>
+#include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
@@ -51,6 +54,7 @@
 #include "thread_tree.h"
 
 using android::base::Realpath;
+using android::base::StrCat;
 using android::base::StringPrintf;
 using namespace simpleperf;
 using namespace PerfFileFormat;
@@ -337,7 +341,7 @@ TEST(record_cmd, existing_processes) {
   std::vector<std::unique_ptr<Workload>> workloads;
   CreateProcesses(2, &workloads);
   std::string pid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(RunRecordCmd({"-p", pid_list}));
 }
 
@@ -347,7 +351,7 @@ TEST(record_cmd, existing_threads) {
   CreateProcesses(2, &workloads);
   // Process id can also be used as thread id in linux.
   std::string tid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(RunRecordCmd({"-t", tid_list}));
 }
 

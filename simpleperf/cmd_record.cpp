@@ -37,7 +37,6 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 
@@ -531,12 +530,12 @@ std::string RecordCommand::LongHelpString() const {
   }
   std::string buffer_size_str;
   if (process_buffer_size == system_wide_buffer_size) {
-    buffer_size_str = std::format("{}M", process_buffer_size);
+    buffer_size_str = android::base::StrCat(std::to_string(process_buffer_size), "M");
   } else {
-    buffer_size_str = std::format(
-        "{}M for process recording and {}M\n"
-        "                                 for system wide recording",
-        process_buffer_size, system_wide_buffer_size);
+    buffer_size_str = android::base::StrCat(
+        std::to_string(process_buffer_size),
+        "M for process recording and ", std::to_string(system_wide_buffer_size),
+        "M\n                                 for system wide recording");
   }
   return std::vformat(long_help_string_, std::make_format_args(buffer_size_str));
 }
@@ -2128,7 +2127,7 @@ static void LoadSymbolMapFile(int pid, const std::string& package, ThreadTree* t
   // On Android, use /tmp/perf-<pid>.map and /data/local/tmp/perf-<pid>.map, which works for
   // standalone programs, and /data/data/<package>/perf-<pid>.map, which works for apps.
   std::vector<Symbol> symbols;
-  std::string filename = android::base::StringPrintf("perf-%d.map", pid);
+  std::string filename = android::base::StrCat("perf-", std::to_string(pid), ".map");
   if (package.empty()) {
     symbols = ReadSymbolMapFromFile("/tmp/" + filename);
     if (symbols.empty()) {
@@ -2317,10 +2316,10 @@ bool RecordCommand::DumpMetaInfoFeature(bool kernel_symbols_available) {
   // understanding of event types, even if they are on another machine.
   info_map["event_type_info"] = ScopedEventTypes::BuildString(event_selection_set_.GetEvents());
 #if defined(__ANDROID__)
-  info_map["product_props"] = android::base::StringPrintf(
-      "%s:%s:%s", android::base::GetProperty("ro.product.manufacturer", "").c_str(),
-      android::base::GetProperty("ro.product.model", "").c_str(),
-      android::base::GetProperty("ro.product.name", "").c_str());
+  info_map["product_props"] = android::base::StrCat(
+      android::base::GetProperty("ro.product.manufacturer", ""), ":",
+      android::base::GetProperty("ro.product.model", ""), ":",
+      android::base::GetProperty("ro.product.name", ""));
   info_map["android_version"] = android::base::GetProperty("ro.build.version.release", "");
   info_map["android_sdk_version"] = android::base::GetProperty("ro.build.version.sdk", "");
   info_map["android_build_type"] = android::base::GetProperty("ro.build.type", "");
@@ -2347,13 +2346,13 @@ bool RecordCommand::DumpMetaInfoFeature(bool kernel_symbols_available) {
     OfflineUnwinder::CollectMetaInfo(&info_map);
   }
   auto record_stat = event_selection_set_.GetRecordStat();
-  info_map["record_stat"] = android::base::StringPrintf(
-      "sample_record_count=%" PRIu64
-      ",kernelspace_lost_records=%zu,userspace_lost_samples=%zu,"
-      "userspace_lost_non_samples=%zu,userspace_truncated_stack_samples=%zu",
-      sample_record_count_, record_stat.kernelspace_lost_records,
-      record_stat.userspace_lost_samples, record_stat.userspace_lost_non_samples,
-      record_stat.userspace_truncated_stack_samples);
+  info_map["record_stat"] = android::base::StrCat(
+      "sample_record_count=", std::to_string(sample_record_count_),
+      ",kernelspace_lost_records=", std::to_string(record_stat.kernelspace_lost_records),
+      ",userspace_lost_samples=", std::to_string(record_stat.userspace_lost_samples),
+      ",userspace_lost_non_samples=", std::to_string(record_stat.userspace_lost_non_samples),
+      ",userspace_truncated_stack_samples=",
+      std::to_string(record_stat.userspace_truncated_stack_samples));
 
   return record_file_writer_->WriteMetaInfoFeature(info_map);
 }

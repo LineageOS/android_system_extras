@@ -16,6 +16,10 @@
 
 #include "string_utils.h"
 
+#include <string>
+
+#include <android-base/strings.h>
+
 #include "math_utils.h"
 
 namespace simpleperf {
@@ -38,7 +42,7 @@ std::string ReadableBytes(uint64_t bytes) {
   if (bytes >= kKilobyte) {
     return std::format("{:.2f} KB", static_cast<double>(bytes) / kKilobyte);
   }
-  return std::format("{} B", bytes);
+  return android::base::StrCat(std::to_string(bytes), " B");
 }
 
 std::string BitsToString(const std::vector<bool>& bits) {

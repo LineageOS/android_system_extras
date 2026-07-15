@@ -16,9 +16,10 @@
 
 #include "cpu_thread_utils.h"
 
+#include <string>
+
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 
 #include "RegEx.h"
@@ -29,7 +30,7 @@ namespace simpleperf {
 
 using android::base::ParseInt;
 using android::base::Split;
-using android::base::StringPrintf;
+using android::base::StrCat;
 
 // Parse a line like: 0,1-3, 5, 7-8
 std::optional<std::set<int>> GetCpusFromString(const std::string& s) {
@@ -105,7 +106,7 @@ std::optional<std::set<pid_t>> GetTidsFromString(const std::string& s, bool chec
       LOG(ERROR) << "Invalid tid '" << p << "'";
       return std::nullopt;
     }
-    if (check_if_exists && !IsDir(StringPrintf("/proc/%d", tid))) {
+    if (check_if_exists && !IsDir(StrCat("/proc/", std::to_string(tid)))) {
       LOG(ERROR) << "Non existing thread '" << tid << "'";
       return std::nullopt;
     }
@@ -123,7 +124,7 @@ std::optional<std::set<pid_t>> GetPidsFromStrings(const std::vector<std::string>
     for (const auto& p : Split(s, ",")) {
       int pid;
       if (ParseInt(p.c_str(), &pid, 0)) {
-        if (check_if_exists && !IsDir(StringPrintf("/proc/%d", pid))) {
+        if (check_if_exists && !IsDir(StrCat("/proc/", std::to_string(pid)))) {
           LOG(ERROR) << "no process with pid " << pid;
           return std::nullopt;
         }

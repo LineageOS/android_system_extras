@@ -45,8 +45,9 @@ void SPERecorder::ReadSpeMidrInfo(const std::vector<int>& cpus) {
     uint64_t midr_val = 0;
     std::string s;
     bool spe_enabled = std::find(cpus.begin(), cpus.end(), cpu) != cpus.end();
-    const std::string midr_path = android::base::StringPrintf(
-        "/sys/devices/system/cpu/cpu%d/regs/identification/midr_el1", cpu);
+    const std::string midr_path =
+        android::base::StrCat("/sys/devices/system/cpu/cpu", std::to_string(cpu),
+                              "/regs/identification/midr_el1");
     if (!android::base::ReadFileToString(midr_path, &s) ||
         !android::base::ParseUint(android::base::Trim(s), &midr_val)) {
       LOG(ERROR) << "SPE: CPU " << cpu << " MIDR path file read error; file path: " << midr_path;

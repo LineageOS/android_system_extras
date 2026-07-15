@@ -26,16 +26,20 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <procinfo/process.h>
 #include <procinfo/process_map.h>
@@ -167,7 +171,7 @@ std::vector<pid_t> GetThreadsInProcess(pid_t pid) {
 }
 
 bool IsThreadAlive(pid_t tid) {
-  return IsDir(android::base::StringPrintf("/proc/%d", tid));
+  return IsDir(android::base::StrCat("/proc/", std::to_string(tid)));
 }
 
 bool GetProcessForThread(pid_t tid, pid_t* pid) {
