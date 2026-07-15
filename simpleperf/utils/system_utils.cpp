@@ -27,8 +27,9 @@
 #include <unistd.h>
 
 #include <array>
-#include <format>
+#include <string>
 
+#include <android-base/strings.h>
 #include <build/version.h>
 
 #include "environment.h"
@@ -139,7 +140,8 @@ size_t GetPageSize() {
 constexpr int SIMPLEPERF_VERSION = 1;
 
 std::string GetSimpleperfVersion() {
-  return std::format("{}.build.{}", SIMPLEPERF_VERSION, android::build::GetBuildNumber());
+  return android::base::StrCat(std::to_string(SIMPLEPERF_VERSION), ".build.",
+                               android::build::GetBuildNumber());
 }
 
 }  // namespace simpleperf

@@ -254,7 +254,7 @@ int main(int argc, char* argv[]) {
       error(1, 0, "user id is too big: %d", user_id);
     }
     user_app_id = (AID_USER_OFFSET * user_id) + info->uid;
-    data_dir = std::format("/data/user/{}/{}", user_id, pkgname);
+    data_dir = android::base::StrCat("/data/user/", std::to_string(user_id), "/", pkgname);
   }
 
   // Switch to the app's user id and group id.

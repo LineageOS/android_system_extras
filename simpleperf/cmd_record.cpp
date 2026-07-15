@@ -530,12 +530,12 @@ std::string RecordCommand::LongHelpString() const {
   }
   std::string buffer_size_str;
   if (process_buffer_size == system_wide_buffer_size) {
-    buffer_size_str = std::format("{}M", process_buffer_size);
+    buffer_size_str = android::base::StrCat(std::to_string(process_buffer_size), "M");
   } else {
-    buffer_size_str = std::format(
-        "{}M for process recording and {}M\n"
-        "                                 for system wide recording",
-        process_buffer_size, system_wide_buffer_size);
+    buffer_size_str = android::base::StrCat(
+        std::to_string(process_buffer_size),
+        "M for process recording and ", std::to_string(system_wide_buffer_size),
+        "M\n                                 for system wide recording");
   }
   return std::vformat(long_help_string_, std::make_format_args(buffer_size_str));
 }
