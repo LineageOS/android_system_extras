@@ -52,7 +52,7 @@ pub static LOG_FILE: LazyLock<&'static Path> =
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub struct Config {
     /// Version of config file scheme, always equals to 1.
-    version: u32,
+    pub(crate) version: u32,
     /// Application specific node ID.
     pub node_id: MacAddr6,
     /// Device build fingerprint.
@@ -63,6 +63,8 @@ pub struct Config {
     pub binary_filter: String,
     /// Maximum size of the trace directory.
     pub max_trace_limit_mb: u64,
+    /// Maximum size of the report in MB, where 0 means unlimited.
+    pub max_report_size_mb: u64,
     /// The kernel release version
     pub kernel_release: String,
 }
@@ -79,6 +81,7 @@ impl Config {
             )?),
             binary_filter: get_device_config("binary_filter", DEFAULT_BINARY_FILTER.to_string())?,
             max_trace_limit_mb: get_device_config("max_trace_limit_mb", 768)?,
+            max_report_size_mb: get_device_config("max_report_size_mb", 0)?,
             kernel_release: get_kernel_release(),
         })
     }
@@ -181,10 +184,6 @@ pub fn clear_data() -> Result<()> {
         remove_files_in_dir(dir, |e| e.path() != *LOG_FILE)?;
     }
     Ok(())
-}
-
-pub fn clear_processed_files() -> Result<()> {
-    remove_files_in_dir(&PROFILE_OUTPUT_DIR, |e| e.path() != *CONFIG_FILE)
 }
 
 pub fn check_and_cleanup_root_files() -> Result<()> {

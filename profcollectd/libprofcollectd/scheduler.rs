@@ -216,24 +216,10 @@ fn check_space_limit(path: &Path, config: &Config) -> Result<bool> {
 
 fn get_pids_for_uid(uid: u32) -> Result<Vec<i32>> {
     let mut pids = Vec::new();
-    for entry in fs::read_dir("/proc")? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let filename = path.file_name().and_then(|s| s.to_str());
-        let pid = match filename {
-            Some(s) => match s.parse::<i32>() {
-                Ok(p) => p,
-                Err(_) => continue,
-            },
-            None => continue,
-        };
-
-        // Check UID using directory metadata owner.
-        if let Ok(metadata) = entry.metadata() {
-            if metadata.uid() == uid {
+    for entry in fs::read_dir("/proc")?.flatten() {
+        let name = entry.file_name();
+        if let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) {
+            if entry.metadata().is_ok_and(|m| m.is_dir() && m.uid() == uid) {
                 pids.push(pid);
             }
         }
