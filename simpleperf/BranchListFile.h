@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -52,6 +53,8 @@ struct ApexInfo {
 
 struct SystemBinaryInfo {
   ApexInfo apex_info;
+  std::string system_fingerprint;
+  std::string vendor_fingerprint;
 
   bool operator==(const SystemBinaryInfo& other) const = default;
 };
@@ -87,8 +90,11 @@ struct BinaryKey {
   KernelBinaryInfo kernel_info;
   KernelModuleInfo kernel_module_info;
   static constexpr const char* kAppPathPrefix = "/data/app/";
+  static constexpr const char* kApexPathPrefix = "/apex/";
 
   static bool IsAppBinary(std::string_view path) { return path.starts_with(kAppPathPrefix); }
+
+  static bool IsApexBinary(std::string_view path) { return path.starts_with(kApexPathPrefix); }
 
   DsoType GetDsoType() const {
     switch (type) {
@@ -139,6 +145,12 @@ struct BinaryKeyHash {
       case BinaryType::SYSTEM:
         HashCombine(seed, key.system_info.apex_info.module_name);
         HashCombine(seed, key.system_info.apex_info.version_code);
+        if (!key.system_info.system_fingerprint.empty()) {
+          HashCombine(seed, key.system_info.system_fingerprint);
+        }
+        if (!key.system_info.vendor_fingerprint.empty()) {
+          HashCombine(seed, key.system_info.vendor_fingerprint);
+        }
         break;
       case BinaryType::KERNEL:
         if (key.kernel_info.kernel_start_addr != 0) {
@@ -158,17 +170,26 @@ struct BinaryKeyHash {
 
 class BinaryKeyBuilder {
  public:
+  virtual ~BinaryKeyBuilder() = default;
   void SetKernelStartAddr(uint64_t kernel_start_addr) { kernel_start_addr_ = kernel_start_addr; }
+  void SetRequireBuildId(bool require_build_id) { require_build_id_ = require_build_id; }
   BinaryKey Build(Dso* dso) const;
 
+ protected:
+  virtual std::string GetSystemProperty(const std::string& key) const;
+  virtual void ReadBuildIdFromFile(const Dso& dso, BuildId& build_id) const;
+
  private:
-  BinaryKey CreateKey(const Dso& dso, BinaryType type) const;
+  BinaryKey CreateKey(const Dso& dso, BinaryType type, bool read_build_id = true) const;
   BinaryKey BuildKernelKey(Dso* dso) const;
   BinaryKey BuildKernelModuleKey(Dso* dso) const;
   BinaryKey BuildAppKey(Dso* dso) const;
   BinaryKey BuildSystemKey(Dso* dso) const;
 
   uint64_t kernel_start_addr_ = 0;
+  bool require_build_id_ = false;
+  mutable std::optional<std::string> system_fingerprint_;
+  mutable std::optional<std::string> vendor_fingerprint_;
 };
 
 class BinaryFilter {

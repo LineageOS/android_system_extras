@@ -216,6 +216,7 @@ class PerfDataReader {
   virtual bool PostProcess() = 0;
 
   void ProcessAutoFDOBinaryInfo() {
+    binary_key_builder_.SetRequireBuildId(true);
     for (auto& p : autofdo_binary_map_) {
       Dso* dso = p.first;
       AutoFDOBinaryInfo& binary = p.second;
