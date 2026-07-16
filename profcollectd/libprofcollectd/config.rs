@@ -21,12 +21,8 @@ use macaddr::MacAddr6;
 use rand::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
-use std::fs::{read_dir, remove_file};
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 const PROFCOLLECT_CONFIG_NAMESPACE: &str = "profcollect_native_boot";
@@ -35,18 +31,6 @@ const PROFCOLLECT_NODE_ID_PROPERTY: &str = "persist.profcollectd.node_id";
 const DEFAULT_BINARY_FILTER: &str = "(^/(system|apex/.+|vendor)/(bin|lib64)/.+)|\
     (^/data/app/.+\\.so$)|kernel.kallsyms|(^/system/framework/arm64/.+\\.oat$)";
 pub const REPORT_RETENTION_SECS: u64 = 14 * 24 * 60 * 60; // 14 days.
-
-// Static configs that cannot be changed.
-pub static TRACE_OUTPUT_DIR: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/trace/"));
-pub static PROFILE_OUTPUT_DIR: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/output/"));
-pub static REPORT_OUTPUT_DIR: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/report/"));
-pub static CONFIG_FILE: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/output/config.json"));
-pub static LOG_FILE: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/output/trace.log"));
 
 /// Dynamic configs, stored in config.json.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -166,29 +150,6 @@ fn get_kernel_release() -> String {
     }
 }
 
-fn remove_files_in_dir<F>(path: &Path, predicate: F) -> Result<()>
-where
-    F: Fn(&std::fs::DirEntry) -> bool,
-{
-    if let Ok(entries) = read_dir(path) {
-        entries
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_file() && predicate(e))
-            .try_for_each(|e| remove_file(e.path()))?;
-    }
-    Ok(())
-}
-
-pub fn clear_data() -> Result<()> {
-    for dir in [&TRACE_OUTPUT_DIR, &PROFILE_OUTPUT_DIR, &REPORT_OUTPUT_DIR] {
-        remove_files_in_dir(dir, |e| e.path() != *LOG_FILE)?;
-    }
-    Ok(())
-}
-
-pub fn check_and_cleanup_root_files() -> Result<()> {
-    for dir in [&TRACE_OUTPUT_DIR, &PROFILE_OUTPUT_DIR, &REPORT_OUTPUT_DIR] {
-        remove_files_in_dir(dir, |e| e.metadata().is_ok_and(|m| m.uid() == 0))?;
-    }
-    Ok(())
+pub fn is_debuggable() -> bool {
+    rustutils::android::system_properties::read_bool("ro.debuggable", false).unwrap_or(false)
 }
