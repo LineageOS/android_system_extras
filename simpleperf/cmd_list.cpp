@@ -18,7 +18,6 @@
 #include <stdio.h>
 
 #include <atomic>
-#include <format>
 #include <map>
 #include <print>
 #include <string>
@@ -300,15 +299,16 @@ void PrintRawEventTypes(std::string_view type_desc) {
     // 1. Build the CPU support string dynamically
     std::string cpu_info;
     if (!status.supported_cpus.empty()) {
-      cpu_info = std::format("supported on cpu {}", ToCpuString(status.supported_cpus));
+      cpu_info = android::base::StrCat("supported on cpu ", ToCpuString(status.supported_cpus));
     }
     if (!status.may_supported_cpus.empty()) {
       if (!cpu_info.empty()) cpu_info += ", ";
-      cpu_info += std::format("may supported on cpu {}", ToCpuString(status.may_supported_cpus));
+      cpu_info +=
+          android::base::StrCat("may supported on cpu ", ToCpuString(status.may_supported_cpus));
     }
 
     // 2. Combine name and cpu_info for the left column
-    std::string label = std::format("  {} ({})", event_type.name, cpu_info);
+    std::string label = android::base::StrCat("  ", event_type.name, " (", cpu_info, ")");
 
     // 3. Print with aligned columns
     // We use a width of 60 for the label, then append the comment

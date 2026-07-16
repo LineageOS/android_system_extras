@@ -21,7 +21,16 @@
 #include <android-base/strings.h>
 
 #include <sys/mman.h>
+
+#include <atomic>
+#include <chrono>
+#include <optional>
+#include <memory>
+#include <string>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "ProbeEvents.h"
 #include "cmd_stat_impl.h"
@@ -33,6 +42,7 @@
 #include "test_util.h"
 
 using namespace simpleperf;
+using android::base::StrCat;
 
 static std::unique_ptr<Command> StatCmd() {
   return CreateCommandInstance("stat");
@@ -119,7 +129,7 @@ TEST(stat_cmd, existing_processes) {
   std::vector<std::unique_ptr<Workload>> workloads;
   CreateProcesses(2, &workloads);
   std::string pid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(StatCmd()->Run({"-p", pid_list, "sleep", "1"}));
 }
 
@@ -129,7 +139,7 @@ TEST(stat_cmd, existing_threads) {
   CreateProcesses(2, &workloads);
   // Process id can be used as thread id in linux.
   std::string tid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(StatCmd()->Run({"-t", tid_list, "sleep", "1"}));
 }
 

@@ -40,6 +40,7 @@ namespace simpleperf {
 using android::base::ParseInt;
 using android::base::ParseUint;
 using android::base::Split;
+using android::base::StrCat;
 using android::base::StringPrintf;
 using android::base::unique_fd;
 using android::base::WriteStringToFd;
@@ -96,7 +97,7 @@ bool ProbeEvents::ParseProbeEventName(ProbeEventType type, const std::string& pr
         return false;
       }
     }
-    std::string s = StringPrintf("%c_%s_%" PRId64, probe_type, symbol.c_str(), offset);
+    std::string s = StrCat(std::string(1, probe_type), "_", symbol, "_", std::to_string(offset));
     event->event_name = RegEx::Create(R"(\.|:)")->Replace(s, "_").value();
     return true;
   } else {
@@ -172,8 +173,7 @@ bool ProbeEvents::CreateProbeEventIfNotExist(const std::string& event_name) {
     return true;
   }
   std::string function_name = event_name.substr(kKprobeEventPrefix.size());
-  return AddProbe(ProbeEventType::kKprobe,
-                  StringPrintf("p:%s %s", function_name.c_str(), function_name.c_str()));
+  return AddProbe(ProbeEventType::kKprobe, StrCat("p:", function_name, " ", function_name));
 }
 
 void ProbeEvents::Clear() {

@@ -25,7 +25,6 @@
 #include <string>
 
 #include <android-base/logging.h>
-#include <android-base/stringprintf.h>
 
 namespace simpleperf {
 

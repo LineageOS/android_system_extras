@@ -16,10 +16,16 @@
 
 #include "dso.h"
 
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 #include <android-base/file.h>
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 #include <android-base/test_utils.h>
 
 #include "get_test_data.h"
@@ -39,8 +45,8 @@ TEST(DebugElfFileFinder, use_build_id_list) {
   ASSERT_TRUE(android::base::ReadFileToString(GetTestData(ELF_FILE), &data));
   ASSERT_TRUE(android::base::WriteStringToFile(data, tmpfile.path));
   BuildId build_id(ELF_FILE_BUILD_ID);
-  std::string build_id_list = android::base::StringPrintf(
-      "%s=%s\n", build_id.ToString().c_str(), android::base::Basename(tmpfile.path).c_str());
+  std::string build_id_list = android::base::StrCat(
+      build_id.ToString(), "=", android::base::Basename(tmpfile.path), "\n");
   std::string build_id_list_file = std::string(tmpdir.path) + "/build_id_list";
   ASSERT_TRUE(android::base::WriteStringToFile(build_id_list, build_id_list_file));
 

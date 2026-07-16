@@ -17,6 +17,7 @@
 #include "command.h"
 
 #include <print>
+#include <string>
 #include <unordered_map>
 
 #include <android-base/logging.h>
@@ -81,7 +82,7 @@ static int CompareFragment(const SlabSample* sample1, const SlabSample* sample2)
 }
 
 static std::string DisplayFragment(const SlabSample* sample) {
-  return android::base::StringPrintf("%" PRIu64, sample->bytes_alloc - sample->bytes_req);
+  return std::to_string(sample->bytes_alloc - sample->bytes_req);
 }
 
 struct SlabSampleTree {

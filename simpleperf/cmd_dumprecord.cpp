@@ -97,7 +97,7 @@ std::string ExtractIntFieldFromPointer(const TracingField& field, const char* p)
   MoveFromBinaryFormat(value, p);
 
   if (field.is_signed) {
-    return android::base::StringPrintf("%" PRId64, static_cast<int64_t>(value));
+    return std::to_string(static_cast<int64_t>(value));
   }
   return android::base::StringPrintf("0x%" PRIx64, static_cast<uint64_t>(static_cast<UT>(value)));
 }
@@ -295,7 +295,9 @@ bool DumpRecordCommand::ParseOptions(const std::vector<std::string>& args) {
 
 static const std::string GetFeatureNameOrUnknown(int feature) {
   std::string name = GetFeatureName(feature);
-  return name.empty() ? android::base::StringPrintf("unknown_feature(%d)", feature) : name;
+  return name.empty()
+             ? android::base::StrCat("unknown_feature(", std::to_string(feature), ")")
+             : name;
 }
 
 void DumpRecordCommand::DumpFileHeader() {

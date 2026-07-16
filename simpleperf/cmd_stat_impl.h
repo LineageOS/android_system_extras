@@ -25,8 +25,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include <android-base/stringprintf.h>
-
 #include "SampleComparator.h"
 #include "command.h"
 #include "event_selection_set.h"
