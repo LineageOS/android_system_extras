@@ -224,3 +224,50 @@ TEST(BranchListProtoReaderWriter, smoke) {
     }
   }
 }
+
+TEST(BranchListFile, binary_key_refactor_types) {
+  LBRData lbr_data;
+  BinaryKey app_key("/data/app/test.apk", BuildId("0123"), BinaryType::APP);
+  app_key.app_info.package_name = "com.test.app";
+  app_key.app_info.version_code = 123;
+  app_key.app_info.abi = "arm64-v8a";
+  lbr_data.binaries.push_back(app_key);
+
+  BinaryKey system_key("/system/bin/surfaceflinger", BuildId("4567"), BinaryType::SYSTEM);
+  system_key.system_info.apex_info.module_name = "test.apex";
+  system_key.system_info.apex_info.version_code = 1;
+  lbr_data.binaries.push_back(system_key);
+
+  BinaryKey kernel_key("vmlinux", BuildId("89ab"), BinaryType::KERNEL);
+  kernel_key.kernel_info.kernel_start_addr = 0x80000000;
+  lbr_data.binaries.push_back(kernel_key);
+
+  BinaryKey module_key("/lib/modules/test.ko", BuildId("cdef"), BinaryType::KERNEL_MODULE);
+  module_key.kernel_module_info.memory_start = 0xf0000000;
+  module_key.kernel_module_info.memory_end = 0xf0001000;
+  module_key.kernel_module_info.memory_symbol_name = "init_module";
+  module_key.kernel_module_info.memory_symbol_addr = 0xf0000100;
+  module_key.kernel_module_info.memory_symbol_len = 0x50;
+  lbr_data.binaries.push_back(module_key);
+
+  LBRSample sample = {1, 0x1000, {{1, 2, 0x1000, 0x2000}}};
+  lbr_data.samples.push_back(sample);
+
+  std::string s;
+  auto writer = BranchListProtoWriter::CreateForString(&s, false);
+  ASSERT_TRUE(writer);
+  ASSERT_TRUE(
+      writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_data), AddrType::FILE_OFFSET)));
+  writer = nullptr;
+
+  auto reader = BranchListProtoReader::CreateForString(s);
+  ASSERT_TRUE(reader);
+  NativeBranchProfile read_profile;
+  ASSERT_TRUE(reader->Read(read_profile));
+  ASSERT_EQ(read_profile.lbr_data.binaries.size(), 4u);
+
+  EXPECT_EQ(read_profile.lbr_data.binaries[0], app_key);
+  EXPECT_EQ(read_profile.lbr_data.binaries[1], system_key);
+  EXPECT_EQ(read_profile.lbr_data.binaries[2], kernel_key);
+  EXPECT_EQ(read_profile.lbr_data.binaries[3], module_key);
+}

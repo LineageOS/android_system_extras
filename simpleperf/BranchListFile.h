@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -27,12 +28,48 @@
 
 namespace simpleperf {
 
+enum class BinaryType {
+  APP,
+  SYSTEM,
+  KERNEL,
+  KERNEL_MODULE,
+};
+
+struct AppBinaryInfo {
+  std::string package_name;
+  uint64_t version_code = 0;
+  std::string abi;
+
+  bool operator==(const AppBinaryInfo& other) const = default;
+};
+
+struct ApexInfo {
+  std::string module_name;
+  uint64_t version_code = 0;
+
+  bool operator==(const ApexInfo& other) const = default;
+};
+
+struct SystemBinaryInfo {
+  ApexInfo apex_info;
+
+  bool operator==(const SystemBinaryInfo& other) const = default;
+};
+
+struct KernelBinaryInfo {
+  uint64_t kernel_start_addr = 0;
+
+  bool operator==(const KernelBinaryInfo& other) const = default;
+};
+
 struct KernelModuleInfo {
   uint64_t memory_start = 0;
   uint64_t memory_end = 0;
   std::string memory_symbol_name;
   uint64_t memory_symbol_addr = 0;
   uint64_t memory_symbol_len = 0;
+
+  bool operator==(const KernelModuleInfo& other) const = default;
 };
 
 // When processing binary info in an input file, the binaries are identified by their path.
@@ -44,12 +81,30 @@ struct KernelModuleInfo {
 struct BinaryKey {
   std::string path;
   BuildId build_id;
-  uint64_t kernel_start_addr = 0;
+  BinaryType type = BinaryType::SYSTEM;
+  AppBinaryInfo app_info;
+  SystemBinaryInfo system_info;
+  KernelBinaryInfo kernel_info;
   KernelModuleInfo kernel_module_info;
+  static constexpr const char* kAppPathPrefix = "/data/app/";
+
+  static bool IsAppBinary(std::string_view path) { return path.starts_with(kAppPathPrefix); }
+
+  DsoType GetDsoType() const {
+    switch (type) {
+      case BinaryType::KERNEL:
+        return DSO_KERNEL;
+      case BinaryType::KERNEL_MODULE:
+        return DSO_KERNEL_MODULE;
+      default:
+        return DSO_ELF_FILE;
+    }
+  }
 
   BinaryKey() {}
 
-  BinaryKey(const std::string& path, BuildId build_id) : path(path), build_id(build_id) {}
+  BinaryKey(const std::string& path, BuildId build_id, BinaryType type = BinaryType::SYSTEM)
+      : path(path), build_id(build_id), type(type) {}
 
   BinaryKey(Dso* dso, uint64_t kernel_start_addr) : path(dso->Path()) {
     build_id = Dso::FindExpectedBuildIdForPath(dso->Path());
@@ -57,8 +112,10 @@ struct BinaryKey {
       GetBuildId(*dso, build_id);
     }
     if (dso->type() == DSO_KERNEL) {
-      this->kernel_start_addr = kernel_start_addr;
+      type = BinaryType::KERNEL;
+      kernel_info.kernel_start_addr = kernel_start_addr;
     } else if (dso->type() == DSO_KERNEL_MODULE) {
+      type = BinaryType::KERNEL_MODULE;
       KernelModuleDso* module_dso = static_cast<KernelModuleDso*>(dso);
       kernel_module_info.memory_start = module_dso->GetMemoryStart();
       kernel_module_info.memory_end = module_dso->GetMemoryEnd();
@@ -68,17 +125,26 @@ struct BinaryKey {
         kernel_module_info.memory_symbol_addr = symbol->addr;
         kernel_module_info.memory_symbol_len = symbol->len;
       }
+    } else {
+      type = IsAppBinary(path) ? BinaryType::APP : BinaryType::SYSTEM;
     }
   }
 
   bool operator==(const BinaryKey& other) const {
-    return path == other.path && build_id == other.build_id &&
-           kernel_start_addr == other.kernel_start_addr &&
-           kernel_module_info.memory_start == other.kernel_module_info.memory_start &&
-           kernel_module_info.memory_end == other.kernel_module_info.memory_end &&
-           kernel_module_info.memory_symbol_name == other.kernel_module_info.memory_symbol_name &&
-           kernel_module_info.memory_symbol_addr == other.kernel_module_info.memory_symbol_addr &&
-           kernel_module_info.memory_symbol_len == other.kernel_module_info.memory_symbol_len;
+    if (path != other.path || build_id != other.build_id || type != other.type) {
+      return false;
+    }
+    switch (type) {
+      case BinaryType::APP:
+        return app_info == other.app_info;
+      case BinaryType::SYSTEM:
+        return system_info == other.system_info;
+      case BinaryType::KERNEL:
+        return kernel_info == other.kernel_info;
+      case BinaryType::KERNEL_MODULE:
+        return kernel_module_info == other.kernel_module_info;
+    }
+    return true;
   }
 };
 
@@ -87,11 +153,28 @@ struct BinaryKeyHash {
     size_t seed = 0;
     HashCombine(seed, key.path);
     HashCombine(seed, key.build_id);
-    if (key.kernel_start_addr != 0) {
-      HashCombine(seed, key.kernel_start_addr);
-    } else if (key.kernel_module_info.memory_start != 0) {
-      HashCombine(seed, key.kernel_module_info.memory_start);
-      HashCombine(seed, key.kernel_module_info.memory_end);
+    HashCombine(seed, static_cast<int>(key.type));
+    switch (key.type) {
+      case BinaryType::APP:
+        HashCombine(seed, key.app_info.package_name);
+        HashCombine(seed, key.app_info.version_code);
+        HashCombine(seed, key.app_info.abi);
+        break;
+      case BinaryType::SYSTEM:
+        HashCombine(seed, key.system_info.apex_info.module_name);
+        HashCombine(seed, key.system_info.apex_info.version_code);
+        break;
+      case BinaryType::KERNEL:
+        if (key.kernel_info.kernel_start_addr != 0) {
+          HashCombine(seed, key.kernel_info.kernel_start_addr);
+        }
+        break;
+      case BinaryType::KERNEL_MODULE:
+        if (key.kernel_module_info.memory_start != 0) {
+          HashCombine(seed, key.kernel_module_info.memory_start);
+          HashCombine(seed, key.kernel_module_info.memory_end);
+        }
+        break;
     }
     return seed;
   }
@@ -280,10 +363,8 @@ class BranchListProtoWriter {
   void InitProfile(proto::NativeBranchProfile& profile, TraceSource source);
   bool WriteETM(const ETMBinaryMap& etm_data);
   bool WriteLBR(const LBRData& lbr_data);
-  uint32_t GetBinaryIdx(proto::NativeBranchProfile& profile, const BinaryKey& key,
-                        DsoType dso_type);
-  uint32_t AddBinaryToProfile(proto::NativeBranchProfile& profile, const BinaryKey& key,
-                              DsoType dso_type);
+  uint32_t GetBinaryIdx(proto::NativeBranchProfile& profile, const BinaryKey& key);
+  uint32_t AddBinaryToProfile(proto::NativeBranchProfile& profile, const BinaryKey& key);
 
   const std::string output_filename_;
   const bool compress_;
