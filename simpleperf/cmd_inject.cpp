@@ -220,7 +220,7 @@ class PerfDataReader {
       Dso* dso = p.first;
       AutoFDOBinaryInfo& binary = p.second;
       binary.GetExecutableSegments(dso);
-      autofdo_callback_(BinaryKey(dso, 0), binary);
+      autofdo_callback_(binary_key_builder_.Build(dso), binary);
     }
   }
 
@@ -228,6 +228,7 @@ class PerfDataReader {
   std::unique_ptr<RecordFileReader> reader_;
   bool exclude_perf_;
   BinaryFilter binary_filter_;
+  BinaryKeyBuilder binary_key_builder_;
 
   std::optional<int> exclude_pid_;
   ThreadTree thread_tree_;
@@ -578,14 +579,12 @@ class ETMPerfDataReader : public PerfDataReader {
       Dso* dso = p.first;
       ETMBinary& binary = p.second;
       binary.dso_type = dso->type();
-      BinaryKey key(dso, 0);
-      if (binary.dso_type == DSO_KERNEL) {
-        if (dso->GetDebugFilePath() == dso->Path()) {
-          // vmlinux isn't available. We still use kernel ip addr. Put kernel start addr in proto
-          // for address conversion later.
-          key.kernel_info.kernel_start_addr = kernel_map_start_addr_;
-        }
+      if (binary.dso_type == DSO_KERNEL && dso->GetDebugFilePath() == dso->Path()) {
+        // vmlinux isn't available. We still use kernel ip addr. Put kernel start addr in proto
+        // for address conversion later.
+        binary_key_builder_.SetKernelStartAddr(kernel_map_start_addr_);
       }
+      BinaryKey key = binary_key_builder_.Build(dso);
       etm_binary_callback_(key, binary, AddrType::FILE_OFFSET);
     }
   }
@@ -691,7 +690,7 @@ class LBRPerfDataReader : public PerfDataReader {
     if (auto it = dso_map_.find(dso); it != dso_map_.end()) {
       return it->second;
     }
-    lbr_data_.binaries.emplace_back(dso, 0);
+    lbr_data_.binaries.push_back(binary_key_builder_.Build(dso));
     uint32_t binary_id = static_cast<uint32_t>(lbr_data_.binaries.size());
     dso_map_[dso] = binary_id;
     return binary_id;

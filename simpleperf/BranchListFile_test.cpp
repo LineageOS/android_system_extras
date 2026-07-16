@@ -271,3 +271,29 @@ TEST(BranchListFile, binary_key_refactor_types) {
   EXPECT_EQ(read_profile.lbr_data.binaries[2], kernel_key);
   EXPECT_EQ(read_profile.lbr_data.binaries[3], module_key);
 }
+
+TEST(BranchListFile, binary_key_builder_types) {
+  BinaryKeyBuilder builder;
+  std::unique_ptr<Dso> kernel_dso = Dso::CreateDso(DSO_KERNEL, "vmlinux");
+  ASSERT_TRUE(kernel_dso);
+  builder.SetKernelStartAddr(0x80000000);
+  BinaryKey kernel_key = builder.Build(kernel_dso.get());
+  EXPECT_EQ(kernel_key.type, BinaryType::KERNEL);
+  EXPECT_EQ(kernel_key.kernel_info.kernel_start_addr, 0x80000000u);
+
+  std::unique_ptr<Dso> app_dso = Dso::CreateDso(DSO_ELF_FILE, "/data/app/com.example/base.apk");
+  ASSERT_TRUE(app_dso);
+  BinaryKey app_key = builder.Build(app_dso.get());
+  EXPECT_EQ(app_key.type, BinaryType::APP);
+
+  std::unique_ptr<Dso> system_dso = Dso::CreateDso(DSO_ELF_FILE, "/system/bin/surfaceflinger");
+  ASSERT_TRUE(system_dso);
+  BinaryKey system_key = builder.Build(system_dso.get());
+  EXPECT_EQ(system_key.type, BinaryType::SYSTEM);
+
+  std::unique_ptr<Dso> apex_dso =
+      Dso::CreateDso(DSO_ELF_FILE, "/apex/com.android.runtime/bin/linker64");
+  ASSERT_TRUE(apex_dso);
+  BinaryKey apex_key = builder.Build(apex_dso.get());
+  EXPECT_EQ(apex_key.type, BinaryType::SYSTEM);
+}

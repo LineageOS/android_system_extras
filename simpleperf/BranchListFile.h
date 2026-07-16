@@ -106,30 +106,6 @@ struct BinaryKey {
   BinaryKey(const std::string& path, BuildId build_id, BinaryType type = BinaryType::SYSTEM)
       : path(path), build_id(build_id), type(type) {}
 
-  BinaryKey(Dso* dso, uint64_t kernel_start_addr) : path(dso->Path()) {
-    build_id = Dso::FindExpectedBuildIdForPath(dso->Path());
-    if (build_id.IsEmpty()) {
-      GetBuildId(*dso, build_id);
-    }
-    if (dso->type() == DSO_KERNEL) {
-      type = BinaryType::KERNEL;
-      kernel_info.kernel_start_addr = kernel_start_addr;
-    } else if (dso->type() == DSO_KERNEL_MODULE) {
-      type = BinaryType::KERNEL_MODULE;
-      KernelModuleDso* module_dso = static_cast<KernelModuleDso*>(dso);
-      kernel_module_info.memory_start = module_dso->GetMemoryStart();
-      kernel_module_info.memory_end = module_dso->GetMemoryEnd();
-      const Symbol* symbol = module_dso->FindFirstSymbolInMemory();
-      if (symbol != nullptr) {
-        kernel_module_info.memory_symbol_name = symbol->Name();
-        kernel_module_info.memory_symbol_addr = symbol->addr;
-        kernel_module_info.memory_symbol_len = symbol->len;
-      }
-    } else {
-      type = IsAppBinary(path) ? BinaryType::APP : BinaryType::SYSTEM;
-    }
-  }
-
   bool operator==(const BinaryKey& other) const {
     if (path != other.path || build_id != other.build_id || type != other.type) {
       return false;
@@ -178,6 +154,21 @@ struct BinaryKeyHash {
     }
     return seed;
   }
+};
+
+class BinaryKeyBuilder {
+ public:
+  void SetKernelStartAddr(uint64_t kernel_start_addr) { kernel_start_addr_ = kernel_start_addr; }
+  BinaryKey Build(Dso* dso) const;
+
+ private:
+  BinaryKey CreateKey(const Dso& dso, BinaryType type) const;
+  BinaryKey BuildKernelKey(Dso* dso) const;
+  BinaryKey BuildKernelModuleKey(Dso* dso) const;
+  BinaryKey BuildAppKey(Dso* dso) const;
+  BinaryKey BuildSystemKey(Dso* dso) const;
+
+  uint64_t kernel_start_addr_ = 0;
 };
 
 class BinaryFilter {

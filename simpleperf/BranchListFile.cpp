@@ -308,6 +308,7 @@ void ETMBranchListGeneratorImpl::ProcessBranchList(const ETMBranchList& branch_l
 
 ETMBinaryMap ETMBranchListGeneratorImpl::GetETMBinaryMap() {
   ETMBinaryMap binary_map;
+  BinaryKeyBuilder key_builder;
   for (auto& p : branch_list_binary_map_) {
     Dso* dso = p.first;
     ETMBinary& binary = p.second;
@@ -318,8 +319,9 @@ ETMBinaryMap ETMBranchListGeneratorImpl::GetETMBinaryMap() {
                         "branches for the kernel.";
         continue;
       }
+      key_builder.SetKernelStartAddr(kernel_map_start_addr_);
     }
-    BinaryKey key(dso, kernel_map_start_addr_);
+    BinaryKey key = key_builder.Build(dso);
     binary_map[key] = std::move(binary);
   }
   return binary_map;
@@ -347,6 +349,55 @@ NativeBranchProfile NativeBranchProfile::FromLBRData(LBRData&& lbr_data, AddrTyp
   profile.addr_type = addr_type;
   profile.lbr_data = std::move(lbr_data);
   return profile;
+}
+
+BinaryKey BinaryKeyBuilder::CreateKey(const Dso& dso, BinaryType type) const {
+  BinaryKey key(dso.Path(), Dso::FindExpectedBuildIdForPath(dso.Path()), type);
+  if (key.build_id.IsEmpty()) {
+    GetBuildId(dso, key.build_id);
+  }
+  return key;
+}
+
+BinaryKey BinaryKeyBuilder::BuildKernelKey(Dso* dso) const {
+  BinaryKey key = CreateKey(*dso, BinaryType::KERNEL);
+  key.kernel_info.kernel_start_addr = kernel_start_addr_;
+  return key;
+}
+
+BinaryKey BinaryKeyBuilder::BuildKernelModuleKey(Dso* dso) const {
+  BinaryKey key = CreateKey(*dso, BinaryType::KERNEL_MODULE);
+  KernelModuleDso* module_dso = static_cast<KernelModuleDso*>(dso);
+  key.kernel_module_info.memory_start = module_dso->GetMemoryStart();
+  key.kernel_module_info.memory_end = module_dso->GetMemoryEnd();
+  const Symbol* symbol = module_dso->FindFirstSymbolInMemory();
+  if (symbol != nullptr) {
+    key.kernel_module_info.memory_symbol_name = symbol->Name();
+    key.kernel_module_info.memory_symbol_addr = symbol->addr;
+    key.kernel_module_info.memory_symbol_len = symbol->len;
+  }
+  return key;
+}
+
+BinaryKey BinaryKeyBuilder::BuildAppKey(Dso* dso) const {
+  return CreateKey(*dso, BinaryType::APP);
+}
+
+BinaryKey BinaryKeyBuilder::BuildSystemKey(Dso* dso) const {
+  return CreateKey(*dso, BinaryType::SYSTEM);
+}
+
+BinaryKey BinaryKeyBuilder::Build(Dso* dso) const {
+  if (dso->type() == DSO_KERNEL) {
+    return BuildKernelKey(dso);
+  }
+  if (dso->type() == DSO_KERNEL_MODULE) {
+    return BuildKernelModuleKey(dso);
+  }
+  if (BinaryKey::IsAppBinary(dso->Path())) {
+    return BuildAppKey(dso);
+  }
+  return BuildSystemKey(dso);
 }
 
 std::unique_ptr<BranchListProtoWriter> BranchListProtoWriter::CreateForFile(
