@@ -95,3 +95,7 @@ TEST(cmd_dump, dump_feature_option) {
   ASSERT_TRUE(
       DumpCmd()->Run({"--dump-feature", "meta_info", GetTestData("perf_display_bitmaps.data")}));
 }
+
+TEST(cmd_dump, spe_dump_option) {
+  ASSERT_TRUE(DumpCmd()->Run({"--dump-spe", GetTestData("spe/spe_perf.data")}));
+}

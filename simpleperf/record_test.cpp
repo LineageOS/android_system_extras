@@ -22,6 +22,7 @@
 #include "event_type.h"
 #include "record.h"
 #include "record_equal_test.h"
+#include "test_util.h"
 
 using namespace simpleperf;
 
@@ -347,4 +348,18 @@ TEST_F(RecordTest, SpeSampleRecordCheck) {
   ASSERT_FALSE(r.IsSpeSampleRecord());
   SpeSampleRecord spe_r;
   ASSERT_TRUE(spe_r.IsSpeSampleRecord());
+}
+
+TEST_F(RecordTest, SPEDecoderDump) {
+  auto decoder = SPEDecoder::Create();
+  ASSERT_NE(decoder, nullptr);
+
+  uint8_t data[] = {0x42, 0x02, 0x01};
+  CaptureStdout capture;
+  ASSERT_TRUE(capture.Start());
+  ASSERT_TRUE(decoder->DumpData(data, sizeof(data), 0));
+  std::string output = capture.Finish();
+  ASSERT_NE(output.find("SPE data for cpu 0:"), std::string::npos);
+  ASSERT_NE(output.find("[42 02] EVENTS: 0x2 (Architecturally retired)"), std::string::npos);
+  ASSERT_NE(output.find("[01] END"), std::string::npos);
 }
