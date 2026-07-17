@@ -44,6 +44,7 @@ rust_library {
         "profcollectd_aidl_interface-rust", // Move to rlib once b/179041242 is fixed.
         "libandroid_logger",
         "libanyhow",
+        "libatrace_rust",
         "libbinder_rs",
         "libchrono",
         "libcmd",
@@ -74,6 +75,7 @@ rust_test {
     rustlibs: [
         "libandroid_logger",
         "libanyhow",
+        "libatrace_rust",
         "libbinder_rs",
         "libchrono",
         "libcmd",
