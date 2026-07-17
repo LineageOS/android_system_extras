@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "event_type.h"
 #include "record.h"
@@ -78,11 +80,14 @@ class SPEDecoder {
  public:
   SPEDecoder() {};
   static std::unique_ptr<SPEDecoder> Create();
-  std::vector<SpeSampleRecord> ProcessData(uint8_t* data, size_t size, const SampleId* sample_id,
-                                           const perf_event_attr& attr);
+  std::vector<SpeSampleRecord> ProcessData(const uint8_t* data, size_t size,
+                                           const SampleId* sample_id, const perf_event_attr& attr);
+  bool DumpData(const uint8_t* data, size_t size, uint32_t cpu);
 
  private:
-  size_t decode_packet(uint8_t* buf, size_t* size);
+  size_t decode_packet(const uint8_t* buf, size_t* size);
+  void DumpPacket(const uint8_t* raw_buf, size_t packet_size, const spe_packet& pkt);
+
   std::vector<spe_packet> spe_pkt_;
 };
 
