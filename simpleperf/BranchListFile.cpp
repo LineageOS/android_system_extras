@@ -19,6 +19,9 @@
 #include <algorithm>
 
 #include <android-base/strings.h>
+#if defined(__ANDROID__)
+#include <android-base/properties.h>
+#endif
 #include "ETMDecoder.h"
 #include "ZstdUtil.h"
 #include "system/extras/simpleperf/branch_list.pb.h"
@@ -308,6 +311,7 @@ void ETMBranchListGeneratorImpl::ProcessBranchList(const ETMBranchList& branch_l
 
 ETMBinaryMap ETMBranchListGeneratorImpl::GetETMBinaryMap() {
   ETMBinaryMap binary_map;
+  BinaryKeyBuilder key_builder;
   for (auto& p : branch_list_binary_map_) {
     Dso* dso = p.first;
     ETMBinary& binary = p.second;
@@ -318,8 +322,9 @@ ETMBinaryMap ETMBranchListGeneratorImpl::GetETMBinaryMap() {
                         "branches for the kernel.";
         continue;
       }
+      key_builder.SetKernelStartAddr(kernel_map_start_addr_);
     }
-    BinaryKey key(dso, kernel_map_start_addr_);
+    BinaryKey key = key_builder.Build(dso);
     binary_map[key] = std::move(binary);
   }
   return binary_map;
@@ -347,6 +352,78 @@ NativeBranchProfile NativeBranchProfile::FromLBRData(LBRData&& lbr_data, AddrTyp
   profile.addr_type = addr_type;
   profile.lbr_data = std::move(lbr_data);
   return profile;
+}
+
+std::string BinaryKeyBuilder::GetSystemProperty(const std::string& key) const {
+#if defined(__ANDROID__)
+  return android::base::GetProperty(key, "");
+#else
+  (void)key;
+  return "";
+#endif
+}
+
+void BinaryKeyBuilder::ReadBuildIdFromFile(const Dso& dso, BuildId& build_id) const {
+  GetBuildId(dso, build_id);
+}
+
+BinaryKey BinaryKeyBuilder::CreateKey(const Dso& dso, BinaryType type, bool read_build_id) const {
+  BinaryKey key(dso.Path(), Dso::FindExpectedBuildIdForPath(dso.Path()), type);
+  if (key.build_id.IsEmpty() && read_build_id) {
+    ReadBuildIdFromFile(dso, key.build_id);
+  }
+  return key;
+}
+
+BinaryKey BinaryKeyBuilder::BuildKernelKey(Dso* dso) const {
+  BinaryKey key = CreateKey(*dso, BinaryType::KERNEL);
+  key.kernel_info.kernel_start_addr = kernel_start_addr_;
+  return key;
+}
+
+BinaryKey BinaryKeyBuilder::BuildKernelModuleKey(Dso* dso) const {
+  BinaryKey key = CreateKey(*dso, BinaryType::KERNEL_MODULE);
+  KernelModuleDso* module_dso = static_cast<KernelModuleDso*>(dso);
+  key.kernel_module_info.memory_start = module_dso->GetMemoryStart();
+  key.kernel_module_info.memory_end = module_dso->GetMemoryEnd();
+  const Symbol* symbol = module_dso->FindFirstSymbolInMemory();
+  if (symbol != nullptr) {
+    key.kernel_module_info.memory_symbol_name = symbol->Name();
+    key.kernel_module_info.memory_symbol_addr = symbol->addr;
+    key.kernel_module_info.memory_symbol_len = symbol->len;
+  }
+  return key;
+}
+
+BinaryKey BinaryKeyBuilder::BuildAppKey(Dso* dso) const {
+  return CreateKey(*dso, BinaryType::APP);
+}
+
+BinaryKey BinaryKeyBuilder::BuildSystemKey(Dso* dso) const {
+  // We always want to get build id for apex binary, in case the fingerprint
+  // and version code are not enough to locate the binary.
+  BinaryKey key = CreateKey(*dso, BinaryType::SYSTEM,
+                            require_build_id_ || BinaryKey::IsApexBinary(dso->Path()));
+  if (!system_fingerprint_.has_value()) {
+    system_fingerprint_ = GetSystemProperty("ro.build.fingerprint");
+    vendor_fingerprint_ = GetSystemProperty("ro.vendor.build.fingerprint");
+  }
+  key.system_info.system_fingerprint = *system_fingerprint_;
+  key.system_info.vendor_fingerprint = *vendor_fingerprint_;
+  return key;
+}
+
+BinaryKey BinaryKeyBuilder::Build(Dso* dso) const {
+  if (dso->type() == DSO_KERNEL) {
+    return BuildKernelKey(dso);
+  }
+  if (dso->type() == DSO_KERNEL_MODULE) {
+    return BuildKernelModuleKey(dso);
+  }
+  if (BinaryKey::IsAppBinary(dso->Path())) {
+    return BuildAppKey(dso);
+  }
+  return BuildSystemKey(dso);
 }
 
 std::unique_ptr<BranchListProtoWriter> BranchListProtoWriter::CreateForFile(
@@ -396,7 +473,7 @@ void BranchListProtoWriter::InitProfile(proto::NativeBranchProfile& profile, Tra
 }
 
 uint32_t BranchListProtoWriter::AddBinaryToProfile(proto::NativeBranchProfile& profile,
-                                                   const BinaryKey& key, DsoType dso_type) {
+                                                   const BinaryKey& key) {
   uint32_t idx = profile.binaries_size();
   binary_to_idx_[key] = idx;
   auto* proto_binary = profile.add_binaries();
@@ -404,33 +481,59 @@ uint32_t BranchListProtoWriter::AddBinaryToProfile(proto::NativeBranchProfile& p
   if (!key.build_id.IsEmpty()) {
     proto_binary->set_build_id(key.build_id.ToString().substr(2));
   }
-  if (dso_type == DSO_KERNEL) {
-    proto_binary->mutable_kernel()->set_kernel_start_addr(key.kernel_start_addr);
-  } else if (dso_type == DSO_KERNEL_MODULE) {
-    const auto& module_info = key.kernel_module_info;
-    auto* proto_module = proto_binary->mutable_kernel_module();
-    proto_module->set_memory_start(module_info.memory_start);
-    proto_module->set_memory_end(module_info.memory_end);
-    proto_module->set_memory_symbol_name(module_info.memory_symbol_name);
-    proto_module->set_memory_symbol_addr(module_info.memory_symbol_addr);
-    proto_module->set_memory_symbol_len(module_info.memory_symbol_len);
-  } else {
-    if (key.path.find("/data/app/") != std::string::npos) {
-      proto_binary->mutable_app();
-    } else {
-      proto_binary->mutable_system();
+  switch (key.type) {
+    case BinaryType::KERNEL:
+      proto_binary->mutable_kernel()->set_kernel_start_addr(key.kernel_info.kernel_start_addr);
+      break;
+    case BinaryType::KERNEL_MODULE: {
+      const auto& module_info = key.kernel_module_info;
+      auto* proto_module = proto_binary->mutable_kernel_module();
+      proto_module->set_memory_start(module_info.memory_start);
+      proto_module->set_memory_end(module_info.memory_end);
+      proto_module->set_memory_symbol_name(module_info.memory_symbol_name);
+      proto_module->set_memory_symbol_addr(module_info.memory_symbol_addr);
+      proto_module->set_memory_symbol_len(module_info.memory_symbol_len);
+      break;
+    }
+    case BinaryType::APP: {
+      auto* proto_app = proto_binary->mutable_app();
+      if (!key.app_info.package_name.empty()) {
+        proto_app->set_package_name(key.app_info.package_name);
+      }
+      if (key.app_info.version_code != 0) {
+        proto_app->set_version_code(key.app_info.version_code);
+      }
+      if (!key.app_info.abi.empty()) {
+        proto_app->set_abi(key.app_info.abi);
+      }
+      break;
+    }
+    case BinaryType::SYSTEM: {
+      auto* proto_system = proto_binary->mutable_system();
+      if (!key.system_info.apex_info.module_name.empty()) {
+        auto* apex_info = proto_system->mutable_apex_info();
+        apex_info->set_module_name(key.system_info.apex_info.module_name);
+        apex_info->set_version_code(key.system_info.apex_info.version_code);
+      }
+      if (!key.system_info.system_fingerprint.empty()) {
+        proto_system->set_system_fingerprint(key.system_info.system_fingerprint);
+      }
+      if (!key.system_info.vendor_fingerprint.empty()) {
+        proto_system->set_vendor_fingerprint(key.system_info.vendor_fingerprint);
+      }
+      break;
     }
   }
   return idx;
 }
 
 uint32_t BranchListProtoWriter::GetBinaryIdx(proto::NativeBranchProfile& profile,
-                                             const BinaryKey& key, DsoType dso_type) {
+                                             const BinaryKey& key) {
   auto it = binary_to_idx_.find(key);
   if (it != binary_to_idx_.end()) {
     return it->second;
   }
-  return AddBinaryToProfile(profile, key, dso_type);
+  return AddBinaryToProfile(profile, key);
 }
 
 bool BranchListProtoWriter::Write(const NativeBranchProfile& profile) {
@@ -457,7 +560,7 @@ bool BranchListProtoWriter::WriteETM(const ETMBinaryMap& etm_data) {
   size_t branch_count = 0;
 
   for (const auto& [key, binary] : etm_data) {
-    uint32_t bin_idx = GetBinaryIdx(*profile, key, binary.dso_type);
+    uint32_t bin_idx = GetBinaryIdx(*profile, key);
     auto* proto_seqs = profile->add_branch_sequences();
     proto_seqs->set_binary_idx(bin_idx);
 
@@ -474,7 +577,7 @@ bool BranchListProtoWriter::WriteETM(const ETMBinaryMap& etm_data) {
           InitProfile(*profile, TraceSource::ARM_ETE);
           branch_count = 0;
 
-          bin_idx = GetBinaryIdx(*profile, key, binary.dso_type);
+          bin_idx = GetBinaryIdx(*profile, key);
           proto_seqs = profile->add_branch_sequences();
           proto_seqs->set_binary_idx(bin_idx);
           proto_entry = proto_seqs->add_entries();
@@ -500,7 +603,7 @@ bool BranchListProtoWriter::WriteLBR(const LBRData& lbr_data) {
   InitProfile(profile, TraceSource::LBR);
 
   for (const auto& binary : lbr_data.binaries) {
-    AddBinaryToProfile(profile, binary, DSO_ELF_FILE);
+    AddBinaryToProfile(profile, binary);
   }
 
   for (const LBRSample& sample : lbr_data.samples) {
@@ -795,7 +898,6 @@ bool BranchListProtoReader::ReadProtoProfile(uint32_t size, proto::NativeBranchP
 bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProfile& profile,
                                                    ETMBinaryMap& etm_data, LBRData& lbr_data) {
   std::vector<BinaryKey> keys(profile.binaries_size());
-  std::vector<DsoType> dso_types(profile.binaries_size());
 
   for (size_t i = 0; i < profile.binaries_size(); ++i) {
     const auto& proto_binary = profile.binaries(i);
@@ -804,9 +906,10 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
     key.build_id = BuildId(proto_binary.build_id());
 
     if (proto_binary.has_kernel()) {
-      key.kernel_start_addr = proto_binary.kernel().kernel_start_addr();
-      dso_types[i] = DSO_KERNEL;
+      key.type = BinaryType::KERNEL;
+      key.kernel_info.kernel_start_addr = proto_binary.kernel().kernel_start_addr();
     } else if (proto_binary.has_kernel_module()) {
+      key.type = BinaryType::KERNEL_MODULE;
       auto& module_info = key.kernel_module_info;
       const auto& proto_module = proto_binary.kernel_module();
       module_info.memory_start = proto_module.memory_start();
@@ -814,9 +917,23 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
       module_info.memory_symbol_name = proto_module.memory_symbol_name();
       module_info.memory_symbol_addr = proto_module.memory_symbol_addr();
       module_info.memory_symbol_len = proto_module.memory_symbol_len();
-      dso_types[i] = DSO_KERNEL_MODULE;
+    } else if (proto_binary.has_app()) {
+      key.type = BinaryType::APP;
+      const auto& proto_app = proto_binary.app();
+      key.app_info.package_name = proto_app.package_name();
+      key.app_info.version_code = proto_app.version_code();
+      key.app_info.abi = proto_app.abi();
+    } else if (proto_binary.has_system()) {
+      key.type = BinaryType::SYSTEM;
+      const auto& proto_system = proto_binary.system();
+      if (proto_system.has_apex_info()) {
+        key.system_info.apex_info.module_name = proto_system.apex_info().module_name();
+        key.system_info.apex_info.version_code = proto_system.apex_info().version_code();
+      }
+      key.system_info.system_fingerprint = proto_system.system_fingerprint();
+      key.system_info.vendor_fingerprint = proto_system.vendor_fingerprint();
     } else {
-      dso_types[i] = DSO_ELF_FILE;
+      key.type = BinaryKey::IsAppBinary(key.path) ? BinaryType::APP : BinaryType::SYSTEM;
     }
   }
 
@@ -828,7 +945,7 @@ bool BranchListProtoReader::AddNativeBranchProfile(const proto::NativeBranchProf
     }
     const BinaryKey& key = keys[bin_idx];
     ETMBinary& binary = etm_data[key];
-    binary.dso_type = dso_types[bin_idx];
+    binary.dso_type = key.GetDsoType();
     auto& branch_map = binary.branch_map;
 
     for (const auto& proto_entry : proto_seqs.entries()) {
@@ -910,8 +1027,10 @@ bool BranchListProtoReader::AddETMBinary(const proto::ETMBinary& proto_binary,
                                          ETMBinaryMap& etm_data) {
   BinaryKey key(proto_binary.path(), BuildId(proto_binary.build_id()));
   if (proto_binary.has_kernel_info()) {
-    key.kernel_start_addr = proto_binary.kernel_info().kernel_start_addr();
+    key.type = BinaryType::KERNEL;
+    key.kernel_info.kernel_start_addr = proto_binary.kernel_info().kernel_start_addr();
   } else if (proto_binary.has_kernel_module_info()) {
+    key.type = BinaryType::KERNEL_MODULE;
     auto& module_info = key.kernel_module_info;
     const auto& proto_module = proto_binary.kernel_module_info();
     module_info.memory_start = proto_module.memory_start();
@@ -919,6 +1038,8 @@ bool BranchListProtoReader::AddETMBinary(const proto::ETMBinary& proto_binary,
     module_info.memory_symbol_name = proto_module.memory_symbol_name();
     module_info.memory_symbol_addr = proto_module.memory_symbol_addr();
     module_info.memory_symbol_len = proto_module.memory_symbol_len();
+  } else {
+    key.type = BinaryKey::IsAppBinary(key.path) ? BinaryType::APP : BinaryType::SYSTEM;
   }
   ETMBinary& binary = etm_data[key];
   auto dso_type = ToDsoType(proto_binary.type());
@@ -960,7 +1081,9 @@ void BranchListProtoReader::AddLBRData(const proto::LBRData& proto_lbr_data, LBR
   }
   for (size_t i = 0; i < proto_lbr_data.binaries_size(); ++i) {
     const auto& proto_binary = proto_lbr_data.binaries(i);
-    lbr_data.binaries.emplace_back(proto_binary.path(), BuildId(proto_binary.build_id()));
+    BinaryKey key(proto_binary.path(), BuildId(proto_binary.build_id()));
+    key.type = BinaryKey::IsAppBinary(key.path) ? BinaryType::APP : BinaryType::SYSTEM;
+    lbr_data.binaries.emplace_back(std::move(key));
   }
 }
 
@@ -1068,10 +1191,10 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
       PrintIndented(base_indent + 1, "binary[{}].build_id: {}\n", i, key.build_id.ToString());
       PrintIndented(base_indent + 1, "binary[{}].binary_type: {}\n", i,
                     DsoTypeToString(binary.dso_type));
-      if (binary.dso_type == DSO_KERNEL) {
+      if (key.type == BinaryType::KERNEL) {
         PrintIndented(base_indent + 1, "binary[{}].kernel_start_addr: 0x{:x}\n", i,
-                      key.kernel_start_addr);
-      } else if (binary.dso_type == DSO_KERNEL_MODULE) {
+                      key.kernel_info.kernel_start_addr);
+      } else if (key.type == BinaryType::KERNEL_MODULE) {
         const auto& module_info = key.kernel_module_info;
         PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_start: 0x{:x}\n", i,
                       module_info.memory_start);
@@ -1083,6 +1206,21 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
                       module_info.memory_symbol_addr);
         PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_symbol_len: 0x{:x}\n", i,
                       module_info.memory_symbol_len);
+      } else if (key.type == BinaryType::SYSTEM) {
+        if (!key.system_info.apex_info.module_name.empty()) {
+          PrintIndented(base_indent + 1, "binary[{}].apex_module_name: {}\n", i,
+                        key.system_info.apex_info.module_name);
+          PrintIndented(base_indent + 1, "binary[{}].apex_version_code: {}\n", i,
+                        key.system_info.apex_info.version_code);
+        }
+        if (!key.system_info.system_fingerprint.empty()) {
+          PrintIndented(base_indent + 1, "binary[{}].system_fingerprint: {}\n", i,
+                        key.system_info.system_fingerprint);
+        }
+        if (!key.system_info.vendor_fingerprint.empty()) {
+          PrintIndented(base_indent + 1, "binary[{}].vendor_fingerprint: {}\n", i,
+                        key.system_info.vendor_fingerprint);
+        }
       }
       PrintIndented(base_indent + 1, "binary[{}].addrs:\n", i);
       size_t addr_id = 0;
@@ -1122,6 +1260,16 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
       const auto& binary = lbr_data.binaries[i];
       PrintIndented(base_indent + 1, "binary[{}].path: {}\n", i, binary.path);
       PrintIndented(base_indent + 1, "binary[{}].build_id: {}\n", i, binary.build_id.ToString());
+      if (binary.type == BinaryType::SYSTEM) {
+        if (!binary.system_info.system_fingerprint.empty()) {
+          PrintIndented(base_indent + 1, "binary[{}].system_fingerprint: {}\n", i,
+                        binary.system_info.system_fingerprint);
+        }
+        if (!binary.system_info.vendor_fingerprint.empty()) {
+          PrintIndented(base_indent + 1, "binary[{}].vendor_fingerprint: {}\n", i,
+                        binary.system_info.vendor_fingerprint);
+        }
+      }
     }
   }
 }

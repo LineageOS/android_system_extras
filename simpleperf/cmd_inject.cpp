@@ -216,11 +216,12 @@ class PerfDataReader {
   virtual bool PostProcess() = 0;
 
   void ProcessAutoFDOBinaryInfo() {
+    binary_key_builder_.SetRequireBuildId(true);
     for (auto& p : autofdo_binary_map_) {
       Dso* dso = p.first;
       AutoFDOBinaryInfo& binary = p.second;
       binary.GetExecutableSegments(dso);
-      autofdo_callback_(BinaryKey(dso, 0), binary);
+      autofdo_callback_(binary_key_builder_.Build(dso), binary);
     }
   }
 
@@ -228,6 +229,7 @@ class PerfDataReader {
   std::unique_ptr<RecordFileReader> reader_;
   bool exclude_perf_;
   BinaryFilter binary_filter_;
+  BinaryKeyBuilder binary_key_builder_;
 
   std::optional<int> exclude_pid_;
   ThreadTree thread_tree_;
@@ -319,7 +321,7 @@ class BranchListToAutoFDOConverter {
     autofdo_binary->GetExecutableSegments(dso.get());
 
     if (dso->type() == DSO_KERNEL) {
-      CHECK_EQ(key.kernel_start_addr, 0);
+      CHECK_EQ(key.kernel_info.kernel_start_addr, 0u);
     }
 
     auto process_instr_range = [&](const ETMInstrRange& range) {
@@ -578,14 +580,12 @@ class ETMPerfDataReader : public PerfDataReader {
       Dso* dso = p.first;
       ETMBinary& binary = p.second;
       binary.dso_type = dso->type();
-      BinaryKey key(dso, 0);
-      if (binary.dso_type == DSO_KERNEL) {
-        if (dso->GetDebugFilePath() == dso->Path()) {
-          // vmlinux isn't available. We still use kernel ip addr. Put kernel start addr in proto
-          // for address conversion later.
-          key.kernel_start_addr = kernel_map_start_addr_;
-        }
+      if (binary.dso_type == DSO_KERNEL && dso->GetDebugFilePath() == dso->Path()) {
+        // vmlinux isn't available. We still use kernel ip addr. Put kernel start addr in proto
+        // for address conversion later.
+        binary_key_builder_.SetKernelStartAddr(kernel_map_start_addr_);
       }
+      BinaryKey key = binary_key_builder_.Build(dso);
       etm_binary_callback_(key, binary, AddrType::FILE_OFFSET);
     }
   }
@@ -691,7 +691,7 @@ class LBRPerfDataReader : public PerfDataReader {
     if (auto it = dso_map_.find(dso); it != dso_map_.end()) {
       return it->second;
     }
-    lbr_data_.binaries.emplace_back(dso, 0);
+    lbr_data_.binaries.push_back(binary_key_builder_.Build(dso));
     uint32_t binary_id = static_cast<uint32_t>(lbr_data_.binaries.size());
     dso_map_[dso] = binary_id;
     return binary_id;
@@ -1160,7 +1160,7 @@ class BranchListMergedReader {
   }
 
   void ModifyBranchMapForKernel(BinaryKey& key, ETMBinary& binary, AddrType addr_type) {
-    if (key.kernel_start_addr == 0) {
+    if (key.type != BinaryType::KERNEL || key.kernel_info.kernel_start_addr == 0) {
       // vmlinux has been provided when generating branch lists. Addresses in branch lists are
       // already vaddrs in vmlinux.
       return;
@@ -1174,7 +1174,7 @@ class BranchListMergedReader {
           return;
         }
         // Call IpToVaddrInFile once to initialize kernel start addr from vmlinux.
-        kernel_dso_->IpToVaddrInFile(0, key.kernel_start_addr, 0);
+        kernel_dso_->IpToVaddrInFile(0, key.kernel_info.kernel_start_addr, 0);
       }
     }
     // Addresses are still kernel ip addrs in memory. Need to convert them to vaddrs in vmlinux.
@@ -1182,15 +1182,16 @@ class BranchListMergedReader {
     for (auto& p : binary.branch_map) {
       uint64_t converted_addr;
       if (addr_type == AddrType::FILE_OFFSET) {
-        auto offset = kernel_dso_->IpToFileOffset(p.first, key.kernel_start_addr, 0);
+        auto offset = kernel_dso_->IpToFileOffset(p.first, key.kernel_info.kernel_start_addr, 0);
         converted_addr = offset.value_or(p.first);
       } else {
-        converted_addr = kernel_dso_->IpToVaddrInFile(p.first, key.kernel_start_addr, 0);
+        converted_addr =
+            kernel_dso_->IpToVaddrInFile(p.first, key.kernel_info.kernel_start_addr, 0);
       }
       new_branch_map[converted_addr] = std::move(p.second);
     }
     binary.branch_map = std::move(new_branch_map);
-    key.kernel_start_addr = 0;
+    key.kernel_info.kernel_start_addr = 0;
   }
 
   const bool allow_mismatched_build_id_;
@@ -1219,16 +1220,6 @@ static bool WriteBranchListFile(const std::string& output_filename, ETMBinaryMap
   LOG(INFO) << "Skip empty output file.";
   unlink(output_filename.c_str());
   return true;
-}
-
-static DsoType GetDsoType(const BinaryKey& key) {
-  if (key.kernel_start_addr != 0) {
-    return DSO_KERNEL;
-  }
-  if (key.kernel_module_info.memory_start != 0) {
-    return DSO_KERNEL_MODULE;
-  }
-  return DSO_ELF_FILE;
 }
 
 class InjectCommand : public Command {
@@ -1505,7 +1496,11 @@ class InjectCommand : public Command {
       if (autofdo_binary) {
         // Create new BinaryKey with kernel_start_addr = 0. Because AutoFDO output doesn't care
         // kernel_start_addr.
-        autofdo_writer.AddAutoFDOBinary(BinaryKey(key.path, key.build_id), *autofdo_binary);
+        BinaryKey afdo_key = key;
+        if (afdo_key.type == BinaryType::KERNEL) {
+          afdo_key.kernel_info.kernel_start_addr = 0;
+        }
+        autofdo_writer.AddAutoFDOBinary(afdo_key, *autofdo_binary);
       }
     }
     if (!merger->GetLBRData().samples.empty()) {
@@ -1516,7 +1511,7 @@ class InjectCommand : public Command {
       std::vector<std::unique_ptr<Dso>> dso_holders(lbr_data.binaries.size());
       for (size_t i = 0; i < lbr_data.binaries.size(); ++i) {
         dso_holders[i] = BranchListToAutoFDOConverter::CreateDso(lbr_data.binaries[i],
-                                                                 GetDsoType(lbr_data.binaries[i]));
+                                                                 lbr_data.binaries[i].GetDsoType());
         if (dso_holders[i]) {
           dsos[i] = dso_holders[i].get();
         }
