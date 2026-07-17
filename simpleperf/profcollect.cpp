@@ -145,9 +145,9 @@ static void FileLogger(android::base::LogId id, android::base::LogSeverity sever
     localtime_r(&t, &now);
     char timestamp[32];
     strftime(timestamp, sizeof(timestamp), "%m-%d %H:%M:%S", &now);
-    std::string s = android::base::StrCat(tag, " ", std::string_view(&severity_char, 1), " ",
-                                          timestamp, " ", file, ":", std::to_string(line),
-                                          "] ", message, "\n");
+    std::string s = android::base::StrCat(tag ? tag : "", " ", std::string_view(&severity_char, 1),
+                                          " ", timestamp, " ", file ? file : "", ":",
+                                          std::to_string(line), "] ", message ? message : "", "\n");
     WriteStringToFd(s, log_fd);
   }
   saved_log_func(id, severity, tag, file, line, message);

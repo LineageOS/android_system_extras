@@ -222,7 +222,8 @@ void RegisterAllCommands() {
 static void StderrLogger(android::base::LogId, android::base::LogSeverity severity, const char*,
                          const char* file, unsigned int line, const char* message) {
   char severity_char = android::base::kSeverityChars[severity];
-  std::println(stderr, "simpleperf {} {}:{}] {}", severity_char, file, line, message);
+  std::println(stderr, "simpleperf {} {}:{}] {}", severity_char, file ? file : "", line,
+               message ? message : "");
 }
 
 bool log_to_android_buffer = false;
