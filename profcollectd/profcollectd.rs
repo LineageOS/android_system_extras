@@ -16,7 +16,7 @@
 
 //! Daemon program to collect system traces.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::env;
 
 const HELP_MSG: &str = r#"

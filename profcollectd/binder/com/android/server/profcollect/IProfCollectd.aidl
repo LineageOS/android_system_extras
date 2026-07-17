@@ -20,13 +20,14 @@ import com.android.server.profcollect.IProviderStatusCallback;
 
 /** @hide */
 interface IProfCollectd {
-    void trace_system(@utf8InCpp String tag, int durationMs);
-    void trace_process(@utf8InCpp String tag, @utf8InCpp String processes, int durationMs);
+    void trace_system(@utf8InCpp String tag, int userId, int durationMs);
+    void trace_process(@utf8InCpp String tag, @utf8InCpp String processes, int userId,
+            int durationMs);
     void trace_app(@utf8InCpp String tag, @utf8InCpp String appPackageName,
             int userId, int durationMs);
-    void process();
+    void process(in int[] userIds);
     /** -1 if there is no usageSetting */
-    @utf8InCpp String report(int usageSetting);
+    @utf8InCpp String report(int usageSetting, in int[] userIds);
     @utf8InCpp String get_supported_provider();
     void registerProviderStatusCallback(IProviderStatusCallback cb);
 }

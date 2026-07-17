@@ -25,7 +25,8 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, LOG_FILE, PROFILE_OUTPUT_DIR, TRACE_OUTPUT_DIR, get_sampling_period};
+use crate::config::{Config, get_sampling_period};
+use crate::storage::{ProfcollectPaths, check_space_limit};
 use crate::trace_provider::{self, TraceProvider};
 use anyhow::{Context, Result, anyhow};
 
@@ -40,22 +41,29 @@ pub struct Scheduler {
 impl Scheduler {
     pub fn new() -> Result<Self> {
         let p = trace_provider::get_trace_provider()?;
-        p.lock().map_err(|e| anyhow!(e.to_string()))?.set_log_file(&LOG_FILE);
+        let log_file = ProfcollectPaths::legacy().log_file;
+        p.lock().map_err(|e| anyhow!(e.to_string()))?.set_log_file(&log_file);
         Ok(Scheduler {
             trace_provider: p,
             provider_ready_callbacks: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
-    pub fn trace_system(&self, config: &Config, tag: &str, sampling_period: i32) -> Result<()> {
+    pub fn trace_system(
+        &self,
+        config: &Config,
+        trace_dir: &Path,
+        tag: &str,
+        sampling_period: i32,
+    ) -> Result<()> {
         let trace_provider = self.trace_provider.clone();
         let duration = match sampling_period {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(&TRACE_OUTPUT_DIR, config)? {
+        if check_space_limit(trace_dir, config)? {
             trace_provider.lock().unwrap().trace_system(
-                &TRACE_OUTPUT_DIR,
+                trace_dir,
                 tag,
                 &duration,
                 &config.binary_filter,
@@ -67,22 +75,18 @@ impl Scheduler {
     pub fn trace_process(
         &self,
         config: &Config,
+        trace_dir: &Path,
         tag: &str,
         processes: &str,
-        samplng_period: i32,
+        sampling_period: i32,
     ) -> Result<()> {
         let trace_provider = self.trace_provider.clone();
-        let duration = match samplng_period {
+        let duration = match sampling_period {
             0 => get_sampling_period(),
-            _ => Duration::from_millis(samplng_period as u64),
+            _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(&TRACE_OUTPUT_DIR, config)? {
-            trace_provider.lock().unwrap().trace_process(
-                &TRACE_OUTPUT_DIR,
-                tag,
-                &duration,
-                processes,
-            );
+        if check_space_limit(trace_dir, config)? {
+            trace_provider.lock().unwrap().trace_process(trace_dir, tag, &duration, processes);
         }
         Ok(())
     }
@@ -90,6 +94,7 @@ impl Scheduler {
     pub fn trace_app(
         &self,
         config: &Config,
+        trace_dir: &Path,
         tag: &str,
         package_name: &str,
         user_id: i32,
@@ -114,23 +119,18 @@ impl Scheduler {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(&TRACE_OUTPUT_DIR, config)? {
-            trace_provider.lock().unwrap().trace_process(
-                &TRACE_OUTPUT_DIR,
-                tag,
-                &duration,
-                &pids_str,
-            );
+        if check_space_limit(trace_dir, config)? {
+            trace_provider.lock().unwrap().trace_process(trace_dir, tag, &duration, &pids_str);
         }
         Ok(())
     }
 
-    pub fn process(&self, config: &Config) -> Result<()> {
+    pub fn process(&self, config: &Config, trace_dir: &Path, profile_dir: &Path) -> Result<()> {
         let trace_provider = self.trace_provider.clone();
         trace_provider
             .lock()
             .unwrap()
-            .process(&TRACE_OUTPUT_DIR, &PROFILE_OUTPUT_DIR, &config.binary_filter)
+            .process(trace_dir, profile_dir, &config.binary_filter)
             .context("Failed to process profiles.")?;
         Ok(())
     }
@@ -188,30 +188,13 @@ impl Scheduler {
         let provider = self.trace_provider.lock().map_err(|e| anyhow!(e.to_string()))?;
         provider.reset_log_file();
         let mut result = Ok(());
-        if LOG_FILE.exists() {
-            result = fs::remove_file(*LOG_FILE).map_err(|e| anyhow!(e));
+        let log_file = ProfcollectPaths::legacy().log_file;
+        if log_file.exists() {
+            result = fs::remove_file(&log_file).map_err(|e| anyhow!(e));
         }
-        provider.set_log_file(&LOG_FILE);
+        provider.set_log_file(&log_file);
         result
     }
-}
-
-/// Run if space usage is under limit.
-fn check_space_limit(path: &Path, config: &Config) -> Result<bool> {
-    // Returns the size of a directory, non-recursive.
-    let dir_size = |path| -> Result<u64> {
-        fs::read_dir(path)?.try_fold(0, |acc, file| {
-            let metadata = file?.metadata()?;
-            let size = if metadata.is_file() { metadata.len() } else { 0 };
-            Ok(acc + size)
-        })
-    };
-
-    if dir_size(path)? > config.max_trace_limit_mb * 1024 * 1024 {
-        log::error!("trace storage exhausted.");
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 fn get_pids_for_uid(uid: u32) -> Result<Vec<i32>> {

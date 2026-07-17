@@ -21,47 +21,25 @@ mod device_config;
 mod report;
 mod scheduler;
 mod service;
+mod storage;
 mod trace_provider;
 
 pub use device_config::write_config_to_properties;
 
 use anyhow::{Context, Result};
-use nix::sys::sysinfo;
 use profcollectd_aidl_interface::aidl::com::android::server::profcollect::IProfCollectd::{
     self, BnProfCollectd,
 };
-use profcollectd_aidl_interface::aidl::com::android::server::profcollect::IProviderStatusCallback::{IProviderStatusCallback, BnProviderStatusCallback};
 use profcollectd_aidl_interface::binder::{self, BinderFeatures};
-use service::{err_to_binder_status, ProfcollectdBinderService};
-use std::time::Duration;
+use service::ProfcollectdBinderService;
 
 const PROFCOLLECTD_SERVICE_NAME: &str = "profcollectd";
-
-struct ProviderStatusCallback;
-
-impl binder::Interface for ProviderStatusCallback {}
-
-impl IProviderStatusCallback for ProviderStatusCallback {
-    fn onProviderReady(&self) -> binder::Result<()> {
-        // If we have waited too long for the provider to be ready, then we have passed
-        // boot phase, and no need to collect boot profile.
-        const TIMEOUT_TO_COLLECT_BOOT_PROFILE: Duration = Duration::from_secs(3);
-        let elapsed = sysinfo::sysinfo()
-            .context("Failed to get sysinfo")
-            .map_err(err_to_binder_status)?
-            .uptime();
-        if elapsed < TIMEOUT_TO_COLLECT_BOOT_PROFILE {
-            trace_system("boot", 0).map_err(err_to_binder_status)?;
-        }
-        Ok(())
-    }
-}
 
 /// Initialize profcollectd service.
 pub fn init_service() -> Result<()> {
     binder::ProcessState::start_thread_pool();
 
-    config::check_and_cleanup_root_files()?;
+    storage::check_and_cleanup_root_files();
     let profcollect_binder_service = ProfcollectdBinderService::new()?;
     binder::add_service(
         PROFCOLLECTD_SERVICE_NAME,
@@ -69,10 +47,6 @@ pub fn init_service() -> Result<()> {
             .as_binder(),
     )
     .context("Failed to register service.")?;
-
-    let cb =
-        BnProviderStatusCallback::new_binder(ProviderStatusCallback, BinderFeatures::default());
-    get_profcollectd_service()?.registerProviderStatusCallback(&cb)?;
 
     binder::ProcessState::join_thread_pool();
     Ok(())
@@ -84,8 +58,8 @@ fn get_profcollectd_service() -> Result<binder::Strong<dyn IProfCollectd::IProfC
 }
 
 /// Immediately schedule a one-off trace.
-pub fn trace_system(tag: &str, duration_ms: i32) -> Result<()> {
-    get_profcollectd_service()?.trace_system(tag, duration_ms)?;
+pub fn trace_system(tag: &str, user_id: i32, duration_ms: i32) -> Result<()> {
+    get_profcollectd_service()?.trace_system(tag, user_id, duration_ms)?;
     Ok(())
 }
 
@@ -96,20 +70,19 @@ pub fn trace_app(tag: &str, package_name: &str, user_id: i32, duration_ms: i32) 
 }
 
 /// Process traces.
-pub fn process() -> Result<()> {
-    get_profcollectd_service()?.process()?;
+pub fn process(user_ids: &[i32]) -> Result<()> {
+    get_profcollectd_service()?.process(user_ids)?;
     Ok(())
 }
 
 /// Process traces and report profile.
-pub fn report() -> Result<String> {
-    Ok(get_profcollectd_service()?.report(report::NO_USAGE_SETTING)?)
+pub fn report(user_ids: &[i32]) -> Result<String> {
+    Ok(get_profcollectd_service()?.report(report::NO_USAGE_SETTING, user_ids)?)
 }
 
 /// Clear all local data.
-pub fn reset() -> Result<()> {
-    config::clear_data()?;
-    Ok(())
+pub fn reset() {
+    storage::clear_all_data();
 }
 
 /// Inits logging for Android
