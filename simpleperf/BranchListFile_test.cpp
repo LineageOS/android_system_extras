@@ -224,3 +224,188 @@ TEST(BranchListProtoReaderWriter, smoke) {
     }
   }
 }
+
+TEST(BranchListFile, binary_key_refactor_types) {
+  LBRData lbr_data;
+  BinaryKey app_key("/data/app/test.apk", BuildId("0123"), BinaryType::APP);
+  app_key.app_info.package_name = "com.test.app";
+  app_key.app_info.version_code = 123;
+  app_key.app_info.abi = "arm64-v8a";
+  lbr_data.binaries.push_back(app_key);
+
+  BinaryKey system_key("/system/bin/surfaceflinger", BuildId("4567"), BinaryType::SYSTEM);
+  system_key.system_info.apex_info.module_name = "test.apex";
+  system_key.system_info.apex_info.version_code = 1;
+  lbr_data.binaries.push_back(system_key);
+
+  BinaryKey kernel_key("vmlinux", BuildId("89ab"), BinaryType::KERNEL);
+  kernel_key.kernel_info.kernel_start_addr = 0x80000000;
+  lbr_data.binaries.push_back(kernel_key);
+
+  BinaryKey module_key("/lib/modules/test.ko", BuildId("cdef"), BinaryType::KERNEL_MODULE);
+  module_key.kernel_module_info.memory_start = 0xf0000000;
+  module_key.kernel_module_info.memory_end = 0xf0001000;
+  module_key.kernel_module_info.memory_symbol_name = "init_module";
+  module_key.kernel_module_info.memory_symbol_addr = 0xf0000100;
+  module_key.kernel_module_info.memory_symbol_len = 0x50;
+  lbr_data.binaries.push_back(module_key);
+
+  LBRSample sample = {1, 0x1000, {{1, 2, 0x1000, 0x2000}}};
+  lbr_data.samples.push_back(sample);
+
+  std::string s;
+  auto writer = BranchListProtoWriter::CreateForString(&s, false);
+  ASSERT_TRUE(writer);
+  ASSERT_TRUE(
+      writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_data), AddrType::FILE_OFFSET)));
+  writer = nullptr;
+
+  auto reader = BranchListProtoReader::CreateForString(s);
+  ASSERT_TRUE(reader);
+  NativeBranchProfile read_profile;
+  ASSERT_TRUE(reader->Read(read_profile));
+  ASSERT_EQ(read_profile.lbr_data.binaries.size(), 4u);
+
+  EXPECT_EQ(read_profile.lbr_data.binaries[0], app_key);
+  EXPECT_EQ(read_profile.lbr_data.binaries[1], system_key);
+  EXPECT_EQ(read_profile.lbr_data.binaries[2], kernel_key);
+  EXPECT_EQ(read_profile.lbr_data.binaries[3], module_key);
+}
+
+TEST(BranchListFile, binary_key_builder_types) {
+  BinaryKeyBuilder builder;
+  std::unique_ptr<Dso> kernel_dso = Dso::CreateDso(DSO_KERNEL, "vmlinux");
+  ASSERT_TRUE(kernel_dso);
+  builder.SetKernelStartAddr(0x80000000);
+  BinaryKey kernel_key = builder.Build(kernel_dso.get());
+  EXPECT_EQ(kernel_key.type, BinaryType::KERNEL);
+  EXPECT_EQ(kernel_key.kernel_info.kernel_start_addr, 0x80000000u);
+
+  std::unique_ptr<Dso> app_dso = Dso::CreateDso(DSO_ELF_FILE, "/data/app/com.example/base.apk");
+  ASSERT_TRUE(app_dso);
+  BinaryKey app_key = builder.Build(app_dso.get());
+  EXPECT_EQ(app_key.type, BinaryType::APP);
+
+  std::unique_ptr<Dso> system_dso = Dso::CreateDso(DSO_ELF_FILE, "/system/bin/surfaceflinger");
+  ASSERT_TRUE(system_dso);
+  BinaryKey system_key = builder.Build(system_dso.get());
+  EXPECT_EQ(system_key.type, BinaryType::SYSTEM);
+
+  std::unique_ptr<Dso> apex_dso =
+      Dso::CreateDso(DSO_ELF_FILE, "/apex/com.android.runtime/bin/linker64");
+  ASSERT_TRUE(apex_dso);
+  BinaryKey apex_key = builder.Build(apex_dso.get());
+  EXPECT_EQ(apex_key.type, BinaryType::SYSTEM);
+}
+
+TEST(BranchListFile, system_binary_fingerprints) {
+  LBRData lbr_data;
+  BinaryKey system_key("/system/lib64/libc.so", BuildId(), BinaryType::SYSTEM);
+  system_key.system_info.system_fingerprint =
+      "generic/aosp_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys";
+  system_key.system_info.vendor_fingerprint =
+      "generic/vendor_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys";
+  lbr_data.binaries.push_back(system_key);
+
+  LBRSample sample = {1, 0x1000, {{1, 1, 0x1000, 0x2000}}};
+  lbr_data.samples.push_back(sample);
+
+  std::string s;
+  auto writer = BranchListProtoWriter::CreateForString(&s, false);
+  ASSERT_TRUE(writer);
+  ASSERT_TRUE(
+      writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_data), AddrType::FILE_OFFSET)));
+  writer = nullptr;
+
+  auto reader = BranchListProtoReader::CreateForString(s);
+  ASSERT_TRUE(reader);
+  NativeBranchProfile read_profile;
+  ASSERT_TRUE(reader->Read(read_profile));
+  ASSERT_EQ(read_profile.lbr_data.binaries.size(), 1u);
+
+  EXPECT_EQ(read_profile.lbr_data.binaries[0], system_key);
+  EXPECT_EQ(read_profile.lbr_data.binaries[0].system_info.system_fingerprint,
+            system_key.system_info.system_fingerprint);
+  EXPECT_EQ(read_profile.lbr_data.binaries[0].system_info.vendor_fingerprint,
+            system_key.system_info.vendor_fingerprint);
+}
+
+namespace {
+
+class MockBinaryKeyBuilder : public BinaryKeyBuilder {
+ public:
+  const std::vector<std::string>& GetBuildIdQueriedPaths() const { return build_id_queried_paths_; }
+  void ClearQueriedPaths() { build_id_queried_paths_.clear(); }
+
+ protected:
+  std::string GetSystemProperty(const std::string& key) const override {
+    if (key == "ro.build.fingerprint") {
+      return "generic/aosp_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys";
+    }
+    if (key == "ro.vendor.build.fingerprint") {
+      return "generic/vendor_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys";
+    }
+    return "";
+  }
+
+  void ReadBuildIdFromFile(const Dso& dso, BuildId& build_id) const override {
+    build_id_queried_paths_.push_back(dso.Path());
+    if (dso.Path() == "/apex/com.android.runtime/bin/linker64") {
+      build_id = BuildId("0123456789abcdef0123456789abcdef");
+      return;
+    }
+    if (dso.Path() == "/system/bin/surfaceflinger") {
+      build_id = BuildId("abcdefabcdefabcdefabcdefabcdefab");
+      return;
+    }
+    BinaryKeyBuilder::ReadBuildIdFromFile(dso, build_id);
+  }
+
+ private:
+  mutable std::vector<std::string> build_id_queried_paths_;
+};
+
+}  // namespace
+
+TEST(BranchListFile, binary_key_builder_fingerprints) {
+  MockBinaryKeyBuilder builder;
+  std::unique_ptr<Dso> system_dso = Dso::CreateDso(DSO_ELF_FILE, "/system/bin/surfaceflinger");
+  ASSERT_TRUE(system_dso);
+
+  // When require_build_id is false for a non-APEX system binary, fingerprints are populated and
+  // build id extraction is skipped.
+  builder.ClearQueriedPaths();
+  builder.SetRequireBuildId(false);
+  BinaryKey key_no_build_id = builder.Build(system_dso.get());
+  EXPECT_EQ(key_no_build_id.type, BinaryType::SYSTEM);
+  EXPECT_EQ(key_no_build_id.system_info.system_fingerprint,
+            "generic/aosp_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys");
+  EXPECT_EQ(key_no_build_id.system_info.vendor_fingerprint,
+            "generic/vendor_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys");
+  EXPECT_TRUE(key_no_build_id.build_id.IsEmpty());
+  EXPECT_TRUE(builder.GetBuildIdQueriedPaths().empty());
+
+  // When require_build_id is true for the same system binary, GetBuildId is explicitly invoked.
+  builder.ClearQueriedPaths();
+  builder.SetRequireBuildId(true);
+  BinaryKey key_require_build_id = builder.Build(system_dso.get());
+  EXPECT_EQ(key_require_build_id.build_id, BuildId("abcdefabcdefabcdefabcdefabcdefab"));
+  ASSERT_EQ(builder.GetBuildIdQueriedPaths().size(), 1u);
+  EXPECT_EQ(builder.GetBuildIdQueriedPaths()[0], "/system/bin/surfaceflinger");
+
+  // For APEX binary, fingerprints are preserved along with real build id regardless of
+  // require_build_id.
+  std::unique_ptr<Dso> apex_dso =
+      Dso::CreateDso(DSO_ELF_FILE, "/apex/com.android.runtime/bin/linker64");
+  ASSERT_TRUE(apex_dso);
+  builder.ClearQueriedPaths();
+  builder.SetRequireBuildId(false);
+  BinaryKey apex_key = builder.Build(apex_dso.get());
+  EXPECT_EQ(apex_key.system_info.system_fingerprint,
+            "generic/aosp_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys");
+  EXPECT_EQ(apex_key.system_info.vendor_fingerprint,
+            "generic/vendor_phone/phone:VanillaIceCream/ABC.260601.001/12345:userdebug/test-keys");
+  EXPECT_EQ(apex_key.build_id, BuildId("0123456789abcdef0123456789abcdef"));
+  ASSERT_EQ(builder.GetBuildIdQueriedPaths().size(), 1u);
+  EXPECT_EQ(builder.GetBuildIdQueriedPaths()[0], "/apex/com.android.runtime/bin/linker64");
+}

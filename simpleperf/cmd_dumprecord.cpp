@@ -28,6 +28,7 @@
 
 #include "BranchListFile.h"
 #include "ETMDecoder.h"
+#include "SPEDecoder.h"
 #include "command.h"
 #include "dso.h"
 #include "event_attr.h"
@@ -200,6 +201,7 @@ class DumpRecordCommand : public Command {
 "Usage: simpleperf dumprecord [options] [perf_record_file]\n"
 "    Dump different parts of a perf record file. Default file is perf.data.\n"
 "--dump-etm type1,type2,...   Dump etm data. A type is one of raw, packet and element.\n"
+"--dump-spe                   Dump SPE raw bytes and decoded trace packets.\n"
 "--dump-feature feature1,feature2,...  Only dump selected feature sections.\n"
 "-i <record_file>             Record file to dump. Default is perf.data.\n"
 "--symdir <dir>               Look for binaries in a directory recursively.\n"
@@ -225,12 +227,13 @@ class DumpRecordCommand : public Command {
   // options
   std::string record_filename_ = "perf.data";
   ETMDumpOption etm_dump_option_;
+  bool dump_spe_ = false;
   std::vector<std::string> dump_features_;
 
   std::unique_ptr<RecordFileReader> record_file_reader_;
   std::unique_ptr<ETMDecoder> etm_decoder_;
   std::unique_ptr<ETMThreadTree> etm_thread_tree_;
-  bool is_spe_trace_ = false;
+  std::unique_ptr<SPEDecoder> spe_decoder_;
   ThreadTree thread_tree_;
 
   std::vector<EventInfo> events_;
@@ -260,6 +263,7 @@ bool DumpRecordCommand::Run(const std::vector<std::string>& args) {
 bool DumpRecordCommand::ParseOptions(const std::vector<std::string>& args) {
   const OptionFormatMap option_formats = {
       {"--dump-etm", {OptionValueType::STRING, OptionType::SINGLE}},
+      {"--dump-spe", {OptionValueType::NONE, OptionType::SINGLE}},
       {"--dump-feature", {OptionValueType::STRING, OptionType::MULTIPLE}},
       {"-i", {OptionValueType::STRING, OptionType::SINGLE}},
       {"--symdir", {OptionValueType::STRING, OptionType::MULTIPLE}},
@@ -275,6 +279,7 @@ bool DumpRecordCommand::ParseOptions(const std::vector<std::string>& args) {
       return false;
     }
   }
+  dump_spe_ = options.PullValue("--dump-spe").has_value();
   dump_features_ = options.PullStringValues("--dump-feature");
   options.PullStringValue("-i", &record_filename_);
   for (const OptionValue& value : options.PullValues("--symdir")) {
@@ -372,8 +377,10 @@ bool DumpRecordCommand::ProcessRecord(Record* r) {
     case PERF_RECORD_AUXTRACE_INFO: {
       const auto& auxtrace_info = static_cast<AuxTraceInfoRecord&>(*r);
       if (auxtrace_info.data->aux_type == AuxTraceInfoRecord::AUX_TYPE_SPE) {
-        // Just flag that this is an SPE trace, not ETM.
-        is_spe_trace_ = true;
+        spe_decoder_ = SPEDecoder::Create();
+        if (!spe_decoder_) {
+          res = false;
+        }
       } else {
         etm_thread_tree_.reset(new ETMThreadTreeForDumpCmd(thread_tree_));
         etm_decoder_ = ETMDecoder::Create(auxtrace_info, *etm_thread_tree_);
@@ -466,27 +473,23 @@ SymbolInfo DumpRecordCommand::GetSymbolInfo(uint32_t pid, uint32_t tid, uint64_t
 }
 
 bool DumpRecordCommand::DumpAuxData(const AuxRecord& aux) {
-  if (is_spe_trace_) {
-    // AUX buffers are not dumped for SPE, it is done in report command.
-    // We still need to differentiate between SPE and ETM cases, otherwise code would branch
-    // into ETM codepath for SPE traces as well, and would crash there.
-    return true;
-  }
   if (aux.data->aux_size > SIZE_MAX) {
     LOG(ERROR) << "invalid aux size";
     return false;
   }
   size_t size = aux.data->aux_size;
-  if (size > 0) {
-    std::vector<uint8_t> data;
-    bool error = false;
-    if (!record_file_reader_->ReadAuxData(aux.Cpu(), aux.data->aux_offset, size, data, error)) {
-      return !error;
-    }
-    if (!etm_decoder_) {
-      LOG(ERROR) << "ETMDecoder isn't created";
-      return false;
-    }
+  if (size == 0) {
+    return true;
+  }
+  std::vector<uint8_t> data;
+  bool error = false;
+  if (!record_file_reader_->ReadAuxData(aux.Cpu(), aux.data->aux_offset, size, data, error)) {
+    return !error;
+  }
+  if (spe_decoder_ && dump_spe_) {
+    return spe_decoder_->DumpData(data.data(), size, aux.Cpu());
+  }
+  if (etm_decoder_) {
     return etm_decoder_->ProcessData(data.data(), size, !aux.Unformatted(), aux.Cpu());
   }
   return true;
