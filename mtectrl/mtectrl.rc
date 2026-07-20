@@ -28,8 +28,11 @@ on mtectrl_update && property:ro.arm64.memtag.bootctl_supported=1
       ${persist.device_config.runtime_native_boot.bootloader_override:-default} \
       ${persist.vendor.mte_launcher.enable_mte:-false}
 
-# adbd gets initialized in init, so run before that. this makes sure that the
-# user does not change the value before we initialize it
+# This actions should trigger:
+# - strictly after the 'init' phase, to avoid racing with an early vendor script
+#   dynamically configuring bootctl_supported (b/533330769)
+# - strictly before the 'boot' phase (when adbd is started), for bootctl to be
+#   fully initialized before users can modify it (https://r.android.com/2288674)
 on early-boot && property:ro.arm64.memtag.bootctl_supported=1
   exec_background -- /system/bin/mtectrl -s arm64.memtag.bootctl -f arm64.memtag.bootctl_loaded
 
