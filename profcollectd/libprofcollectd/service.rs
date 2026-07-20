@@ -57,7 +57,7 @@ impl IProfCollectd for ProfcollectdBinderService {
 
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_system(&lock.config, &paths.trace_dir, tag, duration_ms)
+            .trace_system(&lock.config, &paths, tag, duration_ms)
             .context("Failed to perform system-wide trace.")
             .map_err(err_to_binder_status)
     }
@@ -75,7 +75,7 @@ impl IProfCollectd for ProfcollectdBinderService {
 
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_process(&lock.config, &paths.trace_dir, tag, process, duration_ms)
+            .trace_process(&lock.config, &paths, tag, process, duration_ms)
             .context("Failed to perform process trace.")
             .map_err(err_to_binder_status)
     }
@@ -93,7 +93,7 @@ impl IProfCollectd for ProfcollectdBinderService {
 
         let lock = &mut *self.lock();
         lock.scheduler
-            .trace_app(&lock.config, &paths.trace_dir, tag, app_package_name, user_id, duration_ms)
+            .trace_app(&lock.config, &paths, tag, app_package_name, user_id, duration_ms)
             .context("Failed to perform app trace.")
             .map_err(err_to_binder_status)
     }
@@ -104,10 +104,19 @@ impl IProfCollectd for ProfcollectdBinderService {
             match get_user_paths(user_id, "process") {
                 Ok(Some(paths)) => {
                     cleanup_old_user_data(&paths);
-                    if let Err(e) =
-                        lock.scheduler.process(&lock.config, &paths.trace_dir, &paths.profile_dir)
-                    {
-                        log::error!("Failed to process user {} profiles: {:?}", user_id, e);
+                    let profile_dirs = [
+                        (&paths.trace_dir, &paths.profile_dir, "system"),
+                        (&paths.app_trace_dir, &paths.app_profile_dir, "app"),
+                    ];
+                    for (src, dst, label) in profile_dirs {
+                        if let Err(e) = lock.scheduler.process(&lock.config, src, dst) {
+                            log::error!(
+                                "Failed to process user {} {} profiles: {:?}",
+                                user_id,
+                                label,
+                                e
+                            );
+                        }
                     }
                 }
                 Ok(None) => {}

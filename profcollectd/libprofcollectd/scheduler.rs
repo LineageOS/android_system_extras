@@ -52,7 +52,7 @@ impl Scheduler {
     pub fn trace_system(
         &self,
         config: &Config,
-        trace_dir: &Path,
+        paths: &ProfcollectPaths,
         tag: &str,
         sampling_period: i32,
     ) -> Result<()> {
@@ -61,13 +61,11 @@ impl Scheduler {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(trace_dir, config)? {
-            trace_provider.lock().unwrap().trace_system(
-                trace_dir,
-                tag,
-                &duration,
-                &config.binary_filter,
-            );
+        if check_space_limit(paths, config)? {
+            trace_provider
+                .lock()
+                .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
+                .trace_system(&paths.trace_dir, tag, &duration, &config.binary_filter);
         }
         Ok(())
     }
@@ -75,7 +73,7 @@ impl Scheduler {
     pub fn trace_process(
         &self,
         config: &Config,
-        trace_dir: &Path,
+        paths: &ProfcollectPaths,
         tag: &str,
         processes: &str,
         sampling_period: i32,
@@ -85,8 +83,11 @@ impl Scheduler {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(trace_dir, config)? {
-            trace_provider.lock().unwrap().trace_process(trace_dir, tag, &duration, processes);
+        if check_space_limit(paths, config)? {
+            trace_provider
+                .lock()
+                .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
+                .trace_process(&paths.trace_dir, tag, &duration, processes);
         }
         Ok(())
     }
@@ -94,7 +95,7 @@ impl Scheduler {
     pub fn trace_app(
         &self,
         config: &Config,
-        trace_dir: &Path,
+        paths: &ProfcollectPaths,
         tag: &str,
         package_name: &str,
         user_id: i32,
@@ -119,8 +120,11 @@ impl Scheduler {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(trace_dir, config)? {
-            trace_provider.lock().unwrap().trace_process(trace_dir, tag, &duration, &pids_str);
+        if check_space_limit(paths, config)? {
+            trace_provider
+                .lock()
+                .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
+                .trace_process(&paths.app_trace_dir, tag, &duration, &pids_str);
         }
         Ok(())
     }
@@ -129,7 +133,7 @@ impl Scheduler {
         let trace_provider = self.trace_provider.clone();
         trace_provider
             .lock()
-            .unwrap()
+            .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
             .process(trace_dir, profile_dir, &config.binary_filter)
             .context("Failed to process profiles.")?;
         Ok(())
