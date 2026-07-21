@@ -51,6 +51,7 @@ cc_defaults {
     native_bridge_supported: true,
     vendor_available: true,
     product_available: true,
+    header_libs: ["liblog_headers"],
 }
 
 cc_defaults {
