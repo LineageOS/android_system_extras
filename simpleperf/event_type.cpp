@@ -185,10 +185,48 @@ class TracepointSystemFinder : public EventTypeFinder {
 // Dynamically resolves PMU event expressions like "<pmu_name>/<term1>,<term2>/".
 // Evaluates predefined event terms from events/ directory and key-value format terms.
 const EventType* PMUTypeFinder::FindType(const std::string& name) {
-  if (name.find('/') == std::string::npos) {
+  // If the type matches a predefined event, return it directly;
+  // otherwise dynamically create an EventType for the config expression.
+  if (auto type = EventTypeFinder::FindType(name)) {
+    return type;
+  }
+  size_t slash_pos1 = name.find('/');
+  size_t slash_pos2 = name.rfind('/');
+  if (slash_pos1 == std::string::npos || slash_pos2 == slash_pos1 ||
+      slash_pos2 != name.size() - 1) {
     return nullptr;
   }
-  return EventTypeFinder::FindType(name);
+  std::string pmu_name = name.substr(0, slash_pos1);
+  std::string config_str = name.substr(slash_pos1 + 1, slash_pos2 - slash_pos1 - 1);
+  auto pmu_it = pmu_type_ids_.find(pmu_name);
+  if (pmu_it == pmu_type_ids_.end()) {
+    return nullptr;
+  }
+  uint32_t type_id = pmu_it->second;
+  std::filesystem::path evtdev_path = sysfs_path_ / pmu_name;
+  std::vector<EventFormat> formats = ParseEventFormats(evtdev_path.string());
+  EventTypeConfig event_config;
+  for (const auto& s : android::base::Split(config_str, ",")) {
+    std::string term = android::base::Trim(s);
+    if (term.empty()) continue;
+    size_t pos = term.find('=');
+    std::string event_str;
+    if (pos == std::string::npos) {
+      std::filesystem::path event_path = evtdev_path / "events" / term;
+      if (!android::base::ReadFileToString(event_path.string(), &event_str)) {
+        return nullptr;
+      }
+    } else {
+      event_str = std::move(term);
+    }
+    auto cfg = MakeEventConfig(event_str, formats);
+    if (!cfg.has_value()) {
+      return nullptr;
+    }
+    event_config |= *cfg;
+  }
+  auto res = types_.emplace(name, type_id, event_config, "", "");
+  return &*res.first;
 }
 
 // Enumerates PMU devices in sysfs to populate type IDs, format templates,
@@ -203,13 +241,17 @@ void PMUTypeFinder::LoadTypes() {
       LOG(DEBUG) << "cannot read event type: " << device_name;
       continue;
     }
-    uint64_t type_id;
+    uint32_t type_id;
     if (!android::base::ParseUint(android::base::Trim(type_content), &type_id)) {
       LOG(DEBUG) << "invalid event type in: " << device_name;
       continue;
     }
+    pmu_type_ids_[device_name] = type_id;
 
     std::vector<EventFormat> formats = ParseEventFormats(evtdev_path.string());
+    for (const auto& f : formats) {
+      types_.emplace(device_name + "/" + f.name + "=<value>/", type_id, 0, 0, 0, "", "");
+    }
 
     std::filesystem::path events_dirname = evtdev_path / "events";
     for (const auto& event_name : GetEntriesInDir(events_dirname.string())) {
@@ -220,8 +262,8 @@ void PMUTypeFinder::LoadTypes() {
         continue;
       }
 
-      if (auto config = MakeEventConfig(event_content, formats); config.has_value()) {
-        types_.emplace(device_name + "/" + event_name + "/", type_id, *config, 0, 0, "", "");
+      if (auto cfg = MakeEventConfig(event_content, formats); cfg.has_value()) {
+        types_.emplace(device_name + "/" + event_name + "/", type_id, *cfg, "", "");
       } else {
         LOG(DEBUG) << "cannot handle config format in " << event_name;
       }
@@ -229,37 +271,54 @@ void PMUTypeFinder::LoadTypes() {
   }
 }
 
-std::optional<uint64_t> PMUTypeFinder::MakeEventConfig(const std::string& event_str,
-                                                       const std::vector<EventFormat>& formats) {
-  uint64_t config = 0;
-
-  // event files might have multiple terms, but usually have a term like:
-  //   # cat armv8_pmuv3/events/cpu_cycles
-  //   event=0x011
+std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
+    const std::string& event_str, const std::vector<EventFormat>& formats) {
+  EventTypeConfig event_config;
   for (const auto& s : android::base::Split(event_str, ",")) {
-    auto pos = s.find('=');
-    if (pos == std::string::npos) continue;
-
-    auto format = s.substr(0, pos);
-    long val;
-    if (!android::base::ParseInt(android::base::Trim(s.substr(pos + 1)), &val)) {
-      LOG(DEBUG) << "Invalid event format '" << s << "'";
-      continue;
+    std::string term = android::base::Trim(s);
+    if (term.empty()) continue;
+    size_t pos = term.find('=');
+    if (pos == std::string::npos) return std::nullopt;
+    std::string format = term.substr(0, pos);
+    uint64_t val;
+    if (!android::base::ParseUint(android::base::Trim(term.substr(pos + 1)), &val)) {
+      LOG(DEBUG) << "Invalid event format value '" << term << "'";
+      return std::nullopt;
     }
-
+    bool matched = false;
+    // Check if format term matches a sysfs format alias (e.g., "event=0x11" -> sysfs format/event).
     for (const auto& f : formats) {
       if (f.name == format) {
-        if (f.attr != "config") {
-          LOG(DEBUG) << "cannot support other attribute: " << s;
+        if (f.attr == "config") {
+          event_config.config |= val << f.shift;
+        } else if (f.attr == "config1") {
+          event_config.config1 |= val << f.shift;
+        } else if (f.attr == "config2") {
+          event_config.config2 |= val << f.shift;
+        } else {
+          LOG(DEBUG) << "cannot support other attribute: " << term;
           return std::nullopt;
         }
-
-        config |= val << f.shift;
+        matched = true;
         break;
       }
     }
+    // Fallback: If format term didn't match any sysfs format alias, check if it directly specifies
+    // a raw register attribute (e.g., "config=0x11", "config1=0x22", "config2=0x33").
+    if (!matched) {
+      if (format == "config") {
+        event_config.config |= val;
+      } else if (format == "config1") {
+        event_config.config1 |= val;
+      } else if (format == "config2") {
+        event_config.config2 |= val;
+      } else {
+        LOG(DEBUG) << "Unknown event format term '" << term << "'";
+        return std::nullopt;
+      }
+    }
   }
-  return config;
+  return event_config;
 }
 
 class ETMTypeFinder : public EventTypeFinder {
@@ -528,27 +587,60 @@ uint64_t EventType::GetIntelAtomCpuConfig() const {
   return config;
 }
 
+bool EventType::MatchAttr(const perf_event_attr& attr) const {
+  if (type != attr.type) {
+    return false;
+  }
+  // ETM and SPE events use config registers for runtime options rather than event identification,
+  // so we match them by attr.type alone.
+  if (IsEtmEvent() || IsSpeEvent()) {
+    return true;
+  }
+  return config == attr.config && config1 == attr.config1 && config2 == attr.config2;
+}
+
 std::string ScopedEventTypes::BuildString(const std::vector<const EventType*>& event_types) {
   std::string result;
   for (auto type : event_types) {
     if (!result.empty()) {
       result.push_back('\n');
     }
-    result +=
-        android::base::StrCat(type->name, ",", std::to_string(type->type), ",",
-                              std::to_string(type->config));
+    result += android::base::StrCat(
+        type->name, ",", std::to_string(type->type), ",", std::to_string(type->config), ",",
+        std::to_string(type->config1), ",", std::to_string(type->config2));
   }
   return result;
 }
 
 ScopedEventTypes::ScopedEventTypes(const std::string& event_type_str) {
   std::set<EventType> event_types;
-  for (auto& s : android::base::Split(event_type_str, "\n")) {
-    std::string name = s.substr(0, s.find(','));
-    uint32_t type;
-    uint64_t config;
-    sscanf(s.c_str() + name.size(), ",%u,%" PRIu64, &type, &config);
-    event_types.emplace(name, type, config, 0, 0, "", "");
+  for (const auto& line : android::base::Split(event_type_str, "\n")) {
+    if (line.empty()) continue;
+
+    size_t last_slash = line.rfind('/');
+    size_t search_start = (last_slash != std::string::npos) ? last_slash + 1 : 0;
+    size_t comma_pos = line.find(',', search_start);
+    if (comma_pos == std::string::npos) continue;
+
+    std::string name = line.substr(0, comma_pos);
+    std::string type_config_str = line.substr(comma_pos + 1);
+    std::vector<std::string> tokens = android::base::Split(type_config_str, ",");
+    if (tokens.size() < 2) continue;
+
+    uint32_t type = 0;
+    EventTypeConfig event_config;
+    if (!android::base::ParseUint(tokens[0], &type) ||
+        !android::base::ParseUint(tokens[1], &event_config.config)) {
+      continue;
+    }
+    if (tokens.size() >= 3 && !android::base::ParseUint(tokens[2], &event_config.config1)) {
+      continue;
+    }
+    if (tokens.size() >= 4 && !android::base::ParseUint(tokens[3], &event_config.config2)) {
+      continue;
+    }
+
+    event_types.emplace(name, type, event_config, "", "");
   }
   CHECK(EventTypeManager::Instance().GetScopedFinder() == nullptr);
   EventTypeManager::Instance().SetScopedFinder(

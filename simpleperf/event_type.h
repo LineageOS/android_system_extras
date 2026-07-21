@@ -41,6 +41,19 @@ static inline bool IsSpeEventName(const std::string& name) {
   return android::base::StartsWith(name, kSPEEventName);
 }
 
+struct EventTypeConfig {
+  uint64_t config = 0;
+  uint64_t config1 = 0;
+  uint64_t config2 = 0;
+
+  EventTypeConfig& operator|=(const EventTypeConfig& other) {
+    config |= other.config;
+    config1 |= other.config1;
+    config2 |= other.config2;
+    return *this;
+  }
+};
+
 // EventType represents one type of event, like cpu_cycle_event, cache_misses_event.
 // The user knows one event type by its name, and the kernel knows one event type by its
 // (type, config) pair. EventType connects the two representations, and tells the user if
@@ -57,6 +70,10 @@ struct EventType {
         description(description),
         limited_arch(limited_arch) {}
 
+  EventType(const std::string& name, uint32_t type, const EventTypeConfig& cfg,
+            const std::string& description, const std::string& limited_arch)
+      : EventType(name, type, cfg.config, cfg.config1, cfg.config2, description, limited_arch) {}
+
   EventType() : type(0), config(0) {}
 
   bool operator<(const EventType& other) const {
@@ -71,6 +88,7 @@ struct EventType {
   }
   bool IsTracepointEvent() const { return type == PERF_TYPE_TRACEPOINT; }
   bool SupportsExtensionRegs() const;
+  bool MatchAttr(const perf_event_attr& attr) const;
 
   std::vector<int> GetPmuCpumask() const;
   uint64_t GetIntelAtomCpuConfig() const;

@@ -246,10 +246,7 @@ bool IsCpuSupported(const perf_event_attr& attr) {
 std::string GetEventNameByAttr(const perf_event_attr& attr) {
   std::string name = "unknown";
   auto callback = [&](const EventType& event_type) {
-    // An event type uses both type and config value to define itself. But etm/spe event types
-    // only use type value (whose config value is used to set etm/spe options).
-    if (event_type.type == attr.type &&
-        (event_type.config == attr.config || event_type.IsEtmEvent() || event_type.IsSpeEvent())) {
+    if (event_type.MatchAttr(attr)) {
       name = event_type.name;
       if (attr.exclude_user && !attr.exclude_kernel) {
         name += ":k";

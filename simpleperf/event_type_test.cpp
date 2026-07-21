@@ -35,14 +35,98 @@ TEST(event_type, pmu_type_finder) {
   std::filesystem::path format_dir = pmu_dir / "format";
   ASSERT_TRUE(std::filesystem::create_directory(format_dir));
   ASSERT_TRUE(android::base::WriteStringToFile("config:0-15\n", (format_dir / "event").string()));
+  ASSERT_TRUE(android::base::WriteStringToFile("config1:0-15\n", (format_dir / "filter").string()));
+  ASSERT_TRUE(android::base::WriteStringToFile("config2:0-15\n", (format_dir / "opt").string()));
 
   std::filesystem::path events_dir = pmu_dir / "events";
   ASSERT_TRUE(std::filesystem::create_directory(events_dir));
-  ASSERT_TRUE(android::base::WriteStringToFile("event=0x42\n", (events_dir / "my_event").string()));
+  ASSERT_TRUE(android::base::WriteStringToFile("event=0x42,filter=0x12,opt=0x34\n",
+                                               (events_dir / "my_event").string()));
 
   PMUTypeFinder finder(tmpdir.path);
   const EventType* type = finder.FindType("test_pmu/my_event/");
   ASSERT_TRUE(type != nullptr);
   ASSERT_EQ(type->type, 20u);
   ASSERT_EQ(type->config, 0x42u);
+  ASSERT_EQ(type->config1, 0x12u);
+  ASSERT_EQ(type->config2, 0x34u);
+}
+
+TEST(event_type, pmu_type_finder_dynamic) {
+  TemporaryDir tmpdir;
+  std::filesystem::path pmu_dir = std::filesystem::path(tmpdir.path) / "test_pmu";
+  ASSERT_TRUE(std::filesystem::create_directory(pmu_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("20\n", (pmu_dir / "type").string()));
+
+  std::filesystem::path format_dir = pmu_dir / "format";
+  ASSERT_TRUE(std::filesystem::create_directory(format_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("config:0-15\n", (format_dir / "event").string()));
+  ASSERT_TRUE(android::base::WriteStringToFile("config1:0-15\n", (format_dir / "filter").string()));
+  ASSERT_TRUE(android::base::WriteStringToFile("config2:0-15\n", (format_dir / "opt").string()));
+
+  std::filesystem::path events_dir = pmu_dir / "events";
+  ASSERT_TRUE(std::filesystem::create_directory(events_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("event=0x11\n", (events_dir / "my_event").string()));
+
+  PMUTypeFinder finder(tmpdir.path);
+
+  const EventType* type1 = finder.FindType("test_pmu/my_event,filter=0x22,opt=0x33/");
+  ASSERT_NE(type1, nullptr);
+  ASSERT_EQ(type1->type, 20u);
+  ASSERT_EQ(type1->config, 0x11u);
+  ASSERT_EQ(type1->config1, 0x22u);
+  ASSERT_EQ(type1->config2, 0x33u);
+
+  const EventType* type2 = finder.FindType("test_pmu/event=0x55,filter=0x66,opt=0x77/");
+  ASSERT_NE(type2, nullptr);
+  ASSERT_EQ(type2->type, 20u);
+  ASSERT_EQ(type2->config, 0x55u);
+  ASSERT_EQ(type2->config1, 0x66u);
+  ASSERT_EQ(type2->config2, 0x77u);
+}
+
+TEST(event_type, scoped_event_types_and_get_event_name_by_attr) {
+  EventType type1("pmu1/event1/", 20, 0x10, 0x20, 0x30, "", "");
+  EventType type2("pmu1/event2/", 20, 0x10, 0x20, 0x40, "", "");
+  EventType type3("pmu1/event=1,filter=2/", 20, 0x10, 0x20, 0x50, "", "");
+  std::string serialized = ScopedEventTypes::BuildString({&type1, &type2, &type3});
+
+  ScopedEventTypes scoped(serialized);
+  const EventType* found1 = EventTypeManager::Instance().FindType("pmu1/event1/");
+  ASSERT_NE(found1, nullptr);
+  ASSERT_EQ(found1->config1, 0x20u);
+  ASSERT_EQ(found1->config2, 0x30u);
+
+  const EventType* found2 = EventTypeManager::Instance().FindType("pmu1/event2/");
+  ASSERT_NE(found2, nullptr);
+  ASSERT_EQ(found2->config1, 0x20u);
+  ASSERT_EQ(found2->config2, 0x40u);
+
+  const EventType* found3 = EventTypeManager::Instance().FindType("pmu1/event=1,filter=2/");
+  ASSERT_NE(found3, nullptr);
+  ASSERT_EQ(found3->type, 20u);
+  ASSERT_EQ(found3->config, 0x10u);
+  ASSERT_EQ(found3->config1, 0x20u);
+  ASSERT_EQ(found3->config2, 0x50u);
+
+  perf_event_attr attr1 = CreateDefaultPerfEventAttr(*found1);
+  perf_event_attr attr2 = CreateDefaultPerfEventAttr(*found2);
+  ASSERT_EQ(GetEventNameByAttr(attr1), "pmu1/event1/");
+  ASSERT_EQ(GetEventNameByAttr(attr2), "pmu1/event2/");
+
+  // Test legacy perf.data format with 2 numeric fields (type, config)
+  ScopedEventTypes legacy_scoped("cpu-cycles,0,100\npmu1/event=1,filter=2/,20,200");
+  const EventType* legacy_found1 = EventTypeManager::Instance().FindType("cpu-cycles");
+  ASSERT_NE(legacy_found1, nullptr);
+  ASSERT_EQ(legacy_found1->type, 0u);
+  ASSERT_EQ(legacy_found1->config, 100u);
+  ASSERT_EQ(legacy_found1->config1, 0u);
+  ASSERT_EQ(legacy_found1->config2, 0u);
+
+  const EventType* legacy_found2 = EventTypeManager::Instance().FindType("pmu1/event=1,filter=2/");
+  ASSERT_NE(legacy_found2, nullptr);
+  ASSERT_EQ(legacy_found2->type, 20u);
+  ASSERT_EQ(legacy_found2->config, 200u);
+  ASSERT_EQ(legacy_found2->config1, 0u);
+  ASSERT_EQ(legacy_found2->config2, 0u);
 }

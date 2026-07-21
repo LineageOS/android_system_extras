@@ -71,19 +71,26 @@ class EventTypeFinder {
 
 struct EventFormat;
 
-// PMUTypeFinder loads perf event types defined in kernel PMU sysfs.
+// PMUTypeFinder dynamically resolves perf event types defined in kernel PMU sysfs.
 //
 // Kernel PMU Sysfs Directory Structure:
 // /sys/bus/event_source/devices/<pmu_name>/
 //   ├── type                 : Contains the PMU type ID (e.g., 4, 18, 20).
 //   ├── format/              : Bitfield layout definitions for perf_event_attr config registers.
-//   │   └── <format>         : e.g., "config:0-7".
+//   │   ├── <format1>        : Field specifier, e.g., "config:0-7" or "config1:12".
+//   │   └── <format2>        : e.g., "config2:0-15".
 //   └── events/              : Predefined PMU events.
-//       └── <event>          : e.g., "event=0x11".
+//       ├── <event1>         : e.g., "event=0x11".
+//       └── <event2>         : e.g., "event=0x01,filter_enable=1".
 //
 // Generated Event Types:
-// LoadTypes() parses sysfs format and events definitions to generate predefined
-// event types matching "<pmu_name>/<event_name>/".
+// 1. LoadTypes() extracts static templates for `simpleperf list`:
+//    - Predefined events: "<pmu_name>/<event_name>/"
+//    - Parameterized templates: "<pmu_name>/<format_name>=<value>/"
+// 2. FindType() dynamically parses full event expressions:
+//    - Expression syntax: "<pmu_name>/<term1>,<term2>,.../"
+//    - Terms can be predefined event names or "format=value" assignments.
+//    - Bitfields are masked and shifted into config registers.
 //
 // Linux Kernel PMU Sysfs Reference:
 // - Event ABI documentation:
@@ -101,10 +108,11 @@ class PMUTypeFinder : public EventTypeFinder {
   void LoadTypes() override;
 
  private:
-  std::optional<uint64_t> MakeEventConfig(const std::string& event_str,
-                                          const std::vector<EventFormat>& formats);
+  std::optional<EventTypeConfig> MakeEventConfig(const std::string& event_str,
+                                                 const std::vector<EventFormat>& formats);
 
   std::filesystem::path sysfs_path_;
+  std::unordered_map<std::string, uint32_t> pmu_type_ids_;
 };
 
 }  // namespace simpleperf
