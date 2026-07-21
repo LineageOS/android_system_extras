@@ -15,6 +15,7 @@
  */
 
 #include "event_type.h"
+#include "event_type_impl.h"
 
 #include <inttypes.h>
 #include <unistd.h>
@@ -47,17 +48,6 @@ struct EventFormat {
 
 void LoadBuiltinEventTypes(std::set<EventType>&);
 
-enum class EventFinderType {
-  BUILTIN,
-  TRACEPOINT_STRING,
-  TRACEPOINT_SYSTEM,
-  PMU,
-  ETM,
-  SPE,
-  RAW,
-  SCOPED,
-};
-
 static std::vector<EventFormat> ParseEventFormats(const std::string& evtdev_path) {
   std::vector<EventFormat> v;
   std::string formats_dirname = evtdev_path + "/format/";
@@ -87,38 +77,6 @@ static std::vector<EventFormat> ParseEventFormats(const std::string& evtdev_path
   }
   return v;
 }
-
-class EventTypeFinder {
- public:
-  EventTypeFinder(EventFinderType type) : finder_type_(type) {}
-  virtual ~EventTypeFinder() {}
-
-  EventFinderType GetFinderType() const { return finder_type_; }
-
-  const std::set<EventType>& GetTypes() {
-    if (!loaded_) {
-      loaded_ = true;
-      LoadTypes();
-    }
-    return types_;
-  }
-
-  virtual const EventType* FindType(const std::string& name) {
-    const auto& types = GetTypes();
-    auto it = types.find(EventType(name, 0, 0, 0, 0, "", ""));
-    if (it != types.end()) {
-      return &*it;
-    }
-    return nullptr;
-  }
-
- protected:
-  virtual void LoadTypes() = 0;
-
-  const EventFinderType finder_type_;
-  std::set<EventType> types_;
-  bool loaded_ = false;
-};
 
 class BuiltinTypeFinder : public EventTypeFinder {
  public:
@@ -224,85 +182,85 @@ class TracepointSystemFinder : public EventTypeFinder {
   }
 };
 
-class PMUTypeFinder : public EventTypeFinder {
- public:
-  PMUTypeFinder() : EventTypeFinder(EventFinderType::PMU) {}
-
-  const EventType* FindType(const std::string& name) override {
-    if (name.find('/') == std::string::npos) {
-      return nullptr;
-    }
-    return EventTypeFinder::FindType(name);
+// Dynamically resolves PMU event expressions like "<pmu_name>/<term1>,<term2>/".
+// Evaluates predefined event terms from events/ directory and key-value format terms.
+const EventType* PMUTypeFinder::FindType(const std::string& name) {
+  if (name.find('/') == std::string::npos) {
+    return nullptr;
   }
+  return EventTypeFinder::FindType(name);
+}
 
- protected:
-  void LoadTypes() override {
-    const std::string evtsrc_dirname = "/sys/bus/event_source/devices/";
-    for (const auto& device_name : GetSubDirs(evtsrc_dirname)) {
-      std::string evtdev_path = evtsrc_dirname + device_name;
-      std::string type_path = evtdev_path + "/type";
-      std::string type_content;
+// Enumerates PMU devices in sysfs to populate type IDs, format templates,
+// and predefined events for display in `simpleperf list`.
+void PMUTypeFinder::LoadTypes() {
+  for (const auto& device_name : GetSubDirs(sysfs_path_.string())) {
+    std::filesystem::path evtdev_path = sysfs_path_ / device_name;
+    std::filesystem::path type_path = evtdev_path / "type";
+    std::string type_content;
 
-      if (!android::base::ReadFileToString(type_path, &type_content)) {
-        LOG(DEBUG) << "cannot read event type: " << device_name;
-        continue;
-      }
-      uint64_t type_id = strtoull(type_content.c_str(), NULL, 10);
-
-      std::vector<EventFormat> formats = ParseEventFormats(evtdev_path);
-
-      std::string events_dirname = evtdev_path + "/events/";
-      for (const auto& event_name : GetEntriesInDir(events_dirname)) {
-        std::string event_path = events_dirname + event_name;
-        std::string event_content;
-        if (!android::base::ReadFileToString(event_path, &event_content)) {
-          LOG(DEBUG) << "cannot read event content in " << event_name;
-          continue;
-        }
-
-        uint64_t config = MakeEventConfig(event_content, formats);
-        if (config == ~0ULL) {
-          LOG(DEBUG) << "cannot handle config format in " << event_name;
-          continue;
-        }
-        types_.emplace(device_name + "/" + event_name + "/", type_id, config, 0, 0, "", "");
-      }
+    if (!android::base::ReadFileToString(type_path.string(), &type_content)) {
+      LOG(DEBUG) << "cannot read event type: " << device_name;
+      continue;
     }
-  }
+    uint64_t type_id;
+    if (!android::base::ParseUint(android::base::Trim(type_content), &type_id)) {
+      LOG(DEBUG) << "invalid event type in: " << device_name;
+      continue;
+    }
 
- private:
-  uint64_t MakeEventConfig(const std::string& event_str, std::vector<EventFormat>& formats) {
-    uint64_t config = 0;
+    std::vector<EventFormat> formats = ParseEventFormats(evtdev_path.string());
 
-    // event files might have multiple terms, but usually have a term like:
-    //   # cat armv8_pmuv3/events/cpu_cycles
-    //   event=0x011
-    for (auto& s : android::base::Split(event_str, ",")) {
-      auto pos = s.find('=');
-      if (pos == std::string::npos) continue;
-
-      auto format = s.substr(0, pos);
-      long val;
-      if (!android::base::ParseInt(android::base::Trim(s.substr(pos + 1)), &val)) {
-        LOG(DEBUG) << "Invalid event format '" << s << "'";
+    std::filesystem::path events_dirname = evtdev_path / "events";
+    for (const auto& event_name : GetEntriesInDir(events_dirname.string())) {
+      std::filesystem::path event_path = events_dirname / event_name;
+      std::string event_content;
+      if (!android::base::ReadFileToString(event_path.string(), &event_content)) {
+        LOG(DEBUG) << "cannot read event content in " << event_name;
         continue;
       }
 
-      for (auto& f : formats) {
-        if (f.name == format) {
-          if (f.attr != "config") {
-            LOG(DEBUG) << "cannot support other attribute: " << s;
-            return ~0ULL;
-          }
-
-          config |= val << f.shift;
-          break;
-        }
+      if (auto config = MakeEventConfig(event_content, formats); config.has_value()) {
+        types_.emplace(device_name + "/" + event_name + "/", type_id, *config, 0, 0, "", "");
+      } else {
+        LOG(DEBUG) << "cannot handle config format in " << event_name;
       }
     }
-    return config;
   }
-};
+}
+
+std::optional<uint64_t> PMUTypeFinder::MakeEventConfig(const std::string& event_str,
+                                                       const std::vector<EventFormat>& formats) {
+  uint64_t config = 0;
+
+  // event files might have multiple terms, but usually have a term like:
+  //   # cat armv8_pmuv3/events/cpu_cycles
+  //   event=0x011
+  for (const auto& s : android::base::Split(event_str, ",")) {
+    auto pos = s.find('=');
+    if (pos == std::string::npos) continue;
+
+    auto format = s.substr(0, pos);
+    long val;
+    if (!android::base::ParseInt(android::base::Trim(s.substr(pos + 1)), &val)) {
+      LOG(DEBUG) << "Invalid event format '" << s << "'";
+      continue;
+    }
+
+    for (const auto& f : formats) {
+      if (f.name == format) {
+        if (f.attr != "config") {
+          LOG(DEBUG) << "cannot support other attribute: " << s;
+          return std::nullopt;
+        }
+
+        config |= val << f.shift;
+        break;
+      }
+    }
+  }
+  return config;
+}
 
 class ETMTypeFinder : public EventTypeFinder {
  public:
@@ -336,7 +294,7 @@ class SPETypeFinder : public EventTypeFinder {
         SPERecorder& recorder = SPERecorder::GetInstance();
         std::vector<EventFormat> formats = ParseEventFormats(device_path + device_name);
         uint64_t config = 0, config1 = 0, config2 = 0, config_val = 0;
-        for (auto& f : formats) {
+        for (const auto& f : formats) {
           if (recorder.FindSpeConfig(f.name, &config_val)) {
             if (f.attr == "config") {
               config |= (config_val << f.shift);

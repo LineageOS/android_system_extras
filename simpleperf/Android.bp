@@ -629,6 +629,7 @@ cc_defaults {
         "cmd_report_test.cpp",
         "command_test.cpp",
         "dso_test.cpp",
+        "event_type_test.cpp",
         "gtest_main.cpp",
         "kallsyms_test.cpp",
         "perf_regs_test.cpp",

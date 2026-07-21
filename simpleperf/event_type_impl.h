@@ -1,0 +1,110 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <filesystem>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "event_type.h"
+
+namespace simpleperf {
+
+enum class EventFinderType {
+  BUILTIN,
+  TRACEPOINT_STRING,
+  TRACEPOINT_SYSTEM,
+  PMU,
+  ETM,
+  SPE,
+  RAW,
+  SCOPED,
+};
+
+class EventTypeFinder {
+ public:
+  EventTypeFinder(EventFinderType type) : finder_type_(type) {}
+  virtual ~EventTypeFinder() {}
+
+  EventFinderType GetFinderType() const { return finder_type_; }
+
+  const std::set<EventType>& GetTypes() {
+    if (!loaded_) {
+      loaded_ = true;
+      LoadTypes();
+    }
+    return types_;
+  }
+
+  virtual const EventType* FindType(const std::string& name) {
+    const auto& types = GetTypes();
+    auto it = types.find(EventType(name, 0, 0, 0, 0, "", ""));
+    if (it != types.end()) {
+      return &*it;
+    }
+    return nullptr;
+  }
+
+ protected:
+  virtual void LoadTypes() = 0;
+
+  const EventFinderType finder_type_;
+  std::set<EventType> types_;
+  bool loaded_ = false;
+};
+
+struct EventFormat;
+
+// PMUTypeFinder loads perf event types defined in kernel PMU sysfs.
+//
+// Kernel PMU Sysfs Directory Structure:
+// /sys/bus/event_source/devices/<pmu_name>/
+//   ├── type                 : Contains the PMU type ID (e.g., 4, 18, 20).
+//   ├── format/              : Bitfield layout definitions for perf_event_attr config registers.
+//   │   └── <format>         : e.g., "config:0-7".
+//   └── events/              : Predefined PMU events.
+//       └── <event>          : e.g., "event=0x11".
+//
+// Generated Event Types:
+// LoadTypes() parses sysfs format and events definitions to generate predefined
+// event types matching "<pmu_name>/<event_name>/".
+//
+// Linux Kernel PMU Sysfs Reference:
+// - Event ABI documentation:
+//   https://github.com/torvalds/linux/blob/master/Documentation/ABI/testing/sysfs-bus-event_source-devices-events
+// - Format ABI documentation:
+//   https://github.com/torvalds/linux/blob/master/Documentation/ABI/testing/sysfs-bus-event_source-devices-format
+class PMUTypeFinder : public EventTypeFinder {
+ public:
+  explicit PMUTypeFinder(std::filesystem::path sysfs_path = "/sys/bus/event_source/devices/")
+      : EventTypeFinder(EventFinderType::PMU), sysfs_path_(std::move(sysfs_path)) {}
+
+  const EventType* FindType(const std::string& name) override;
+
+ protected:
+  void LoadTypes() override;
+
+ private:
+  std::optional<uint64_t> MakeEventConfig(const std::string& event_str,
+                                          const std::vector<EventFormat>& formats);
+
+  std::filesystem::path sysfs_path_;
+};
+
+}  // namespace simpleperf
