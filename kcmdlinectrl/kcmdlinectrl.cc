@@ -83,13 +83,6 @@ int PrintProperty(const char* property_name) {
   if (!strcmp(property_name, "binder")) {
     std::cout << "binder=" << BinderValue(m) << std::endl;
     return 0;
-  } else if (!strcmp(property_name, "zapts")) {
-    std::cout << "zapts="
-              << (m.kcmdline_flags & MISC_KCMDLINE_ENABLE_ZAPTS    ? "1"
-                  : m.kcmdline_flags & MISC_KCMDLINE_DISABLE_ZAPTS ? "0"
-                                                                   : "unset")
-              << std::endl;
-    return 0;
   } else {
     LOG(ERROR) << "Unknown property name: " << property_name;
     return 1;
@@ -125,20 +118,6 @@ int StoreProperty(const char* property_name, const char* new_value) {
       m.kcmdline_flags &= ~MISC_KCMDLINE_BINDER_FORCE_C;
     } else {
       LOG(ERROR) << "Binder property can only be 'c' or 'rust', but got " << new_value;
-      return 1;
-    }
-  } else if (!strcmp(property_name, "zapts")) {
-    if (!strcmp(new_value, "1")) {
-      m.kcmdline_flags |= MISC_KCMDLINE_ENABLE_ZAPTS;
-      m.kcmdline_flags &= ~MISC_KCMDLINE_DISABLE_ZAPTS;
-    } else if (!strcmp(new_value, "0")) {
-      m.kcmdline_flags &= ~MISC_KCMDLINE_ENABLE_ZAPTS;
-      m.kcmdline_flags |= MISC_KCMDLINE_DISABLE_ZAPTS;
-    } else if (!strcmp(new_value, "unset")) {
-      m.kcmdline_flags &= ~MISC_KCMDLINE_ENABLE_ZAPTS;
-      m.kcmdline_flags &= ~MISC_KCMDLINE_DISABLE_ZAPTS;
-    } else {
-      LOG(ERROR) << "Zapts property can only be '1' or '0', but got " << new_value;
       return 1;
     }
   } else {
