@@ -85,6 +85,26 @@ TEST(event_type, pmu_type_finder_dynamic) {
   ASSERT_EQ(type2->config2, 0x77u);
 }
 
+TEST(event_type, parse_event_formats_range) {
+  TemporaryDir tmpdir;
+  std::filesystem::path pmu_dir = std::filesystem::path(tmpdir.path) / "test_pmu";
+  ASSERT_TRUE(std::filesystem::create_directory(pmu_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("20\n", (pmu_dir / "type").string()));
+
+  std::filesystem::path format_dir = pmu_dir / "format";
+  ASSERT_TRUE(std::filesystem::create_directory(format_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("config:0-7\n", (format_dir / "event").string()));
+  ASSERT_TRUE(
+      android::base::WriteStringToFile("config1:12-15\n", (format_dir / "filter").string()));
+
+  PMUTypeFinder finder(tmpdir.path);
+
+  const EventType* type = finder.FindType("test_pmu/event=0xff,filter=0xf/");
+  ASSERT_NE(type, nullptr);
+  ASSERT_EQ(type->config, 0xffu);
+  ASSERT_EQ(type->config1, 0xf000u);
+}
+
 TEST(event_type, scoped_event_types_and_get_event_name_by_attr) {
   EventType type1("pmu1/event1/", 20, 0x10, 0x20, 0x30, "", "");
   EventType type2("pmu1/event2/", 20, 0x10, 0x20, 0x40, "", "");

@@ -38,12 +38,27 @@
 namespace simpleperf {
 
 struct EventFormat {
-  EventFormat(const std::string& name, const std::string& attr, int shift)
-      : name(name), attr(attr), shift(shift) {}
+  EventFormat(const std::string& name, const std::string& attr, int shift_start, int shift_end)
+      : name(name), attr(attr), shift_start(shift_start), shift_end(shift_end) {
+    if (this->shift_start > this->shift_end) {
+      std::swap(this->shift_start, this->shift_end);
+    }
+    if (this->shift_start < 0 || this->shift_start >= 64 || this->shift_end < 0 ||
+        this->shift_end >= 64) {
+      this->shift_start = 0;
+      this->shift_end = 0;
+    }
+    int bits = this->shift_end - this->shift_start + 1;
+    mask = (bits >= 64) ? ~0ULL : ((1ULL << bits) - 1);
+  }
+
+  uint64_t MakeValue(uint64_t val) const { return (val & mask) << shift_start; }
 
   std::string name;
   std::string attr;
-  int shift;
+  int shift_start = 0;
+  int shift_end = 0;
+  uint64_t mask = 0;
 };
 
 void LoadBuiltinEventTypes(std::set<EventType>&);
@@ -60,20 +75,16 @@ static std::vector<EventFormat> ParseEventFormats(const std::string& evtdev_path
     // format files look like below:
     //   # cat armv8_pmuv3/format/event
     //   config:0-15
-    int shift;
-    std::string config;
-    if (sscanf(format_content.c_str(), "config:%d", &shift) == 1) {
-      config = "config";
-    } else if (sscanf(format_content.c_str(), "config1:%d", &shift) == 1) {
-      config = "config1";
-    } else if (sscanf(format_content.c_str(), "config2:%d", &shift) == 1) {
-      config = "config2";
+    char attr_name[64];
+    int start = 0, end = 0;
+    if (sscanf(format_content.c_str(), " %63[^:]:%d-%d", attr_name, &start, &end) == 3) {
+      v.emplace_back(format_name, attr_name, start, end);
+    } else if (sscanf(format_content.c_str(), " %63[^:]:%d", attr_name, &start) == 2) {
+      v.emplace_back(format_name, attr_name, start, start);
     } else {
       LOG(DEBUG) << "Invalid or unsupported format; name:" << format_name
                  << " content: " << format_content;
-      continue;
     }
-    v.emplace_back(EventFormat(format_name, config, shift));
   }
   return v;
 }
@@ -290,11 +301,11 @@ std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
     for (const auto& f : formats) {
       if (f.name == format) {
         if (f.attr == "config") {
-          event_config.config |= val << f.shift;
+          event_config.config |= f.MakeValue(val);
         } else if (f.attr == "config1") {
-          event_config.config1 |= val << f.shift;
+          event_config.config1 |= f.MakeValue(val);
         } else if (f.attr == "config2") {
-          event_config.config2 |= val << f.shift;
+          event_config.config2 |= f.MakeValue(val);
         } else {
           LOG(DEBUG) << "cannot support other attribute: " << term;
           return std::nullopt;
@@ -354,18 +365,18 @@ class SPETypeFinder : public EventTypeFinder {
         std::vector<EventFormat> formats = ParseEventFormats(device_path + device_name);
         uint64_t config = 0, config1 = 0, config2 = 0, config_val = 0;
         for (const auto& f : formats) {
-          if (recorder.FindSpeConfig(f.name, &config_val)) {
-            if (f.attr == "config") {
-              config |= (config_val << f.shift);
-            } else if (f.attr == "config1") {
-              config1 |= (config_val << f.shift);
-            } else if (f.attr == "config2") {
-              config2 |= (config_val << f.shift);
+          if (recorder.FindSpeConfig(f.name(), &config_val)) {
+            if (f.attr() == "config") {
+              config |= f.MakeValue(config_val);
+            } else if (f.attr() == "config1") {
+              config1 |= f.MakeValue(config_val);
+            } else if (f.attr() == "config2") {
+              config2 |= f.MakeValue(config_val);
             }
           }
           // Build these for list command.
           std::unique_ptr<EventType> spe_event =
-              BuildEventType(device_name + "/" + f.name + "=<value>/", 0, 0, 0);
+              BuildEventType(device_name + "/" + f.name() + "=<value>/", 0, 0, 0);
           if (spe_event != nullptr) {
             types_.emplace(std::move(*spe_event));
           }
