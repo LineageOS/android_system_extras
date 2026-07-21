@@ -57,6 +57,7 @@ std::string RemovePathSeparatorSuffix(const std::string& path) {
 
 void DebugElfFileFinder::Reset() {
   allow_mismatched_build_id_ = false;
+  allow_missing_expected_build_id_ = false;
   vdso_64bit_.clear();
   vdso_32bit_.clear();
   symfs_dir_.clear();
@@ -133,7 +134,7 @@ bool DebugElfFileFinder::CheckDebugFilePath(const std::string& path, BuildId& bu
     return false;
   }
 
-  if (allow_mismatched_build_id_) {
+  if (CanSkipBuildIdMatching(build_id)) {
     return true;
   }
 
@@ -170,7 +171,7 @@ std::string DebugElfFileFinder::FindDebugFile(const std::string& dso_path, bool 
       }
     }
   }
-  if (allow_mismatched_build_id_) {
+  if (CanSkipBuildIdMatching(build_id)) {
     std::optional<std::string> s = SearchFileMapByPath(dso_path);
     if (s.has_value()) {
       return s.value();
@@ -383,7 +384,11 @@ bool Dso::AddSymbolDir(const std::string& symbol_dir) {
 }
 
 void Dso::AllowMismatchedBuildId() {
-  return dso_global_state.debug_elf_file_finder.AllowMismatchedBuildId();
+  dso_global_state.debug_elf_file_finder.AllowMismatchedBuildId();
+}
+
+void Dso::AllowMissingExpectedBuildId() {
+  dso_global_state.debug_elf_file_finder.AllowMissingExpectedBuildId();
 }
 
 void Dso::SetVmlinux(const std::string& vmlinux) {

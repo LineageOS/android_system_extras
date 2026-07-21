@@ -1478,6 +1478,7 @@ class InjectCommand : public Command {
   }
 
   bool ConvertBranchListToAutoFDO() {
+    Dso::AllowMissingExpectedBuildId();
     // Step1 : Merge branch lists from all input files.
     BranchListMergedReader reader(allow_mismatched_build_id_, binary_name_regex_.get(), jobs_);
     std::unique_ptr<BranchListMerger> merger = reader.Read(input_filenames_);

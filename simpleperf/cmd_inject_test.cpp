@@ -523,3 +523,40 @@ TEST(cmd_inject, perf_data_with_decode_etm_option) {
   ASSERT_TRUE(RunInjectCmd({"-i", tmpfile.path, "--output", "autofdo"}, &autofdo_data));
   CheckMatchingExpectedData("perf_inject.data", autofdo_data);
 }
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, allow_missing_expected_build_id_in_branch_list) {
+  TemporaryFile tmpfile;
+  close(tmpfile.release());
+  ASSERT_TRUE(RunInjectCmd({"--output", "branch-list", "-o", tmpfile.path}));
+
+  // Read back branch list profile and clear build id in BinaryKey.
+  NativeBranchProfile profile;
+  auto reader = BranchListProtoReader::CreateForFile(tmpfile.path);
+  ASSERT_TRUE(reader && reader->Read(profile));
+  reader.reset();
+  ASSERT_FALSE(profile.etm_data.empty());
+
+  ETMBinaryMap new_etm_data;
+  for (auto& [key, binary] : profile.etm_data) {
+    BinaryKey new_key = key;
+    new_key.build_id = BuildId();
+    new_etm_data.emplace(std::move(new_key), std::move(binary));
+  }
+  profile.etm_data = std::move(new_etm_data);
+
+  TemporaryFile tmpfile2;
+  close(tmpfile2.release());
+  auto writer = BranchListProtoWriter::CreateForFile(tmpfile2.path, false);
+  ASSERT_TRUE(writer && writer->Write(profile));
+  writer.reset();
+
+  // Verify that converting branch list without build ids succeeds using debug binaries in symdir
+  // without needing --allow-mismatched-build-id.
+  std::string autofdo_data;
+  ASSERT_TRUE(RunInjectCmd({"-i", tmpfile2.path, "--output", "autofdo"}, &autofdo_data));
+  ASSERT_NE(autofdo_data.find("100c-1050:1\n1054-106c:1\n"), std::string::npos);
+  ASSERT_NE(autofdo_data.find("// build_id: 0x0000000000000000000000000000000000000000\n"),
+            std::string::npos);
+  ASSERT_NE(autofdo_data.find("// /data/local/tmp/etm_test_loop\n"), std::string::npos);
+}
