@@ -251,10 +251,13 @@ std::string GetEventNameByAttr(const perf_event_attr& attr) {
   auto callback = [&](const EventType& event_type) {
     if (event_type.MatchAttr(attr)) {
       name = event_type.name;
-      if (attr.exclude_user && !attr.exclude_kernel) {
-        name += ":k";
-      } else if (attr.exclude_kernel && !attr.exclude_user) {
-        name += ":u";
+      std::string modifier = GetEventModifier(attr);
+      if (!modifier.empty()) {
+        if (event_type.IsPmuEvent()) {
+          name += modifier;
+        } else {
+          name += ":" + modifier;
+        }
       }
       return false;
     }

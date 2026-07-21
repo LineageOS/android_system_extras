@@ -20,6 +20,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "event_type.h"
@@ -114,5 +116,34 @@ class PMUTypeFinder : public EventTypeFinder {
   std::filesystem::path sysfs_path_;
   std::unordered_map<std::string, uint32_t> pmu_type_ids_;
 };
+
+// Extracts event_type_name and modifier from an event_type_str.
+// Returns a pair of {event_type_name, modifier}.
+// Supports colon syntax ("cpu-cycles:u") and PMU trailing slash syntax ("pmu/event/u").
+static inline std::pair<std::string_view, std::string_view> ExtractModifier(
+    std::string_view event_type_str) {
+  constexpr std::string_view modifier_characters = "ukhGHp";
+
+  size_t colon_pos = event_type_str.rfind(':');
+  if (colon_pos != std::string_view::npos && colon_pos < event_type_str.size() - 1) {
+    std::string_view mod = event_type_str.substr(colon_pos + 1);
+    if (!mod.empty() && mod.find_first_not_of(modifier_characters) == std::string_view::npos) {
+      return {event_type_str.substr(0, colon_pos), mod};
+    }
+  }
+
+  size_t slash_pos = event_type_str.rfind('/');
+  // slash_pos > event_type_str.find('/') ensures at least two slashes are present
+  // (e.g. "pmu/event/u"), distinguishing PMU event syntax from single-slash paths.
+  if (slash_pos != std::string_view::npos && slash_pos < event_type_str.size() - 1 &&
+      slash_pos > event_type_str.find('/')) {
+    std::string_view mod = event_type_str.substr(slash_pos + 1);
+    if (!mod.empty() && mod.find_first_not_of(modifier_characters) == std::string_view::npos) {
+      return {event_type_str.substr(0, slash_pos + 1), mod};
+    }
+  }
+
+  return {event_type_str, ""};
+}
 
 }  // namespace simpleperf

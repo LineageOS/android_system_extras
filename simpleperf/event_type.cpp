@@ -668,82 +668,83 @@ const EventType* FindEventTypeByName(const std::string& name, bool report_error)
 }
 
 std::unique_ptr<EventTypeAndModifier> ParseEventType(const std::string& event_type_str) {
-  static std::string modifier_characters = "ukhGHp";
   std::unique_ptr<EventTypeAndModifier> event_type_modifier(new EventTypeAndModifier);
   event_type_modifier->name = event_type_str;
-  std::string event_type_name = event_type_str;
-  std::string modifier;
-  size_t comm_pos = event_type_str.rfind(':');
-  if (comm_pos != std::string::npos) {
-    bool match_modifier = true;
-    for (size_t i = comm_pos + 1; i < event_type_str.size(); ++i) {
-      char c = event_type_str[i];
-      if (c != ' ' && modifier_characters.find(c) == std::string::npos) {
-        match_modifier = false;
-        break;
-      }
-    }
-    if (match_modifier) {
-      event_type_name = event_type_str.substr(0, comm_pos);
-      modifier = event_type_str.substr(comm_pos + 1);
-    }
-  }
-  const EventType* event_type = FindEventTypeByName(event_type_name);
+
+  auto [event_type_name, modifier] = ExtractModifier(event_type_str);
+  const EventType* event_type = FindEventTypeByName(std::string(event_type_name));
   if (event_type == nullptr) {
-    // Try if the modifier belongs to the event type name, like some tracepoint events.
-    if (!modifier.empty()) {
-      event_type_name = event_type_str;
-      modifier.clear();
-      event_type = FindEventTypeByName(event_type_name);
-    }
-    if (event_type == nullptr) {
-      return nullptr;
-    }
+    return nullptr;
   }
   event_type_modifier->event_type = *event_type;
-  if (modifier.find_first_of("ukh") != std::string::npos) {
-    event_type_modifier->exclude_user = true;
-    event_type_modifier->exclude_kernel = true;
-    event_type_modifier->exclude_hv = true;
-  }
-  if (modifier.find_first_of("GH") != std::string::npos) {
-    event_type_modifier->exclude_guest = true;
-    event_type_modifier->exclude_host = true;
-  }
-
-  for (auto& c : modifier) {
-    switch (c) {
-      case 'u':
-        event_type_modifier->exclude_user = false;
-        break;
-      case 'k':
-        event_type_modifier->exclude_kernel = false;
-        break;
-      case 'h':
-        event_type_modifier->exclude_hv = false;
-        break;
-      case 'G':
-        event_type_modifier->exclude_guest = false;
-        break;
-      case 'H':
-        event_type_modifier->exclude_host = false;
-        break;
-      case 'p':
-        event_type_modifier->precise_ip++;
-        break;
-      case ' ':
-        break;
-      default:
-        LOG(ERROR) << "Unknown event type modifier '" << c << "'";
+  if (!modifier.empty()) {
+    if (modifier.find_first_of("ukh") != std::string_view::npos) {
+      event_type_modifier->exclude_user = true;
+      event_type_modifier->exclude_kernel = true;
+      event_type_modifier->exclude_hv = true;
     }
+    if (modifier.find_first_of("GH") != std::string_view::npos) {
+      event_type_modifier->exclude_guest = true;
+      event_type_modifier->exclude_host = true;
+    }
+
+    for (char c : modifier) {
+      switch (c) {
+        case 'u':
+          event_type_modifier->exclude_user = false;
+          break;
+        case 'k':
+          event_type_modifier->exclude_kernel = false;
+          break;
+        case 'h':
+          event_type_modifier->exclude_hv = false;
+          break;
+        case 'G':
+          event_type_modifier->exclude_guest = false;
+          break;
+        case 'H':
+          event_type_modifier->exclude_host = false;
+          break;
+        case 'p':
+          event_type_modifier->precise_ip++;
+          break;
+      }
+    }
+    event_type_modifier->modifier = modifier;
   }
-  event_type_modifier->modifier = modifier;
   return event_type_modifier;
 }
 
 bool IsSpeEventType(const perf_event_attr& attr) {
   std::string event_name = GetEventNameByAttr(attr);
   return IsSpeEventName(event_name);
+}
+
+std::string GetEventModifier(const perf_event_attr& attr) {
+  std::string result;
+  if (attr.exclude_user || attr.exclude_kernel || attr.exclude_hv) {
+    if (!attr.exclude_user) {
+      result += 'u';
+    }
+    if (!attr.exclude_kernel) {
+      result += 'k';
+    }
+    if (!attr.exclude_hv) {
+      result += 'h';
+    }
+  }
+  if (attr.exclude_guest || attr.exclude_host) {
+    if (!attr.exclude_guest) {
+      result += 'G';
+    }
+    if (!attr.exclude_host) {
+      result += 'H';
+    }
+  }
+  if (attr.precise_ip > 0) {
+    result.append(attr.precise_ip, 'p');
+  }
+  return result;
 }
 
 }  // namespace simpleperf

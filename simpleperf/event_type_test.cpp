@@ -134,53 +134,122 @@ TEST(event_type, config3_and_config4_propagation) {
 }
 
 TEST(event_type, scoped_event_types_and_get_event_name_by_attr) {
-  EventType type1("pmu1/event1/", 20, 0x10, 0x20, 0x30, 0x40, 0x50, "", "");
-  EventType type2("pmu1/event2/", 20, 0x10, 0x20, 0x30, 0x40, 0x60, "", "");
-  EventType type3("pmu1/event=1,filter=2/", 20, 0x10, 0x20, 0x50, 0x70, 0x80, "", "");
-  std::string serialized = ScopedEventTypes::BuildString({&type1, &type2, &type3});
+  {
+    EventType type1("pmu1/event1/", 20, 0x10, 0x20, 0x30, 0x40, 0x50, "", "");
+    EventType type2("pmu1/event2/", 20, 0x10, 0x20, 0x30, 0x40, 0x60, "", "");
+    EventType type3("pmu1/event=1,filter=2/", 20, 0x10, 0x20, 0x50, 0x70, 0x80, "", "");
+    std::string serialized = ScopedEventTypes::BuildString({&type1, &type2, &type3});
 
-  ScopedEventTypes scoped(serialized);
-  const EventType* found1 = EventTypeManager::Instance().FindType("pmu1/event1/");
-  ASSERT_NE(found1, nullptr);
-  ASSERT_EQ(found1->config1, 0x20u);
-  ASSERT_EQ(found1->config2, 0x30u);
-  ASSERT_EQ(found1->config3, 0x40u);
-  ASSERT_EQ(found1->config4, 0x50u);
+    ScopedEventTypes scoped(serialized);
+    const EventType* found1 = EventTypeManager::Instance().FindType("pmu1/event1/");
+    ASSERT_NE(found1, nullptr);
+    ASSERT_EQ(found1->config1, 0x20u);
+    ASSERT_EQ(found1->config2, 0x30u);
+    ASSERT_EQ(found1->config3, 0x40u);
+    ASSERT_EQ(found1->config4, 0x50u);
 
-  const EventType* found2 = EventTypeManager::Instance().FindType("pmu1/event2/");
-  ASSERT_NE(found2, nullptr);
-  ASSERT_EQ(found2->config1, 0x20u);
-  ASSERT_EQ(found2->config2, 0x30u);
-  ASSERT_EQ(found2->config3, 0x40u);
-  ASSERT_EQ(found2->config4, 0x60u);
+    const EventType* found2 = EventTypeManager::Instance().FindType("pmu1/event2/");
+    ASSERT_NE(found2, nullptr);
+    ASSERT_EQ(found2->config1, 0x20u);
+    ASSERT_EQ(found2->config2, 0x30u);
+    ASSERT_EQ(found2->config3, 0x40u);
+    ASSERT_EQ(found2->config4, 0x60u);
 
-  const EventType* found3 = EventTypeManager::Instance().FindType("pmu1/event=1,filter=2/");
-  ASSERT_NE(found3, nullptr);
-  ASSERT_EQ(found3->type, 20u);
-  ASSERT_EQ(found3->config, 0x10u);
-  ASSERT_EQ(found3->config1, 0x20u);
-  ASSERT_EQ(found3->config2, 0x50u);
-  ASSERT_EQ(found3->config3, 0x70u);
-  ASSERT_EQ(found3->config4, 0x80u);
+    const EventType* found3 = EventTypeManager::Instance().FindType("pmu1/event=1,filter=2/");
+    ASSERT_NE(found3, nullptr);
+    ASSERT_EQ(found3->type, 20u);
+    ASSERT_EQ(found3->config, 0x10u);
+    ASSERT_EQ(found3->config1, 0x20u);
+    ASSERT_EQ(found3->config2, 0x50u);
+    ASSERT_EQ(found3->config3, 0x70u);
+    ASSERT_EQ(found3->config4, 0x80u);
 
-  perf_event_attr attr1 = CreateDefaultPerfEventAttr(*found1);
-  perf_event_attr attr2 = CreateDefaultPerfEventAttr(*found2);
-  ASSERT_EQ(GetEventNameByAttr(attr1), "pmu1/event1/");
-  ASSERT_EQ(GetEventNameByAttr(attr2), "pmu1/event2/");
+    perf_event_attr attr1 = CreateDefaultPerfEventAttr(*found1);
+    perf_event_attr attr2 = CreateDefaultPerfEventAttr(*found2);
+    ASSERT_EQ(GetEventNameByAttr(attr1), "pmu1/event1/");
+    ASSERT_EQ(GetEventNameByAttr(attr2), "pmu1/event2/");
 
-  // Test legacy perf.data format with 2 numeric fields (type, config)
-  ScopedEventTypes legacy_scoped("cpu-cycles,0,100\npmu1/event=1,filter=2/,20,200");
-  const EventType* legacy_found1 = EventTypeManager::Instance().FindType("cpu-cycles");
-  ASSERT_NE(legacy_found1, nullptr);
-  ASSERT_EQ(legacy_found1->type, 0u);
-  ASSERT_EQ(legacy_found1->config, 100u);
-  ASSERT_EQ(legacy_found1->config1, 0u);
-  ASSERT_EQ(legacy_found1->config2, 0u);
+    perf_event_attr attr1_mod = attr1;
+    attr1_mod.exclude_kernel = 1;
+    attr1_mod.exclude_hv = 1;
+    perf_event_attr attr2_mod = attr2;
+    attr2_mod.exclude_user = 1;
+    attr2_mod.exclude_hv = 1;
+    attr2_mod.precise_ip = 2;
+    ASSERT_EQ(GetEventNameByAttr(attr1_mod), "pmu1/event1/u");
+    ASSERT_EQ(GetEventNameByAttr(attr2_mod), "pmu1/event2/kpp");
+  }
 
-  const EventType* legacy_found2 = EventTypeManager::Instance().FindType("pmu1/event=1,filter=2/");
-  ASSERT_NE(legacy_found2, nullptr);
-  ASSERT_EQ(legacy_found2->type, 20u);
-  ASSERT_EQ(legacy_found2->config, 200u);
-  ASSERT_EQ(legacy_found2->config1, 0u);
-  ASSERT_EQ(legacy_found2->config2, 0u);
+  {
+    // Test legacy perf.data format with 2 numeric fields (type, config)
+    ScopedEventTypes legacy_scoped("cpu-cycles,0,100\npmu1/event=1,filter=2/,20,200");
+    const EventType* legacy_found1 = EventTypeManager::Instance().FindType("cpu-cycles");
+    ASSERT_NE(legacy_found1, nullptr);
+    ASSERT_EQ(legacy_found1->type, 0u);
+    ASSERT_EQ(legacy_found1->config, 100u);
+    ASSERT_EQ(legacy_found1->config1, 0u);
+    ASSERT_EQ(legacy_found1->config2, 0u);
+
+    const EventType* legacy_found2 =
+        EventTypeManager::Instance().FindType("pmu1/event=1,filter=2/");
+    ASSERT_NE(legacy_found2, nullptr);
+    ASSERT_EQ(legacy_found2->type, 20u);
+    ASSERT_EQ(legacy_found2->config, 200u);
+    ASSERT_EQ(legacy_found2->config1, 0u);
+    ASSERT_EQ(legacy_found2->config2, 0u);
+  }
+
+  {
+    EventType type4("cpu-cycles", 0, 0, 0, 0, 0, 0, "", "");
+    std::string serialized2 = ScopedEventTypes::BuildString({&type4});
+    ScopedEventTypes scoped2(serialized2);
+    const EventType* found4 = EventTypeManager::Instance().FindType("cpu-cycles");
+    ASSERT_NE(found4, nullptr);
+    perf_event_attr attr4 = CreateDefaultPerfEventAttr(*found4);
+    attr4.exclude_kernel = 1;
+    attr4.exclude_hv = 1;
+    ASSERT_EQ(GetEventNameByAttr(attr4), "cpu-cycles:u");
+  }
+}
+
+TEST(event_type, extract_modifier) {
+  // Non-PMU colon modifier syntax
+  auto [name1, mod1] = ExtractModifier("cpu-cycles:u");
+  ASSERT_EQ(name1, "cpu-cycles");
+  ASSERT_EQ(mod1, "u");
+
+  // PMU trailing slash modifier syntax
+  auto [name2, mod2] = ExtractModifier("test_pmu/cpu_cycles/u");
+  ASSERT_EQ(name2, "test_pmu/cpu_cycles/");
+  ASSERT_EQ(mod2, "u");
+
+  // Multi-character modifier
+  auto [name3, mod3] = ExtractModifier("test_pmu/cpu_cycles/uk");
+  ASSERT_EQ(name3, "test_pmu/cpu_cycles/");
+  ASSERT_EQ(mod3, "uk");
+
+  // No modifier
+  auto [name4, mod4] = ExtractModifier("cpu-cycles");
+  ASSERT_EQ(name4, "cpu-cycles");
+  ASSERT_TRUE(mod4.empty());
+
+  // PMU event without modifier ending with slash
+  auto [name5, mod5] = ExtractModifier("test_pmu/cpu_cycles/");
+  ASSERT_EQ(name5, "test_pmu/cpu_cycles/");
+  ASSERT_TRUE(mod5.empty());
+}
+
+TEST(event_type, parse_event_type_with_modifiers) {
+  auto event = ParseEventType("cpu-cycles:u");
+  ASSERT_NE(event, nullptr);
+  ASSERT_FALSE(event->exclude_user);
+  ASSERT_TRUE(event->exclude_kernel);
+
+  ScopedEventTypes scoped_types("test_pmu/cpu_cycles/,20,0x11,0,0,0,0");
+  auto pmu_event = ParseEventType("test_pmu/cpu_cycles/u");
+  ASSERT_NE(pmu_event, nullptr);
+  ASSERT_EQ(pmu_event->name, "test_pmu/cpu_cycles/u");
+  ASSERT_EQ(pmu_event->event_type.name, "test_pmu/cpu_cycles/");
+  ASSERT_FALSE(pmu_event->exclude_user);
+  ASSERT_TRUE(pmu_event->exclude_kernel);
 }
