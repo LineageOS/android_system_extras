@@ -16,6 +16,8 @@
 
 #include "ZstdUtil.h"
 
+#include <vector>
+
 #include <android-base/logging.h>
 #include <zstd.h>
 
