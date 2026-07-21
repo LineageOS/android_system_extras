@@ -85,6 +85,8 @@ perf_event_attr CreateDefaultPerfEventAttr(const EventType& event_type) {
   attr.config = event_type.config;
   attr.config1 = event_type.config1;
   attr.config2 = event_type.config2;
+  attr.config3 = event_type.config3;
+  attr.config4 = event_type.config4;
   attr.disabled = 0;
   // Changing read_format affects the layout of the data read from perf_event_file, namely
   // PerfCounter in event_fd.h.
@@ -153,6 +155,7 @@ void DumpPerfEventAttr(const perf_event_attr& attr, size_t indent) {
   PrintIndented(indent + 1, "aux_sample_size {}\n", attr.aux_sample_size);
   PrintIndented(indent + 1, "sig_data 0x{:x}\n", attr.sig_data);
   PrintIndented(indent + 1, "config3 0x{:x}\n", attr.config3);
+  PrintIndented(indent + 1, "config4 0x{:x}\n", attr.config4);
 }
 
 bool GetCommonEventIdPositionsForAttrs(const EventAttrIds& attrs,

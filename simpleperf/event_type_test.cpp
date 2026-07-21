@@ -105,10 +105,38 @@ TEST(event_type, parse_event_formats_range) {
   ASSERT_EQ(type->config1, 0xf000u);
 }
 
+TEST(event_type, config3_and_config4_propagation) {
+  EventType type("test_event", 1, 10, 20, 30, 40, 50, "desc", "arch");
+  ASSERT_EQ(type.config3, 40u);
+  ASSERT_EQ(type.config4, 50u);
+
+  perf_event_attr attr = CreateDefaultPerfEventAttr(type);
+  ASSERT_EQ(attr.config3, 40u);
+  ASSERT_EQ(attr.config4, 50u);
+
+  TemporaryDir tmpdir;
+  std::filesystem::path pmu_dir = std::filesystem::path(tmpdir.path) / "test_pmu";
+  ASSERT_TRUE(std::filesystem::create_directory(pmu_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("20\n", (pmu_dir / "type").string()));
+
+  std::filesystem::path format_dir = pmu_dir / "format";
+  ASSERT_TRUE(std::filesystem::create_directory(format_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("config3:0-15\n", (format_dir / "field3").string()));
+  ASSERT_TRUE(
+      android::base::WriteStringToFile("config4:16-31\n", (format_dir / "field4").string()));
+
+  PMUTypeFinder finder(tmpdir.path);
+
+  const EventType* parsed = finder.FindType("test_pmu/field3=0x1234,field4=0x5678/");
+  ASSERT_NE(parsed, nullptr);
+  ASSERT_EQ(parsed->config3, 0x1234u);
+  ASSERT_EQ(parsed->config4, 0x56780000u);
+}
+
 TEST(event_type, scoped_event_types_and_get_event_name_by_attr) {
-  EventType type1("pmu1/event1/", 20, 0x10, 0x20, 0x30, "", "");
-  EventType type2("pmu1/event2/", 20, 0x10, 0x20, 0x40, "", "");
-  EventType type3("pmu1/event=1,filter=2/", 20, 0x10, 0x20, 0x50, "", "");
+  EventType type1("pmu1/event1/", 20, 0x10, 0x20, 0x30, 0x40, 0x50, "", "");
+  EventType type2("pmu1/event2/", 20, 0x10, 0x20, 0x30, 0x40, 0x60, "", "");
+  EventType type3("pmu1/event=1,filter=2/", 20, 0x10, 0x20, 0x50, 0x70, 0x80, "", "");
   std::string serialized = ScopedEventTypes::BuildString({&type1, &type2, &type3});
 
   ScopedEventTypes scoped(serialized);
@@ -116,11 +144,15 @@ TEST(event_type, scoped_event_types_and_get_event_name_by_attr) {
   ASSERT_NE(found1, nullptr);
   ASSERT_EQ(found1->config1, 0x20u);
   ASSERT_EQ(found1->config2, 0x30u);
+  ASSERT_EQ(found1->config3, 0x40u);
+  ASSERT_EQ(found1->config4, 0x50u);
 
   const EventType* found2 = EventTypeManager::Instance().FindType("pmu1/event2/");
   ASSERT_NE(found2, nullptr);
   ASSERT_EQ(found2->config1, 0x20u);
-  ASSERT_EQ(found2->config2, 0x40u);
+  ASSERT_EQ(found2->config2, 0x30u);
+  ASSERT_EQ(found2->config3, 0x40u);
+  ASSERT_EQ(found2->config4, 0x60u);
 
   const EventType* found3 = EventTypeManager::Instance().FindType("pmu1/event=1,filter=2/");
   ASSERT_NE(found3, nullptr);
@@ -128,6 +160,8 @@ TEST(event_type, scoped_event_types_and_get_event_name_by_attr) {
   ASSERT_EQ(found3->config, 0x10u);
   ASSERT_EQ(found3->config1, 0x20u);
   ASSERT_EQ(found3->config2, 0x50u);
+  ASSERT_EQ(found3->config3, 0x70u);
+  ASSERT_EQ(found3->config4, 0x80u);
 
   perf_event_attr attr1 = CreateDefaultPerfEventAttr(*found1);
   perf_event_attr attr2 = CreateDefaultPerfEventAttr(*found2);

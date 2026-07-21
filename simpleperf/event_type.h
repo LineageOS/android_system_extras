@@ -45,12 +45,33 @@ struct EventTypeConfig {
   uint64_t config = 0;
   uint64_t config1 = 0;
   uint64_t config2 = 0;
+  uint64_t config3 = 0;
+  uint64_t config4 = 0;
 
   EventTypeConfig& operator|=(const EventTypeConfig& other) {
     config |= other.config;
     config1 |= other.config1;
     config2 |= other.config2;
+    config3 |= other.config3;
+    config4 |= other.config4;
     return *this;
+  }
+
+  bool SetAttr(std::string_view attr, uint64_t val) {
+    if (attr == "config") {
+      config |= val;
+    } else if (attr == "config1") {
+      config1 |= val;
+    } else if (attr == "config2") {
+      config2 |= val;
+    } else if (attr == "config3") {
+      config3 |= val;
+    } else if (attr == "config4") {
+      config4 |= val;
+    } else {
+      return false;
+    }
+    return true;
   }
 };
 
@@ -61,20 +82,24 @@ struct EventTypeConfig {
 
 struct EventType {
   EventType(const std::string& name, uint32_t type, uint64_t config, uint64_t config1,
-            uint64_t config2, const std::string& description, const std::string& limited_arch)
+            uint64_t config2, uint64_t config3, uint64_t config4, const std::string& description,
+            const std::string& limited_arch)
       : name(name),
         type(type),
         config(config),
         config1(config1),
         config2(config2),
+        config3(config3),
+        config4(config4),
         description(description),
         limited_arch(limited_arch) {}
 
   EventType(const std::string& name, uint32_t type, const EventTypeConfig& cfg,
             const std::string& description, const std::string& limited_arch)
-      : EventType(name, type, cfg.config, cfg.config1, cfg.config2, description, limited_arch) {}
+      : EventType(name, type, cfg.config, cfg.config1, cfg.config2, cfg.config3, cfg.config4,
+                  description, limited_arch) {}
 
-  EventType() : type(0), config(0) {}
+  EventType() = default;
 
   bool operator<(const EventType& other) const {
     return strcasecmp(name.c_str(), other.name.c_str()) < 0;
@@ -94,10 +119,12 @@ struct EventType {
   uint64_t GetIntelAtomCpuConfig() const;
 
   std::string name;
-  uint32_t type;
-  uint64_t config;
-  uint64_t config1;
-  uint64_t config2;
+  uint32_t type = 0;
+  uint64_t config = 0;
+  uint64_t config1 = 0;
+  uint64_t config2 = 0;
+  uint64_t config3 = 0;
+  uint64_t config4 = 0;
   std::string description;
   std::string limited_arch;
 };

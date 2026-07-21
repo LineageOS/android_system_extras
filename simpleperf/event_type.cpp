@@ -18,7 +18,8 @@
 #include "event_type_impl.h"
 
 #include <inttypes.h>
-#include <unistd.h>
+#include <format>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -114,7 +115,7 @@ class TracepointStringFinder : public EventTypeFinder {
       std::string event_name = items[0];
       uint64_t id;
       CHECK(android::base::ParseUint(items[1].c_str(), &id));
-      types_.emplace(event_name, PERF_TYPE_TRACEPOINT, id, 0, 0, "", "");
+      types_.emplace(event_name, PERF_TYPE_TRACEPOINT, id, 0, 0, 0, 0, "", "");
     }
   }
 
@@ -127,7 +128,7 @@ class TracepointSystemFinder : public EventTypeFinder {
   TracepointSystemFinder() : EventTypeFinder(EventFinderType::TRACEPOINT_SYSTEM) {}
 
   const EventType* FindType(const std::string& name) override {
-    if (auto it = types_.find(EventType(name, 0, 0, 0, 0, "", "")); it != types_.end()) {
+    if (auto it = types_.find(EventType(name, 0, 0, 0, 0, 0, 0, "", "")); it != types_.end()) {
       return &*it;
     }
     std::vector<std::string> strs = android::base::Split(name, ":");
@@ -143,11 +144,13 @@ class TracepointSystemFinder : public EventTypeFinder {
     if (!ReadEventId(path, &id)) {
       return nullptr;
     }
-    auto res = types_.emplace(name, PERF_TYPE_TRACEPOINT, id, 0, 0, "", "");
+    auto res = types_.emplace(name, PERF_TYPE_TRACEPOINT, id, 0, 0, 0, 0, "", "");
     return &*res.first;
   }
 
-  void RemoveType(const std::string& name) { types_.erase(EventType(name, 0, 0, 0, 0, "", "")); }
+  void RemoveType(const std::string& name) {
+    types_.erase(EventType(name, 0, 0, 0, 0, 0, 0, "", ""));
+  }
 
   std::string ToString() {
     std::string result;
@@ -155,7 +158,7 @@ class TracepointSystemFinder : public EventTypeFinder {
       if (!result.empty()) {
         result.push_back('\n');
       }
-      result += android::base::StrCat(type.name, " ", std::to_string(type.config));
+      std::format_to(std::back_inserter(result), "{} {}", type.name, type.config);
     }
     return result;
   }
@@ -173,7 +176,8 @@ class TracepointSystemFinder : public EventTypeFinder {
         std::string id_path = system_path + "/" + event_name + "/id";
         uint64_t id;
         if (ReadEventId(id_path, &id)) {
-          types_.emplace(system_name + ":" + event_name, PERF_TYPE_TRACEPOINT, id, 0, 0, "", "");
+          types_.emplace(system_name + ":" + event_name, PERF_TYPE_TRACEPOINT, id, 0, 0, 0, 0, "",
+                         "");
         }
       }
     }
@@ -261,7 +265,7 @@ void PMUTypeFinder::LoadTypes() {
 
     std::vector<EventFormat> formats = ParseEventFormats(evtdev_path.string());
     for (const auto& f : formats) {
-      types_.emplace(device_name + "/" + f.name + "=<value>/", type_id, 0, 0, 0, "", "");
+      types_.emplace(device_name + "/" + f.name + "=<value>/", type_id, 0, 0, 0, 0, 0, "", "");
     }
 
     std::filesystem::path events_dirname = evtdev_path / "events";
@@ -300,13 +304,7 @@ std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
     // Check if format term matches a sysfs format alias (e.g., "event=0x11" -> sysfs format/event).
     for (const auto& f : formats) {
       if (f.name == format) {
-        if (f.attr == "config") {
-          event_config.config |= f.MakeValue(val);
-        } else if (f.attr == "config1") {
-          event_config.config1 |= f.MakeValue(val);
-        } else if (f.attr == "config2") {
-          event_config.config2 |= f.MakeValue(val);
-        } else {
+        if (!event_config.SetAttr(f.attr, f.MakeValue(val))) {
           LOG(DEBUG) << "cannot support other attribute: " << term;
           return std::nullopt;
         }
@@ -317,13 +315,7 @@ std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
     // Fallback: If format term didn't match any sysfs format alias, check if it directly specifies
     // a raw register attribute (e.g., "config=0x11", "config1=0x22", "config2=0x33").
     if (!matched) {
-      if (format == "config") {
-        event_config.config |= val;
-      } else if (format == "config1") {
-        event_config.config1 |= val;
-      } else if (format == "config2") {
-        event_config.config2 |= val;
-      } else {
+      if (!event_config.SetAttr(format, val)) {
         LOG(DEBUG) << "Unknown event format term '" << term << "'";
         return std::nullopt;
       }
@@ -363,27 +355,23 @@ class SPETypeFinder : public EventTypeFinder {
       if (IsSpeEventName(device_name)) {
         SPERecorder& recorder = SPERecorder::GetInstance();
         std::vector<EventFormat> formats = ParseEventFormats(device_path + device_name);
-        uint64_t config = 0, config1 = 0, config2 = 0, config_val = 0;
+        EventTypeConfig spe_config;
+        uint64_t config_val = 0;
         for (const auto& f : formats) {
-          if (recorder.FindSpeConfig(f.name(), &config_val)) {
-            if (f.attr() == "config") {
-              config |= f.MakeValue(config_val);
-            } else if (f.attr() == "config1") {
-              config1 |= f.MakeValue(config_val);
-            } else if (f.attr() == "config2") {
-              config2 |= f.MakeValue(config_val);
-            }
+          if (recorder.FindSpeConfig(f.name, &config_val)) {
+            spe_config.SetAttr(f.attr, f.MakeValue(config_val));
           }
           // Build these for list command.
           std::unique_ptr<EventType> spe_event =
-              BuildEventType(device_name + "/" + f.name() + "=<value>/", 0, 0, 0);
+              BuildEventType(device_name + "/" + f.name + "=<value>/", 0, 0, 0, 0, 0);
           if (spe_event != nullptr) {
             types_.emplace(std::move(*spe_event));
           }
         }
         // Build an event to be looked up later.
         std::unique_ptr<EventType> spe_event =
-            BuildEventType(device_name, config, config1, config2);
+            BuildEventType(device_name, spe_config.config, spe_config.config1, spe_config.config2,
+                           spe_config.config3, spe_config.config4);
         if (spe_event != nullptr) {
           types_.emplace(std::move(*spe_event));
         }
@@ -395,16 +383,19 @@ class SPETypeFinder : public EventTypeFinder {
  private:
 #if defined(__linux__)
   std::unique_ptr<EventType> BuildEventType(std::string spe_device_name, uint64_t config,
-                                            uint64_t config1, uint64_t config2) {
+                                            uint64_t config1, uint64_t config2, uint64_t config3,
+                                            uint64_t config4) {
     int spe_event_type = SPERecorder::GetInstance().GetSPEEventType();
     if (spe_event_type == -1) {
       return nullptr;
     }
     if (spe_device_name.find('/') != std::string::npos) {
-      return std::make_unique<EventType>(spe_device_name, spe_event_type, 0, 0, 0, "", "arm64");
+      return std::make_unique<EventType>(spe_device_name, spe_event_type, 0, 0, 0, 0, 0, "",
+                                         "arm64");
     } else {
       return std::make_unique<EventType>(spe_device_name, spe_event_type, config, config1, config2,
-                                         "ARM Statistical Profiling Extension", "arm64");
+                                         config3, config4, "ARM Statistical Profiling Extension",
+                                         "arm64");
     }
   }
 #endif
@@ -528,7 +519,7 @@ const EventType* EventTypeManager::AddRawType(const std::string& name) {
     return nullptr;
   }
   auto& raw_finder = GetRawTypeFinder();
-  return raw_finder.AddType(EventType(name, PERF_TYPE_RAW, config, 0, 0, "", ""));
+  return raw_finder.AddType(EventType(name, PERF_TYPE_RAW, config, 0, 0, 0, 0, "", ""));
 }
 
 void EventTypeManager::RemoveProbeType(const std::string& name) {
@@ -607,7 +598,8 @@ bool EventType::MatchAttr(const perf_event_attr& attr) const {
   if (IsEtmEvent() || IsSpeEvent()) {
     return true;
   }
-  return config == attr.config && config1 == attr.config1 && config2 == attr.config2;
+  return config == attr.config && config1 == attr.config1 && config2 == attr.config2 &&
+         config3 == attr.config3 && config4 == attr.config4;
 }
 
 std::string ScopedEventTypes::BuildString(const std::vector<const EventType*>& event_types) {
@@ -616,9 +608,8 @@ std::string ScopedEventTypes::BuildString(const std::vector<const EventType*>& e
     if (!result.empty()) {
       result.push_back('\n');
     }
-    result += android::base::StrCat(
-        type->name, ",", std::to_string(type->type), ",", std::to_string(type->config), ",",
-        std::to_string(type->config1), ",", std::to_string(type->config2));
+    std::format_to(std::back_inserter(result), "{},{},{},{},{},{},{}", type->name, type->type,
+                   type->config, type->config1, type->config2, type->config3, type->config4);
   }
   return result;
 }
@@ -636,18 +627,15 @@ ScopedEventTypes::ScopedEventTypes(const std::string& event_type_str) {
     std::string name = line.substr(0, comma_pos);
     std::string type_config_str = line.substr(comma_pos + 1);
     std::vector<std::string> tokens = android::base::Split(type_config_str, ",");
-    if (tokens.size() < 2) continue;
-
     uint32_t type = 0;
     EventTypeConfig event_config;
-    if (!android::base::ParseUint(tokens[0], &type) ||
-        !android::base::ParseUint(tokens[1], &event_config.config)) {
-      continue;
-    }
-    if (tokens.size() >= 3 && !android::base::ParseUint(tokens[2], &event_config.config1)) {
-      continue;
-    }
-    if (tokens.size() >= 4 && !android::base::ParseUint(tokens[3], &event_config.config2)) {
+    auto parse_token = [&](size_t idx, auto* val) {
+      return idx >= tokens.size() || android::base::ParseUint(tokens[idx], val);
+    };
+
+    if (tokens.size() < 2 || !parse_token(0, &type) || !parse_token(1, &event_config.config) ||
+        !parse_token(2, &event_config.config1) || !parse_token(3, &event_config.config2) ||
+        !parse_token(4, &event_config.config3) || !parse_token(5, &event_config.config4)) {
       continue;
     }
 
