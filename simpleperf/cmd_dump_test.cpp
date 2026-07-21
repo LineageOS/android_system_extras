@@ -128,3 +128,30 @@ TEST(cmd_dump, dump_branch_list_file) {
   android::base::WriteStringToFile("invalid format", invalid_file.path);
   ASSERT_FALSE(DumpCmd()->Run({invalid_file.path}));
 }
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_dump, dump_binary_info_option) {
+  TemporaryFile tmpfile;
+  close(tmpfile.release());
+  ASSERT_TRUE(CreateCommandInstance("inject")->Run(
+      {"--output", "branch-list", "-o", tmpfile.path, "-i", GetTestData("etm/perf_etm.data")}));
+
+  CaptureStdout capture;
+  ASSERT_TRUE(capture.Start());
+  ASSERT_TRUE(DumpCmd()->Run({"--dump-binary-info", tmpfile.path}));
+  std::string data = capture.Finish();
+  ASSERT_NE(data.find("binary[0].build_id: 0x0c9a20bf9c009d0e4e8bbf9fad0300ae00000000"),
+            std::string::npos);
+  ASSERT_EQ(data.find("binary[0].addrs:"), std::string::npos);
+
+  ASSERT_TRUE(CreateCommandInstance("inject")->Run(
+      {"--output", "branch-list", "-o", tmpfile.path, "-i", GetTestData("lbr/perf_lbr.data")}));
+
+  ASSERT_TRUE(capture.Start());
+  ASSERT_TRUE(DumpCmd()->Run({"--dump-binary-info", "-i", tmpfile.path}));
+  data = capture.Finish();
+  ASSERT_NE(data.find("lbr_test_loop"), std::string::npos);
+  ASSERT_EQ(data.find("lbr_data:"), std::string::npos);
+
+  ASSERT_FALSE(DumpCmd()->Run({"--dump-binary-info", GetTestData("etm/perf_etm.data")}));
+}

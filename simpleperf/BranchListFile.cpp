@@ -1166,17 +1166,18 @@ bool IsNativeBranchProfile(const std::string& filename) {
   return std::string_view(magic, nread) == NATIVE_BRANCH_PROFILE_PROTO_MAGIC;
 }
 
-bool DumpBranchListFile(const std::string& filename) {
+bool DumpBranchListFile(const std::string& filename, bool binary_info_only) {
   auto reader = BranchListProtoReader::CreateForFile(filename);
   NativeBranchProfile profile;
   if (!reader || !reader->Read(profile)) {
     return false;
   }
-  PrintNativeBranchProfile(profile, 0);
+  PrintNativeBranchProfile(profile, 0, binary_info_only);
   return true;
 }
 
-void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent) {
+void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent,
+                              bool binary_info_only) {
   const ETMBinaryMap& etm_data = profile.etm_data;
   const LBRData& lbr_data = profile.lbr_data;
 
@@ -1226,21 +1227,22 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
                         key.system_info.vendor_fingerprint);
         }
       }
-      PrintIndented(base_indent + 1, "binary[{}].addrs:\n", i);
-      size_t addr_id = 0;
-      for (const auto& [addr, branches] : binary.GetOrderedBranchMap()) {
-        PrintIndented(base_indent + 2, "addr[{}]: 0x{:x}\n", addr_id++, addr);
-        size_t branch_id = 0;
-        for (const auto& [branch, count] : branches) {
-          PrintIndented(base_indent + 3, "branch[{}].branch: {}\n", branch_id,
-                        BitsToString(branch));
-          PrintIndented(base_indent + 3, "branch[{}].count: {}\n", branch_id, count);
-          ++branch_id;
+      if (!binary_info_only) {
+        PrintIndented(base_indent + 1, "binary[{}].addrs:\n", i);
+        size_t addr_id = 0;
+        for (const auto& [addr, branches] : binary.GetOrderedBranchMap()) {
+          PrintIndented(base_indent + 2, "addr[{}]: 0x{:x}\n", addr_id++, addr);
+          size_t branch_id = 0;
+          for (const auto& [branch, count] : branches) {
+            PrintIndented(base_indent + 3, "branch[{}].branch: {}\n", branch_id,
+                          BitsToString(branch));
+            PrintIndented(base_indent + 3, "branch[{}].count: {}\n", branch_id++, count);
+          }
         }
       }
     }
   }
-  if (!lbr_data.samples.empty()) {
+  if (!binary_info_only && !lbr_data.samples.empty()) {
     PrintIndented(base_indent, "lbr_data:\n");
     for (size_t i = 0; i < lbr_data.samples.size(); ++i) {
       const auto& sample = lbr_data.samples[i];

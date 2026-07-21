@@ -211,6 +211,9 @@ class DumpCommand : public Command {
 "--dump-spe                   Dump SPE raw bytes and decoded trace packets.\n"
 "--dump-feature feature1,feature2,...  Only dump selected feature sections.\n"
 "--symdir <dir>               Look for binaries in a directory recursively.\n"
+"\n"
+"Options for native branch profile:\n"
+"--dump-binary-info          Only dump binary info, not including branch data or samples.\n"
                 // clang-format on
         ) {}
 
@@ -235,6 +238,7 @@ class DumpCommand : public Command {
   ETMDumpOption etm_dump_option_;
   bool dump_spe_ = false;
   std::vector<std::string> dump_features_;
+  bool dump_binary_info_ = false;
 
   std::unique_ptr<RecordFileReader> record_file_reader_;
   std::unique_ptr<ETMDecoder> etm_decoder_;
@@ -255,9 +259,13 @@ bool DumpCommand::Run(const std::vector<std::string>& args) {
     return false;
   }
   if (IsNativeBranchProfile(record_filename_)) {
-    return DumpBranchListFile(record_filename_);
+    return DumpBranchListFile(record_filename_, dump_binary_info_);
   }
   if (IsPerfDataFile(record_filename_)) {
+    if (dump_binary_info_) {
+      LOG(ERROR) << "--dump-binary-info can only be used with native branch profile files.";
+      return false;
+    }
     record_file_reader_ = RecordFileReader::CreateInstance(record_filename_);
     if (record_file_reader_ == nullptr) {
       return false;
@@ -284,6 +292,7 @@ bool DumpCommand::ParseOptions(const std::vector<std::string>& args) {
       {"--dump-etm", {OptionValueType::STRING, OptionType::SINGLE}},
       {"--dump-spe", {OptionValueType::NONE, OptionType::SINGLE}},
       {"--dump-feature", {OptionValueType::STRING, OptionType::MULTIPLE}},
+      {"--dump-binary-info", {OptionValueType::NONE, OptionType::SINGLE}},
       {"-i", {OptionValueType::STRING, OptionType::SINGLE}},
       {"--symdir", {OptionValueType::STRING, OptionType::MULTIPLE}},
   };
@@ -298,8 +307,9 @@ bool DumpCommand::ParseOptions(const std::vector<std::string>& args) {
       return false;
     }
   }
-  dump_spe_ = options.PullValue("--dump-spe").has_value();
+  dump_spe_ = options.PullBoolValue("--dump-spe");
   dump_features_ = options.PullStringValues("--dump-feature");
+  dump_binary_info_ = options.PullBoolValue("--dump-binary-info");
   options.PullStringValue("-i", &record_filename_);
   for (const OptionValue& value : options.PullValues("--symdir")) {
     if (!Dso::AddSymbolDir(value.str_value)) {
