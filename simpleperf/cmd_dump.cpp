@@ -193,12 +193,12 @@ class ETMThreadTreeForDumpCmd : public ETMThreadTree {
   ThreadTree& thread_tree_;
 };
 
-class DumpRecordCommand : public Command {
+class DumpCommand : public Command {
  public:
-  DumpRecordCommand()
+  DumpCommand()
       : Command("dump", "dump perf record file",
                 // clang-format off
-"Usage: simpleperf dumprecord [options] [perf_record_file]\n"
+"Usage: simpleperf dump [options] [perf_record_file]\n"
 "    Dump different parts of a perf record file. Default file is perf.data.\n"
 "--dump-etm type1,type2,...   Dump etm data. A type is one of raw, packet and element.\n"
 "--dump-spe                   Dump SPE raw bytes and decoded trace packets.\n"
@@ -239,7 +239,7 @@ class DumpRecordCommand : public Command {
   std::vector<EventInfo> events_;
 };
 
-bool DumpRecordCommand::Run(const std::vector<std::string>& args) {
+bool DumpCommand::Run(const std::vector<std::string>& args) {
   if (!ParseOptions(args)) {
     return false;
   }
@@ -260,7 +260,7 @@ bool DumpRecordCommand::Run(const std::vector<std::string>& args) {
   return DumpFeatureSection();
 }
 
-bool DumpRecordCommand::ParseOptions(const std::vector<std::string>& args) {
+bool DumpCommand::ParseOptions(const std::vector<std::string>& args) {
   const OptionFormatMap option_formats = {
       {"--dump-etm", {OptionValueType::STRING, OptionType::SINGLE}},
       {"--dump-spe", {OptionValueType::NONE, OptionType::SINGLE}},
@@ -300,12 +300,11 @@ bool DumpRecordCommand::ParseOptions(const std::vector<std::string>& args) {
 
 static const std::string GetFeatureNameOrUnknown(int feature) {
   std::string name = GetFeatureName(feature);
-  return name.empty()
-             ? android::base::StrCat("unknown_feature(", std::to_string(feature), ")")
-             : name;
+  return name.empty() ? android::base::StrCat("unknown_feature(", std::to_string(feature), ")")
+                      : name;
 }
 
-void DumpRecordCommand::DumpFileHeader() {
+void DumpCommand::DumpFileHeader() {
   const FileHeader& header = record_file_reader_->FileHeader();
   std::print("magic: ");
   for (size_t i = 0; i < 8; ++i) {
@@ -336,7 +335,7 @@ void DumpRecordCommand::DumpFileHeader() {
   }
 }
 
-void DumpRecordCommand::DumpAttrSection() {
+void DumpCommand::DumpAttrSection() {
   const EventAttrIds& attrs = record_file_reader_->AttrSection();
   for (size_t i = 0; i < attrs.size(); ++i) {
     const auto& attr = attrs[i];
@@ -352,7 +351,7 @@ void DumpRecordCommand::DumpAttrSection() {
   }
 }
 
-bool DumpRecordCommand::DumpDataSection() {
+bool DumpCommand::DumpDataSection() {
   thread_tree_.ShowIpForUnknownSymbol();
   if (!record_file_reader_->LoadBuildIdAndFileFeatures(thread_tree_)) {
     return false;
@@ -362,7 +361,7 @@ bool DumpRecordCommand::DumpDataSection() {
   return record_file_reader_->ReadDataSection(record_callback);
 }
 
-bool DumpRecordCommand::ProcessRecord(Record* r) {
+bool DumpCommand::ProcessRecord(Record* r) {
   r->Dump();
   thread_tree_.Update(*r);
 
@@ -405,7 +404,7 @@ bool DumpRecordCommand::ProcessRecord(Record* r) {
   return res;
 }
 
-void DumpRecordCommand::ProcessSampleRecord(const SampleRecord& sr) {
+void DumpCommand::ProcessSampleRecord(const SampleRecord& sr) {
   bool in_kernel = sr.InKernel();
   if (sr.sample_type & PERF_SAMPLE_CALLCHAIN) {
     PrintIndented(1, "callchain:\n");
@@ -450,7 +449,7 @@ void DumpRecordCommand::ProcessSampleRecord(const SampleRecord& sr) {
   }
 }
 
-void DumpRecordCommand::ProcessCallChainRecord(const CallChainRecord& cr) {
+void DumpCommand::ProcessCallChainRecord(const CallChainRecord& cr) {
   PrintIndented(1, "callchain:\n");
   for (size_t i = 0; i < cr.ip_nr; ++i) {
     SymbolInfo s = GetSymbolInfo(cr.pid, cr.tid, cr.ips[i], false);
@@ -458,8 +457,8 @@ void DumpRecordCommand::ProcessCallChainRecord(const CallChainRecord& cr) {
   }
 }
 
-SymbolInfo DumpRecordCommand::GetSymbolInfo(uint32_t pid, uint32_t tid, uint64_t ip,
-                                            std::optional<bool> in_kernel) {
+SymbolInfo DumpCommand::GetSymbolInfo(uint32_t pid, uint32_t tid, uint64_t ip,
+                                      std::optional<bool> in_kernel) {
   ThreadEntry* thread = thread_tree_.FindThreadOrNew(pid, tid);
   const MapEntry* map;
   if (in_kernel.has_value()) {
@@ -472,7 +471,7 @@ SymbolInfo DumpRecordCommand::GetSymbolInfo(uint32_t pid, uint32_t tid, uint64_t
   return info;
 }
 
-bool DumpRecordCommand::DumpAuxData(const AuxRecord& aux) {
+bool DumpCommand::DumpAuxData(const AuxRecord& aux) {
   if (aux.data->aux_size > SIZE_MAX) {
     LOG(ERROR) << "invalid aux size";
     return false;
@@ -495,7 +494,7 @@ bool DumpRecordCommand::DumpAuxData(const AuxRecord& aux) {
   return true;
 }
 
-bool DumpRecordCommand::ProcessTracingData(const TracingDataRecord& r) {
+bool DumpCommand::ProcessTracingData(const TracingDataRecord& r) {
   auto tracing = Tracing::Create(std::vector<char>(r.data, r.data + r.data_size));
   if (!tracing) {
     return false;
@@ -525,7 +524,7 @@ bool DumpRecordCommand::ProcessTracingData(const TracingDataRecord& r) {
   return true;
 }
 
-bool DumpRecordCommand::DumpFeatureSection() {
+bool DumpCommand::DumpFeatureSection() {
   std::map<int, SectionDesc> section_map = record_file_reader_->FeatureSectionDescriptors();
   for (const auto& pair : section_map) {
     int feature = pair.first;
@@ -617,8 +616,8 @@ bool DumpRecordCommand::DumpFeatureSection() {
 
 }  // namespace
 
-void RegisterDumpRecordCommand() {
-  RegisterCommand("dump", [] { return std::unique_ptr<Command>(new DumpRecordCommand); });
+void RegisterDumpCommand() {
+  RegisterCommand("dump", [] { return std::unique_ptr<Command>(new DumpCommand); });
 }
 
 }  // namespace simpleperf
