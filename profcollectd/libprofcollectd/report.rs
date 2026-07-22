@@ -316,6 +316,8 @@ mod tests {
                 trace_dir: self.temp_dir.join("trace"),
                 profile_dir: self.profile_dir.clone(),
                 report_dir: self.report_dir.clone(),
+                app_trace_dir: self.temp_dir.join("app_trace"),
+                app_profile_dir: self.temp_dir.join("app_output"),
                 config_file: self.profile_dir.join("config.json"),
                 log_file: self.profile_dir.join("trace.log"),
                 is_ce: false,
