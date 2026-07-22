@@ -423,8 +423,10 @@ class BranchListProtoReader {
   size_t max_branches_per_message_ = 0;
 };
 
-bool DumpBranchListFile(std::string filename);
-void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent);
+bool IsNativeBranchProfile(const std::string& filename);
+bool DumpBranchListFile(const std::string& filename, bool binary_info_only = false);
+void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent,
+                              bool binary_info_only = false);
 
 // for testing
 std::string ETMBranchToProtoString(const std::vector<bool>& branch);

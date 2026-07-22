@@ -17,6 +17,9 @@
 #include "BranchListFile.h"
 
 #include <algorithm>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include <android-base/strings.h>
 #if defined(__ANDROID__)
@@ -31,7 +34,11 @@
 
 namespace simpleperf {
 
-static constexpr const char* ETM_BRANCH_LIST_PROTO_MAGIC = "simpleperf:EtmBranchList";
+static constexpr std::string_view ETM_BRANCH_LIST_PROTO_MAGIC = "simpleperf:EtmBranchList";
+// Two null terminators are included so the string view has size 28, matching
+// the 28-byte magic field in the file header, as shown in native_branch_profile.proto.
+static constexpr std::string_view NATIVE_BRANCH_PROFILE_PROTO_MAGIC{
+    "AndroidNativeBranchProfile\0\0", 28};
 
 std::string ETMBranchToProtoString(const std::vector<bool>& branch) {
   size_t bytes = (branch.size() + 7) / 8;
@@ -446,8 +453,6 @@ std::unique_ptr<BranchListProtoWriter> BranchListProtoWriter::CreateForString(
   return writer;
 }
 
-static constexpr const char* NATIVE_BRANCH_PROFILE_PROTO_MAGIC = "AndroidNativeBranchProfile";
-
 void BranchListProtoWriter::InitProfile(proto::NativeBranchProfile& profile, TraceSource source) {
   proto::NativeBranchProfile::TraceSource proto_source = proto::NativeBranchProfile::SOURCE_UNKNOWN;
   switch (source) {
@@ -650,9 +655,8 @@ bool BranchListProtoWriter::WriteHeader() {
   } else {
     output_str_->clear();
   }
-  char magic[28] = {0};
-  strcpy(magic, NATIVE_BRANCH_PROFILE_PROTO_MAGIC);
-  if (!WriteData(magic, sizeof(magic))) {
+  if (!WriteData(NATIVE_BRANCH_PROFILE_PROTO_MAGIC.data(),
+                 NATIVE_BRANCH_PROFILE_PROTO_MAGIC.size())) {
     return false;
   }
   uint32_t version = 1;
@@ -717,25 +721,21 @@ bool BranchListProtoReader::Read(NativeBranchProfile& profile) {
     return false;
   }
 
-  char magic28[28];
-  size_t bytes_to_read = std::min<size_t>(28, total_size);
-  if (!ReadData(magic28, bytes_to_read)) {
+  char magic_buffer[28];
+  size_t magic_size = static_cast<size_t>(std::min<uint64_t>(sizeof(magic_buffer), total_size));
+  if (!ReadData(magic_buffer, magic_size)) {
     return false;
   }
 
-  bool is_old_proto_format = false;
-
-  if (bytes_to_read >= 24 && memcmp(magic28, ETM_BRANCH_LIST_PROTO_MAGIC, 24) == 0) {
-    is_old_proto_format = true;
-  }
-
-  if (is_old_proto_format) {
+  std::string_view magic(magic_buffer, magic_size);
+  if (magic.starts_with(ETM_BRANCH_LIST_PROTO_MAGIC)) {
+    // Read old proto format.
     uint32_t version;
-    if (bytes_to_read < 28) {
+    if (magic_size < 28) {
       LOG(ERROR) << "missing version in " << input_filename_;
       return false;
     }
-    memcpy(&version, magic28 + 24, sizeof(version));
+    memcpy(&version, magic_buffer + 24, sizeof(version));
     if (version != 1) {
       LOG(ERROR) << "unsupported version " << version << " in " << input_filename_;
       return false;
@@ -757,14 +757,7 @@ bool BranchListProtoReader::Read(NativeBranchProfile& profile) {
     return result;
   }
 
-  // Treat new proto format as default.
-  if (bytes_to_read < 28) {
-    LOG(ERROR) << "file too small to be a valid branch list file";
-    return false;
-  }
-  char expected_magic[28] = {0};
-  strcpy(expected_magic, NATIVE_BRANCH_PROFILE_PROTO_MAGIC);
-  if (memcmp(magic28, expected_magic, 28) != 0) {
+  if (magic != NATIVE_BRANCH_PROFILE_PROTO_MAGIC) {
     LOG(ERROR) << "invalid magic in branch list file";
     return false;
   }
@@ -1162,17 +1155,29 @@ uint64_t BranchListProtoReader::GetTotalSize() {
   return input_str_.size();
 }
 
-bool DumpBranchListFile(std::string filename) {
+bool IsNativeBranchProfile(const std::string& filename) {
+  std::string mode = std::string("rb") + CLOSE_ON_EXEC_MODE;
+  std::unique_ptr<FILE, decltype(&fclose)> fp(fopen(filename.c_str(), mode.c_str()), fclose);
+  if (!fp) {
+    return false;
+  }
+  char magic[NATIVE_BRANCH_PROFILE_PROTO_MAGIC.size()] = {0};
+  size_t nread = fread(magic, 1, sizeof(magic), fp.get());
+  return std::string_view(magic, nread) == NATIVE_BRANCH_PROFILE_PROTO_MAGIC;
+}
+
+bool DumpBranchListFile(const std::string& filename, bool binary_info_only) {
   auto reader = BranchListProtoReader::CreateForFile(filename);
   NativeBranchProfile profile;
   if (!reader || !reader->Read(profile)) {
     return false;
   }
-  PrintNativeBranchProfile(profile, 0);
+  PrintNativeBranchProfile(profile, 0, binary_info_only);
   return true;
 }
 
-void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent) {
+void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent,
+                              bool binary_info_only) {
   const ETMBinaryMap& etm_data = profile.etm_data;
   const LBRData& lbr_data = profile.lbr_data;
 
@@ -1222,21 +1227,22 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
                         key.system_info.vendor_fingerprint);
         }
       }
-      PrintIndented(base_indent + 1, "binary[{}].addrs:\n", i);
-      size_t addr_id = 0;
-      for (const auto& [addr, branches] : binary.GetOrderedBranchMap()) {
-        PrintIndented(base_indent + 2, "addr[{}]: 0x{:x}\n", addr_id++, addr);
-        size_t branch_id = 0;
-        for (const auto& [branch, count] : branches) {
-          PrintIndented(base_indent + 3, "branch[{}].branch: {}\n", branch_id,
-                        BitsToString(branch));
-          PrintIndented(base_indent + 3, "branch[{}].count: {}\n", branch_id, count);
-          ++branch_id;
+      if (!binary_info_only) {
+        PrintIndented(base_indent + 1, "binary[{}].addrs:\n", i);
+        size_t addr_id = 0;
+        for (const auto& [addr, branches] : binary.GetOrderedBranchMap()) {
+          PrintIndented(base_indent + 2, "addr[{}]: 0x{:x}\n", addr_id++, addr);
+          size_t branch_id = 0;
+          for (const auto& [branch, count] : branches) {
+            PrintIndented(base_indent + 3, "branch[{}].branch: {}\n", branch_id,
+                          BitsToString(branch));
+            PrintIndented(base_indent + 3, "branch[{}].count: {}\n", branch_id++, count);
+          }
         }
       }
     }
   }
-  if (!lbr_data.samples.empty()) {
+  if (!binary_info_only && !lbr_data.samples.empty()) {
     PrintIndented(base_indent, "lbr_data:\n");
     for (size_t i = 0; i < lbr_data.samples.size(); ++i) {
       const auto& sample = lbr_data.samples[i];

@@ -213,7 +213,7 @@ class Command {
 void RegisterCommand(const std::string& cmd_name,
                      const std::function<std::unique_ptr<Command>(void)>& callback);
 void RegisterBootRecordCommand();
-void RegisterDumpRecordCommand();
+void RegisterDumpCommand();
 void RegisterHelpCommand();
 void RegisterInjectCommand();
 void RegisterListCommand();
