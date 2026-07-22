@@ -15,29 +15,55 @@
  */
 
 #include <errno.h>
+#include <inttypes.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdlib.h>
 
+#include <android/log.h>
 #include "profile-extras.h"
 
 extern "C" {
 
 static sighandler_t chained_signal_handler = SIG_ERR;
 
+// Declared weak to avoid a circular dependency between libprofile-clang-extras and
+// libasync_safe when building with coverage enabled (where libasync_safe depends
+// on this module).
+[[gnu::weak]] int async_safe_format_log(int priority, const char* tag, const char* fmt, ...)
+    __printflike(3, 4);
+
 #ifndef __CONTINUOUS_COVERAGE_MODE__
 int __llvm_profile_write_file(void);
 #endif  // __CONTINUOUS_COVERAGE_MODE__
 
-static void llvm_signal_handler(__unused int signum) {
+static void llvm_signal_handler([[maybe_unused]] int signum) {
+  // In case of racing signals, just have _some_ unique ID to print so logs can be untangled.
+  // Address of a stack variable should work.
+  uintptr_t id = reinterpret_cast<uintptr_t>(&signum);
+  if (async_safe_format_log) {
+    async_safe_format_log(ANDROID_LOG_INFO, "llvm_coverage",
+                          "Beginning write of llvm coverage (#%" PRIuPTR ")...", id);
+  }
+
   // TODO(pirama) Only disable __llvm_profile_write_file call to begin with.
   // After continuous mode is stable, stop registering the signal handler.
 #ifndef __CONTINUOUS_COVERAGE_MODE__
   __llvm_profile_write_file();
+  if (async_safe_format_log) {
+    async_safe_format_log(ANDROID_LOG_INFO, "llvm_coverage",
+                          "Write of llvm coverage (#%" PRIuPTR ") finished!", id);
+  }
 #endif  // __CONTINUOUS_COVERAGE_MODE__
 
   if (chained_signal_handler != SIG_ERR && chained_signal_handler != SIG_IGN &&
       chained_signal_handler != SIG_DFL) {
     (chained_signal_handler)(signum);
+  }
+
+  if (async_safe_format_log) {
+    async_safe_format_log(ANDROID_LOG_INFO, "llvm_coverage",
+                          "Exiting llvm coverage handler (#%" PRIuPTR ")", id);
   }
 }
 
@@ -49,7 +75,7 @@ static void llvm_signal_handler(__unused int signum) {
 // We want this initializer to run during load time.  In addition to marking
 // this function as a constructor, we link this library with `--whole-archive`
 // to force this function to be included in the output.
-static __attribute__((constructor)) int init_profile_extras(void) {
+[[gnu::constructor]] static int init_profile_extras(void) {
   if (chained_signal_handler != SIG_ERR) {
     return -1;
   }
