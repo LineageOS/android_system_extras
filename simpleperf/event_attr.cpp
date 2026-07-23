@@ -85,6 +85,8 @@ perf_event_attr CreateDefaultPerfEventAttr(const EventType& event_type) {
   attr.config = event_type.config;
   attr.config1 = event_type.config1;
   attr.config2 = event_type.config2;
+  attr.config3 = event_type.config3;
+  attr.config4 = event_type.config4;
   attr.disabled = 0;
   // Changing read_format affects the layout of the data read from perf_event_file, namely
   // PerfCounter in event_fd.h.
@@ -153,6 +155,7 @@ void DumpPerfEventAttr(const perf_event_attr& attr, size_t indent) {
   PrintIndented(indent + 1, "aux_sample_size {}\n", attr.aux_sample_size);
   PrintIndented(indent + 1, "sig_data 0x{:x}\n", attr.sig_data);
   PrintIndented(indent + 1, "config3 0x{:x}\n", attr.config3);
+  PrintIndented(indent + 1, "config4 0x{:x}\n", attr.config4);
 }
 
 bool GetCommonEventIdPositionsForAttrs(const EventAttrIds& attrs,
@@ -246,15 +249,15 @@ bool IsCpuSupported(const perf_event_attr& attr) {
 std::string GetEventNameByAttr(const perf_event_attr& attr) {
   std::string name = "unknown";
   auto callback = [&](const EventType& event_type) {
-    // An event type uses both type and config value to define itself. But etm/spe event types
-    // only use type value (whose config value is used to set etm/spe options).
-    if (event_type.type == attr.type &&
-        (event_type.config == attr.config || event_type.IsEtmEvent() || event_type.IsSpeEvent())) {
+    if (event_type.MatchAttr(attr)) {
       name = event_type.name;
-      if (attr.exclude_user && !attr.exclude_kernel) {
-        name += ":k";
-      } else if (attr.exclude_kernel && !attr.exclude_user) {
-        name += ":u";
+      std::string modifier = GetEventModifier(attr);
+      if (!modifier.empty()) {
+        if (event_type.IsPmuEvent()) {
+          name += modifier;
+        } else {
+          name += ":" + modifier;
+        }
       }
       return false;
     }
