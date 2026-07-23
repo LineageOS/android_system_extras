@@ -198,7 +198,7 @@ const std::vector<std::string> GetAllCommandNames() {
 }
 
 void RegisterAllCommands() {
-  RegisterDumpRecordCommand();
+  RegisterDumpCommand();
   RegisterHelpCommand();
   RegisterInjectCommand();
   RegisterKmemCommand();

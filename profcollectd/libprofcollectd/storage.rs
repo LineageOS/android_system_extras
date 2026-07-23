@@ -32,15 +32,17 @@ where
 {
     match read_dir(path) {
         Ok(entries) => {
-            entries.filter_map(|e| e.ok()).filter(|e| e.path().is_file() && predicate(e)).for_each(
-                |e| {
+            entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false) && predicate(e))
+                .for_each(|e| {
                     let file_path = e.path();
                     if let Err(err) = remove_file(&file_path) {
                         log::warn!("Failed to remove file {}: {:?}", file_path.display(), err);
                     }
-                },
-            );
+                });
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
             log::warn!("Failed to read directory {}: {:?}", path.display(), err);
         }
@@ -76,7 +78,13 @@ pub fn clear_all_data() {
         if !ce_paths.check_available() {
             continue;
         }
-        for dir in [&ce_paths.trace_dir, &ce_paths.profile_dir, &ce_paths.report_dir] {
+        for dir in [
+            &ce_paths.trace_dir,
+            &ce_paths.profile_dir,
+            &ce_paths.report_dir,
+            &ce_paths.app_trace_dir,
+            &ce_paths.app_profile_dir,
+        ] {
             remove_files_in_dir(dir, |_| true);
         }
     }
@@ -88,7 +96,13 @@ pub fn cleanup_old_user_data(paths: &ProfcollectPaths) {
             SystemTime::now().duration_since(ts).is_ok_and(|d| d.as_secs() > REPORT_RETENTION_SECS)
         })
     };
-    for dir in [&paths.trace_dir, &paths.profile_dir, &paths.report_dir] {
+    for dir in [
+        &paths.trace_dir,
+        &paths.profile_dir,
+        &paths.report_dir,
+        &paths.app_trace_dir,
+        &paths.app_profile_dir,
+    ] {
         remove_files_in_dir(dir, |e| {
             e.path() != paths.config_file && e.path() != paths.log_file && is_expired(e)
         });
@@ -107,6 +121,8 @@ pub struct ProfcollectPaths {
     pub trace_dir: PathBuf,
     pub profile_dir: PathBuf,
     pub report_dir: PathBuf,
+    pub app_trace_dir: PathBuf,
+    pub app_profile_dir: PathBuf,
     // Configuration file, always stored in legacy DE storage.
     pub config_file: PathBuf,
     // Log file, always stored in legacy DE storage.
@@ -122,6 +138,8 @@ impl ProfcollectPaths {
             trace_dir: base_path.join("trace"),
             profile_dir: base_path.join("output"),
             report_dir: base_path.join("report"),
+            app_trace_dir: base_path.join("app_trace"),
+            app_profile_dir: base_path.join("app_output"),
             config_file: PathBuf::from("/data/misc/profcollectd/output/config.json"),
             log_file: PathBuf::from("/data/misc/profcollectd/output/trace.log"),
             is_ce,
@@ -182,25 +200,31 @@ impl ProfcollectPaths {
         };
 
         ensure_dir(&self.trace_dir, TRACE_DIR_MODE)?;
-        for dir in [&self.profile_dir, &self.report_dir] {
+        ensure_dir(&self.app_trace_dir, TRACE_DIR_MODE)?;
+        for dir in [&self.profile_dir, &self.report_dir, &self.app_profile_dir] {
             ensure_dir(dir, PROFILE_REPORT_DIR_MODE)?;
         }
         Ok(())
     }
 }
 
-/// Run if space usage is under limit.
-pub fn check_space_limit(path: &Path, config: &Config) -> Result<bool> {
+/// Run if trace space usage across system and app trace directories is under limit.
+pub fn check_space_limit(paths: &ProfcollectPaths, config: &Config) -> Result<bool> {
     // Returns the size of a directory, non-recursive.
-    let dir_size = |path| -> Result<u64> {
-        fs::read_dir(path)?.try_fold(0, |acc, file| {
-            let metadata = file?.metadata()?;
-            let size = if metadata.is_file() { metadata.len() } else { 0 };
-            Ok(acc + size)
-        })
+    let dir_size = |path: &Path| -> Result<u64> {
+        match fs::read_dir(path) {
+            Ok(mut entries) => entries.try_fold(0, |acc, file| {
+                let metadata = file?.metadata()?;
+                let size = if metadata.is_file() { metadata.len() } else { 0 };
+                Ok(acc + size)
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(err) => Err(err.into()),
+        }
     };
 
-    if dir_size(path)? > config.max_trace_limit_mb * 1024 * 1024 {
+    let total_size = dir_size(&paths.trace_dir)? + dir_size(&paths.app_trace_dir)?;
+    if total_size > config.max_trace_limit_mb * 1024 * 1024 {
         log::error!("trace storage exhausted.");
         return Ok(false);
     }
