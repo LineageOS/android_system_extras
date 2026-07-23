@@ -361,6 +361,13 @@ class MockBinaryKeyBuilder : public BinaryKeyBuilder {
     BinaryKeyBuilder::ReadBuildIdFromFile(dso, build_id);
   }
 
+  uint64_t GetApexVersionCode(const std::string& module_name) const override {
+    if (module_name == "com.android.runtime") {
+      return 340000000;
+    }
+    return BinaryKeyBuilder::GetApexVersionCode(module_name);
+  }
+
  private:
   mutable std::vector<std::string> build_id_queried_paths_;
 };
@@ -408,4 +415,17 @@ TEST(BranchListFile, binary_key_builder_fingerprints) {
   EXPECT_EQ(apex_key.build_id, BuildId("0123456789abcdef0123456789abcdef"));
   ASSERT_EQ(builder.GetBuildIdQueriedPaths().size(), 1u);
   EXPECT_EQ(builder.GetBuildIdQueriedPaths()[0], "/apex/com.android.runtime/bin/linker64");
+}
+
+TEST(BranchListFile, binary_key_builder_version_code) {
+  MockBinaryKeyBuilder builder;
+  builder.SetReadVersionCode(true);
+
+  std::unique_ptr<Dso> apex_dso =
+      Dso::CreateDso(DSO_ELF_FILE, "/apex/com.android.runtime/bin/linker64");
+  ASSERT_TRUE(apex_dso);
+  BinaryKey apex_key = builder.Build(apex_dso.get());
+  EXPECT_EQ(apex_key.type, BinaryType::SYSTEM);
+  EXPECT_EQ(apex_key.system_info.apex_info.module_name, "com.android.runtime");
+  EXPECT_EQ(apex_key.system_info.apex_info.version_code, 340000000u);
 }

@@ -538,3 +538,8 @@ TEST(cmd_inject, allow_missing_expected_build_id_in_branch_list) {
             std::string::npos);
   ASSERT_NE(autofdo_data.find("// /data/local/tmp/etm_test_loop\n"), std::string::npos);
 }
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, add_version_code_option) {
+  ASSERT_TRUE(RunInjectCmd({"--output", "branch-list", "--add-version-code"}, nullptr));
+}

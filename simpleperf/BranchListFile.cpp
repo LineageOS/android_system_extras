@@ -21,6 +21,8 @@
 #include <string_view>
 #include <vector>
 
+#include <android-base/file.h>
+#include <android-base/parseint.h>
 #include <android-base/strings.h>
 #if defined(__ANDROID__)
 #include <android-base/properties.h>
@@ -29,6 +31,7 @@
 #include "ZstdUtil.h"
 #include "system/extras/simpleperf/branch_list.pb.h"
 #include "system/extras/simpleperf/native_branch_profile.pb.h"
+#include "utils/app_utils.h"
 #include "utils/file_io_utils.h"
 #include "utils/string_utils.h"
 
@@ -361,6 +364,30 @@ NativeBranchProfile NativeBranchProfile::FromLBRData(LBRData&& lbr_data, AddrTyp
   return profile;
 }
 
+std::string BinaryKeyBuilder::GetApexModuleNameFromApexPath(std::string_view path) const {
+  if (!BinaryKey::IsApexBinary(path)) {
+    return "";
+  }
+  std::string_view sub = path.substr(strlen(BinaryKey::kApexPathPrefix));
+  size_t slash_pos = sub.find('/');
+  if (slash_pos != std::string_view::npos) {
+    return std::string(sub.substr(0, slash_pos));
+  }
+  return std::string(sub);
+}
+
+uint64_t BinaryKeyBuilder::GetApexVersionCode(const std::string& module_name) const {
+  if (!apex_version_map_.has_value()) {
+#if defined(__ANDROID__)
+    apex_version_map_ = GetActiveApexModuleMap();
+#else
+    apex_version_map_ = std::unordered_map<std::string, uint64_t>();
+#endif
+  }
+  auto it = apex_version_map_->find(module_name);
+  return (it != apex_version_map_->end()) ? it->second : 0;
+}
+
 std::string BinaryKeyBuilder::GetSystemProperty(const std::string& key) const {
 #if defined(__ANDROID__)
   return android::base::GetProperty(key, "");
@@ -417,6 +444,13 @@ BinaryKey BinaryKeyBuilder::BuildSystemKey(Dso* dso) const {
   }
   key.system_info.system_fingerprint = *system_fingerprint_;
   key.system_info.vendor_fingerprint = *vendor_fingerprint_;
+  if (read_version_code_ && BinaryKey::IsApexBinary(dso->Path())) {
+    std::string module_name = GetApexModuleNameFromApexPath(dso->Path());
+    if (!module_name.empty()) {
+      key.system_info.apex_info.module_name = module_name;
+      key.system_info.apex_info.version_code = GetApexVersionCode(module_name);
+    }
+  }
   return key;
 }
 
