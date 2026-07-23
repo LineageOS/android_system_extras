@@ -385,19 +385,23 @@ bool EventSelectionSet::AddEventGroup(const std::vector<std::string>& event_name
       return false;
     }
     auto& event_type = selection.event_type_modifier.event_type;
-    if (event_type.IsEtmEvent()) {
-      has_aux_trace_etm_ = true;
-    }
-    if (first_in_group) {
-      if (event_type.IsPmuEvent() || event_type.IsSpeEvent()) {
+    if (event_type.IsEtmEvent() || event_type.IsSpeEvent()) {
+      if (HasAuxTrace()) {
+        LOG(ERROR) << "Only one aux trace event is supported";
+        return false;
+      }
+      if (event_type.IsEtmEvent()) {
+        has_aux_trace_etm_ = true;
+      } else {
+        has_aux_trace_spe_ = true;
+        selection.allowed_cpus = event_type.GetPmuCpumask();
+        SPERecorder::GetInstance().ReadSpeMidrInfo(selection.allowed_cpus);
+      }
+    } else {
+      has_sample_event_ = true;
+      if (event_type.IsPmuEvent()) {
         selection.allowed_cpus = event_type.GetPmuCpumask();
       }
-    }
-    if (IsSpeEventName(event_name)) {
-      has_aux_trace_spe_ = true;
-      SPERecorder::GetInstance().ReadSpeMidrInfo(selection.allowed_cpus);
-    } else if (!event_type.IsEtmEvent()) {
-      has_sample_event_ = true;
     }
     first_event = false;
     first_in_group = false;

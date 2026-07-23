@@ -421,9 +421,7 @@ class ListCommand : public Command {
                } }},
             {"arm_spe",
              { "Arm Statistical Profiling Extension events",
-               [](const EventType& e) {
-                 return e.type == SPERecorder::GetInstance().GetSPEEventType();
-               } }},
+               [](const EventType& e) { return e.IsSpeEvent(); } }},
 #endif
             {"pmu",
              {"pmu events",

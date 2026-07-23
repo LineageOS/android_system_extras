@@ -112,6 +112,8 @@ class PMUTypeFinder : public EventTypeFinder {
  private:
   std::optional<EventTypeConfig> MakeEventConfig(const std::string& event_str,
                                                  const std::vector<EventFormat>& formats);
+  void AddSpePmuAliasEventTypes(uint32_t spe_type);
+  std::string GetSysfsPmuName(const std::string& pmu_name) const;
 
   std::filesystem::path sysfs_path_;
   std::unordered_map<std::string, uint32_t> pmu_type_ids_;

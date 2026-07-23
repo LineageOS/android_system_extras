@@ -1038,7 +1038,6 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
                                  ProbeEvents& probe_events) {
   OptionValueMap options;
   std::vector<std::pair<OptionName, OptionValue>> ordered_options;
-  bool spe_event_present = false;
 
   if (!PreprocessOptions(args, GetRecordCmdOptionFormats(), &options, &ordered_options,
                          non_option_args)) {
@@ -1395,17 +1394,6 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
         if (!probe_events.CreateProbeEventIfNotExist(event_type)) {
           return false;
         }
-#if defined(__aarch64__)
-        if (IsSpeEventName(event_type)) {
-          if (spe_event_present) {
-            LOG(ERROR) << "Only one SPE device can be used for record command!";
-            return false;
-          }
-          spe_event_present = true;
-          SPERecorder& recorder = SPERecorder::GetInstance();
-          event_type = recorder.ParseSpeTypes(event_type);
-        }
-#endif
         if (!event_selection_set_.AddEventType(event_type, check_event_type)) {
           return false;
         }

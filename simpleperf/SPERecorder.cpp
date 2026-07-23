@@ -40,6 +40,7 @@ SPERecorder& SPERecorder::GetInstance() {
 }
 
 void SPERecorder::ReadSpeMidrInfo(const std::vector<int>& cpus) {
+  spe_midr_info_.clear();
   std::vector<int> online_cpus = GetOnlineCpus();
   for (auto cpu : online_cpus) {
     uint64_t midr_val = 0;
@@ -55,48 +56,6 @@ void SPERecorder::ReadSpeMidrInfo(const std::vector<int>& cpus) {
     }
     spe_midr_info_.push_back({cpu, spe_enabled, midr_val});
   }
-}
-
-std::string SPERecorder::ParseSpeTypes(const std::string& name) {
-  size_t slash_pos = name.find('/');
-  if (slash_pos == std::string::npos) {
-    if (name == kSPEEventName) {
-      return kSPEDefaultDeviceName;
-    }
-    return name;
-  }
-  std::string spe_device = name.substr(0, slash_pos);
-  std::string config_string = name.substr(slash_pos + 1);
-  size_t slash_pos2 = config_string.find('/');
-  if ((slash_pos2 == std::string::npos) || (slash_pos2 != (config_string.size() - 1))) {
-    LOG(ERROR) << "Invalid SPE input format, config parameters should be closed with a \"/\"";
-    return name;
-  }
-  config_string.pop_back();  // remove '/' from the end
-  std::stringstream config_stream(config_string);
-  std::string config;
-  while (std::getline(config_stream, config, ',')) {
-    if (config.size() == 0) {
-      continue;
-    }
-    size_t eq_pos = config.find('=');
-    if (eq_pos == std::string::npos) {
-      LOG(ERROR) << "Invalid config, missing '=<value>' : " << config;
-      return name;
-    }
-    std::string config_name = config.substr(0, eq_pos);
-    std::string value_as_str = config.substr(eq_pos + 1);
-    uint64_t val = 0;
-    if (android::base::ParseUint(android::base::Trim(value_as_str), &val)) {
-      spe_config_.insert({config_name, val});
-    } else {
-      LOG(ERROR) << "Invalid config value, config: " << config << " value: " << value_as_str;
-    }
-  }
-  if (spe_device == kSPEEventName) {
-    spe_device = kSPEDefaultDeviceName;
-  }
-  return spe_device;
 }
 
 AuxTraceInfoRecord SPERecorder::CreateAuxTraceInfoRecord() {
@@ -147,16 +106,6 @@ uint64_t SPERecorder::GetMinInterval() {
                << kSPEDefaultDeviceName << "/caps/min_interval";
   }
   return cap_min_ival;
-}
-
-bool SPERecorder::FindSpeConfig(const std::string& name, uint64_t* ret_val) {
-  auto it = spe_config_.find(name);
-  if (it != spe_config_.end()) {
-    *ret_val = it->second;
-    return true;
-  } else {
-    return false;
-  }
 }
 
 }  // namespace simpleperf
