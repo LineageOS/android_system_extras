@@ -30,8 +30,12 @@
 
 namespace simpleperf {
 
+inline const std::string kETMEventName = "cs-etm";
+inline const std::string kETMDefaultDeviceName = "cs_etm";
+
 static inline bool IsEtmEventName(const std::string& name) {
-  return name.find("cs-etm") != std::string::npos;
+  return android::base::StartsWith(name, kETMEventName) ||
+         android::base::StartsWith(name, kETMDefaultDeviceName);
 }
 
 inline const std::string kSPEEventName = "arm_spe";

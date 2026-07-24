@@ -61,7 +61,6 @@ class ETMRecorder {
 
   // If not found, return -1.
   int GetEtmEventType();
-  void BuildEventTypes(std::set<EventType>& event_types);
   bool IsETMDriverAvailable();
   // If need_etr is true, then return true only if ETR is ready.
   // Otherwise, return true if either ETR or TRBE is ready.

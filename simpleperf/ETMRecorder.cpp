@@ -106,21 +106,6 @@ int ETMRecorder::GetEtmEventType() {
   return event_type_;
 }
 
-void ETMRecorder::BuildEventTypes(std::set<EventType>& event_types) {
-  int etm_event_type = GetEtmEventType();
-  if (etm_event_type == -1) {
-    return;
-  }
-  event_types.emplace("cs-etm", etm_event_type, 0, 0, 0, 0, 0, "Coresight ETM instruction tracing",
-                      "arm");
-  if (CheckSinkSupport() && !etr_sink_configs_.empty()) {
-    for (const auto& sink_name : std::views::keys(etr_sink_configs_)) {
-      event_types.emplace("cs-etm/@" + sink_name + "/", etm_event_type, 0, 0, 0, 0, 0,
-                          "Coresight ETM instruction tracing (via " + sink_name + ")", "arm");
-    }
-  }
-}
-
 bool ETMRecorder::IsETMDriverAvailable() {
   return IsDir(ETM_DIR);
 }

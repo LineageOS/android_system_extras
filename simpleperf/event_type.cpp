@@ -25,9 +25,6 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/strings.h>
-
-#include "ETMRecorder.h"
 #include "environment.h"
 #include "event_attr.h"
 #include "event_selection_set.h"
@@ -246,26 +243,49 @@ std::string PMUTypeFinder::GetSysfsPmuName(const std::string& pmu_name) const {
   if (pmu_name == kSPEEventName) {
     return kSPEDefaultDeviceName;
   }
+  if (pmu_name == kETMEventName) {
+    return kETMDefaultDeviceName;
+  }
   return pmu_name;
 }
 
-void PMUTypeFinder::AddSpePmuAliasEventTypes(uint32_t spe_type) {
-  pmu_type_ids_[kSPEEventName] = spe_type;
-  auto res = types_.emplace(kSPEDefaultDeviceName, spe_type, 0, 0, 0, 0, 0,
-                            "ARM Statistical Profiling Extension", "arm64");
-  // Add alias SPE events under `arm_spe` both with and without configs (e.g. arm_spe and
-  // arm_spe/...). Note: types_ is sorted lexicographically by name. Since "arm_spe" precedes
-  // "arm_spe_0", newly inserted alias entries are placed before res.first, making it safe to insert
-  // into types_ while iterating forward from res.first.
+void PMUTypeFinder::AddPmuAliasEventTypes(const std::string& alias_name,
+                                          const std::string& default_device_name, uint32_t type_id,
+                                          const std::string& description,
+                                          const std::string& limited_arch) {
+  pmu_type_ids_[alias_name] = type_id;
+  auto res = types_.emplace(default_device_name, type_id, 0, 0, 0, 0, 0, description, limited_arch);
+  // Add alias PMU events under `alias_name` (e.g. "arm_spe" or "cs-etm") both with and without
+  // configs. Note: types_ is sorted lexicographically by name. Since alias_name ("arm_spe" or
+  // "cs-etm") precedes default_device_name ("arm_spe_0" or "cs_etm"), newly inserted alias entries
+  // are placed before res.first, making it safe to insert into types_ while iterating forward from
+  // res.first.
   for (auto it = res.first;
-       it != types_.end() && android::base::StartsWith(it->name, kSPEDefaultDeviceName); ++it) {
-    std::string alias_name = kSPEEventName + it->name.substr(kSPEDefaultDeviceName.size());
-    std::string description = it->description;
-    if (alias_name == kSPEEventName) {
-      description += " (alias to " + kSPEDefaultDeviceName + ")";
+       it != types_.end() && android::base::StartsWith(it->name, default_device_name); ++it) {
+    std::string name = alias_name + it->name.substr(default_device_name.size());
+    std::string desc = it->description;
+    if (name == alias_name) {
+      desc += " (alias to " + default_device_name + ")";
     }
-    types_.emplace(std::move(alias_name), it->type, it->config, it->config1, it->config2,
-                   it->config3, it->config4, std::move(description), it->limited_arch);
+    types_.emplace(std::move(name), it->type, it->config, it->config1, it->config2, it->config3,
+                   it->config4, std::move(desc), it->limited_arch);
+  }
+}
+
+void PMUTypeFinder::AddSpePmuAliasEventTypes(uint32_t spe_type) {
+  AddPmuAliasEventTypes(kSPEEventName, kSPEDefaultDeviceName, spe_type,
+                        "ARM Statistical Profiling Extension", "arm64");
+}
+
+void PMUTypeFinder::AddEtmPmuAliasEventTypes(uint32_t etm_type) {
+  AddPmuAliasEventTypes(kETMEventName, kETMDefaultDeviceName, etm_type,
+                        "Coresight ETM instruction tracing", "arm");
+  std::filesystem::path sinks_dir = sysfs_path_ / kETMDefaultDeviceName / "sinks";
+  for (const auto& sink_name : GetEntriesInDir(sinks_dir.string())) {
+    if (sink_name.find("etr") != std::string::npos) {
+      types_.emplace("cs-etm/@" + sink_name + "/", etm_type, 0, 0, 0, 0, 0,
+                     "Coresight ETM instruction tracing (via " + sink_name + ")", "arm");
+    }
   }
 }
 
@@ -312,6 +332,9 @@ void PMUTypeFinder::LoadTypes() {
   if (auto it = pmu_type_ids_.find(kSPEDefaultDeviceName); it != pmu_type_ids_.end()) {
     AddSpePmuAliasEventTypes(it->second);
   }
+  if (auto it = pmu_type_ids_.find(kETMDefaultDeviceName); it != pmu_type_ids_.end()) {
+    AddEtmPmuAliasEventTypes(it->second);
+  }
 }
 
 std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
@@ -352,18 +375,6 @@ std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
   return event_config;
 }
 
-class ETMTypeFinder : public EventTypeFinder {
- public:
-  ETMTypeFinder() : EventTypeFinder(EventFinderType::ETM) {}
-
- protected:
-  void LoadTypes() override {
-#if defined(__linux__)
-    ETMRecorder::GetInstance().BuildEventTypes(types_);
-#endif
-  }
-};
-
 class RawTypeFinder : public EventTypeFinder {
  public:
   RawTypeFinder() : EventTypeFinder(EventFinderType::RAW) {}
@@ -393,7 +404,6 @@ EventTypeManager::EventTypeManager() {
   type_finders_.emplace_back(new BuiltinTypeFinder());
   type_finders_.emplace_back(new TracepointSystemFinder());
   type_finders_.emplace_back(new PMUTypeFinder());
-  type_finders_.emplace_back(new ETMTypeFinder());
   type_finders_.emplace_back(new RawTypeFinder());
 }
 

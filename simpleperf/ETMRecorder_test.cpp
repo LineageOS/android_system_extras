@@ -31,14 +31,9 @@ TEST(ETMRecorder, etr_sinks) {
     return;
   }
 
-  std::set<EventType> event_types;
-  recorder.BuildEventTypes(event_types);
-  auto get_event_type = [&](const std::string event_name) -> const EventType& {
-    auto it =
-        std::find_if(event_types.begin(), event_types.end(),
-                     [&](const EventType& event_type) { return event_type.name == event_name; });
-    CHECK(it != event_types.end());
-    return *it;
+  int etm_event_type = recorder.GetEtmEventType();
+  auto get_event_type = [&](const std::string event_name) -> EventType {
+    return EventType(event_name, etm_event_type, 0, 0, 0, 0, 0, "", "");
   };
 
   // Record with TRBE sink.
