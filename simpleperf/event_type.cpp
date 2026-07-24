@@ -25,6 +25,7 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
+#include <android-base/strings.h>
 #include "environment.h"
 #include "event_attr.h"
 #include "event_selection_set.h"
@@ -239,7 +240,7 @@ const EventType* PMUTypeFinder::FindType(const std::string& name) {
   return &*res.first;
 }
 
-std::string PMUTypeFinder::GetSysfsPmuName(const std::string& pmu_name) const {
+std::string_view PMUTypeFinder::GetSysfsPmuName(std::string_view pmu_name) const {
   if (pmu_name == kSPEEventName) {
     return kSPEDefaultDeviceName;
   }
@@ -249,11 +250,11 @@ std::string PMUTypeFinder::GetSysfsPmuName(const std::string& pmu_name) const {
   return pmu_name;
 }
 
-void PMUTypeFinder::AddPmuAliasEventTypes(const std::string& alias_name,
-                                          const std::string& default_device_name, uint32_t type_id,
-                                          const std::string& description,
-                                          const std::string& limited_arch) {
-  pmu_type_ids_[alias_name] = type_id;
+void PMUTypeFinder::AddPmuAliasEventTypes(std::string_view alias_name,
+                                          std::string_view default_device_name, uint32_t type_id,
+                                          std::string_view description,
+                                          std::string_view limited_arch) {
+  pmu_type_ids_[std::string(alias_name)] = type_id;
   auto res = types_.emplace(default_device_name, type_id, 0, 0, 0, 0, 0, description, limited_arch);
   // Add alias PMU events under `alias_name` (e.g. "arm_spe" or "cs-etm") both with and without
   // configs. Note: types_ is sorted lexicographically by name. Since alias_name ("arm_spe" or
@@ -262,10 +263,10 @@ void PMUTypeFinder::AddPmuAliasEventTypes(const std::string& alias_name,
   // res.first.
   for (auto it = res.first;
        it != types_.end() && android::base::StartsWith(it->name, default_device_name); ++it) {
-    std::string name = alias_name + it->name.substr(default_device_name.size());
+    std::string name = std::string(alias_name) + it->name.substr(default_device_name.size());
     std::string desc = it->description;
     if (name == alias_name) {
-      desc += " (alias to " + default_device_name + ")";
+      std::format_to(std::back_inserter(desc), " (alias to {})", default_device_name);
     }
     types_.emplace(std::move(name), it->type, it->config, it->config1, it->config2, it->config3,
                    it->config4, std::move(desc), it->limited_arch);
@@ -329,10 +330,10 @@ void PMUTypeFinder::LoadTypes() {
       }
     }
   }
-  if (auto it = pmu_type_ids_.find(kSPEDefaultDeviceName); it != pmu_type_ids_.end()) {
+  if (auto it = pmu_type_ids_.find(std::string(kSPEDefaultDeviceName)); it != pmu_type_ids_.end()) {
     AddSpePmuAliasEventTypes(it->second);
   }
-  if (auto it = pmu_type_ids_.find(kETMDefaultDeviceName); it != pmu_type_ids_.end()) {
+  if (auto it = pmu_type_ids_.find(std::string(kETMDefaultDeviceName)); it != pmu_type_ids_.end()) {
     AddEtmPmuAliasEventTypes(it->second);
   }
 }
@@ -635,6 +636,31 @@ const EventType* FindEventTypeByName(const std::string& name, bool report_error)
                << "', try `simpleperf list` to list all possible event type names";
   }
   return nullptr;
+}
+
+std::pair<std::string_view, std::string_view> ExtractModifier(std::string_view event_type_str) {
+  constexpr std::string_view modifier_characters = "ukhGHp";
+
+  size_t colon_pos = event_type_str.rfind(':');
+  if (colon_pos != std::string_view::npos && colon_pos < event_type_str.size() - 1) {
+    std::string_view mod = event_type_str.substr(colon_pos + 1);
+    if (!mod.empty() && mod.find_first_not_of(modifier_characters) == std::string_view::npos) {
+      return {event_type_str.substr(0, colon_pos), mod};
+    }
+  }
+
+  size_t slash_pos = event_type_str.rfind('/');
+  // slash_pos > event_type_str.find('/') ensures at least two slashes are present
+  // (e.g. "pmu/event/u"), distinguishing PMU event syntax from single-slash paths.
+  if (slash_pos != std::string_view::npos && slash_pos < event_type_str.size() - 1 &&
+      slash_pos > event_type_str.find('/')) {
+    std::string_view mod = event_type_str.substr(slash_pos + 1);
+    if (!mod.empty() && mod.find_first_not_of(modifier_characters) == std::string_view::npos) {
+      return {event_type_str.substr(0, slash_pos + 1), mod};
+    }
+  }
+
+  return {event_type_str, ""};
 }
 
 std::unique_ptr<EventTypeAndModifier> ParseEventType(const std::string& event_type_str) {

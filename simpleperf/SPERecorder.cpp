@@ -15,6 +15,8 @@
  */
 
 #include <stdio.h>
+#include <filesystem>
+#include <format>
 
 #include <string>
 
@@ -27,12 +29,11 @@
 
 #include "SPERecorder.h"
 #include "environment.h"
-#include "utils/file_io_utils.h"
 
 namespace simpleperf {
 
-static const std::string DEVICES_DIR = "/sys/bus/event_source/devices/";
-static const uint64_t ARM_SPE_HEADER_VERSION = 1;
+constexpr std::string_view DEVICES_DIR = "/sys/bus/event_source/devices/";
+constexpr uint64_t ARM_SPE_HEADER_VERSION = 1;
 
 SPERecorder& SPERecorder::GetInstance() {
   static SPERecorder spe;
@@ -46,9 +47,9 @@ void SPERecorder::ReadSpeMidrInfo(const std::vector<int>& cpus) {
     uint64_t midr_val = 0;
     std::string s;
     bool spe_enabled = std::find(cpus.begin(), cpus.end(), cpu) != cpus.end();
-    const std::string midr_path =
-        android::base::StrCat("/sys/devices/system/cpu/cpu", std::to_string(cpu),
-                              "/regs/identification/midr_el1");
+    const std::filesystem::path midr_path = std::filesystem::path("/sys/devices/system/cpu") /
+                                            std::format("cpu{}", cpu) /
+                                            "regs/identification/midr_el1";
     if (!android::base::ReadFileToString(midr_path, &s) ||
         !android::base::ParseUint(android::base::Trim(s), &midr_val)) {
       LOG(ERROR) << "SPE: CPU " << cpu << " MIDR path file read error; file path: " << midr_path;
@@ -58,13 +59,13 @@ void SPERecorder::ReadSpeMidrInfo(const std::vector<int>& cpus) {
   }
 }
 
-AuxTraceInfoRecord SPERecorder::CreateAuxTraceInfoRecord() {
+AuxTraceInfoRecord SPERecorder::CreateAuxTraceInfoRecord(const EventType& event_type) {
   AuxTraceInfoRecord::DataType data;
   memset(&data, 0, sizeof(data));
   data.aux_type = AuxTraceInfoRecord::AUX_TYPE_SPE;
   data.version = ARM_SPE_HEADER_VERSION;
   data.nr_cpu = spe_midr_info_.size();
-  data.pmu_type = GetSPEEventType();
+  data.pmu_type = event_type.type;
   std::vector<AuxTraceInfoRecord::SPEInfo> spe(spe_midr_info_.size());
   size_t pos = 0;
   uint64_t cap_min_ival = GetMinInterval();
@@ -84,26 +85,14 @@ AuxTraceInfoRecord SPERecorder::CreateAuxTraceInfoRecord() {
   return AuxTraceInfoRecord(data, spe);
 }
 
-int SPERecorder::GetSPEEventType() {
-  if (event_type_ == 0) {
-    std::string s;
-    std::string path = DEVICES_DIR + kSPEDefaultDeviceName + "/type";
-    if (IsDir(path) || !android::base::ReadFileToString(path, &s) ||
-        !android::base::ParseInt(android::base::Trim(s), &event_type_)) {
-      event_type_ = -1;
-    }
-  }
-  return event_type_;
-}
-
 uint64_t SPERecorder::GetMinInterval() {
   uint64_t cap_min_ival = 0;
   std::string min_interval;
-  if (!android::base::ReadFileToString(DEVICES_DIR + kSPEDefaultDeviceName + "/caps/min_interval",
-                                       &min_interval) ||
+  std::filesystem::path path =
+      std::filesystem::path(DEVICES_DIR) / kSPEDefaultDeviceName / "caps/min_interval";
+  if (!android::base::ReadFileToString(path, &min_interval) ||
       !android::base::ParseUint(android::base::Trim(min_interval), &cap_min_ival)) {
-    LOG(ERROR) << "Failed to read min interval from sysfs on path " << DEVICES_DIR
-               << kSPEDefaultDeviceName << "/caps/min_interval";
+    LOG(ERROR) << "Failed to read min interval from sysfs on path " << path;
   }
   return cap_min_ival;
 }

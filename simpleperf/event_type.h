@@ -22,27 +22,25 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
-
-#include <android-base/strings.h>
 
 #include "perf_event.h"
 
 namespace simpleperf {
 
-inline const std::string kETMEventName = "cs-etm";
-inline const std::string kETMDefaultDeviceName = "cs_etm";
+inline constexpr std::string_view kETMEventName = "cs-etm";
+inline constexpr std::string_view kETMDefaultDeviceName = "cs_etm";
 
-static inline bool IsEtmEventName(const std::string& name) {
-  return android::base::StartsWith(name, kETMEventName) ||
-         android::base::StartsWith(name, kETMDefaultDeviceName);
+constexpr bool IsEtmEventName(std::string_view name) {
+  return name.starts_with(kETMEventName) || name.starts_with(kETMDefaultDeviceName);
 }
 
-inline const std::string kSPEEventName = "arm_spe";
-inline const std::string kSPEDefaultDeviceName = "arm_spe_0";
+inline constexpr std::string_view kSPEEventName = "arm_spe";
+inline constexpr std::string_view kSPEDefaultDeviceName = "arm_spe_0";
 
-static inline bool IsSpeEventName(const std::string& name) {
-  return android::base::StartsWith(name, kSPEEventName);
+constexpr bool IsSpeEventName(std::string_view name) {
+  return name.starts_with(kSPEEventName);
 }
 
 struct EventTypeConfig {
@@ -85,9 +83,9 @@ struct EventTypeConfig {
 // the event type is supported by the kernel.
 
 struct EventType {
-  EventType(const std::string& name, uint32_t type, uint64_t config, uint64_t config1,
-            uint64_t config2, uint64_t config3, uint64_t config4, const std::string& description,
-            const std::string& limited_arch)
+  EventType(std::string_view name, uint32_t type, uint64_t config, uint64_t config1,
+            uint64_t config2, uint64_t config3, uint64_t config4, std::string_view description,
+            std::string_view limited_arch)
       : name(name),
         type(type),
         config(config),
@@ -98,8 +96,8 @@ struct EventType {
         description(description),
         limited_arch(limited_arch) {}
 
-  EventType(const std::string& name, uint32_t type, const EventTypeConfig& cfg,
-            const std::string& description, const std::string& limited_arch)
+  EventType(std::string_view name, uint32_t type, const EventTypeConfig& cfg,
+            std::string_view description, std::string_view limited_arch)
       : EventType(name, type, cfg.config, cfg.config1, cfg.config2, cfg.config3, cfg.config4,
                   description, limited_arch) {}
 
@@ -196,6 +194,7 @@ class EventTypeManager {
 };
 
 const EventType* FindEventTypeByName(const std::string& name, bool report_error = true);
+std::pair<std::string_view, std::string_view> ExtractModifier(std::string_view event_type_str);
 std::unique_ptr<EventTypeAndModifier> ParseEventType(const std::string& event_type_str);
 bool IsSpeEventType(const perf_event_attr& attr);
 std::string GetEventModifier(const perf_event_attr& attr);

@@ -1710,12 +1710,18 @@ bool RecordCommand::ProcessRecord(Record* record) {
 }
 
 bool RecordCommand::DumpAuxTraceInfo() {
-  if (event_selection_set_.HasAuxTraceEtm()) {
-    AuxTraceInfoRecord auxtrace_info = ETMRecorder::GetInstance().CreateAuxTraceInfoRecord();
-    return ProcessRecord(&auxtrace_info);
-  } else if (event_selection_set_.HasAuxTraceSpe()) {
-    AuxTraceInfoRecord auxtrace_info = SPERecorder::GetInstance().CreateAuxTraceInfoRecord();
-    return ProcessRecord(&auxtrace_info);
+  if (!event_selection_set_.HasAuxTrace()) {
+    return true;
+  }
+  for (const auto& event_type : event_selection_set_.GetEvents()) {
+    if (event_type->IsEtmEvent()) {
+      AuxTraceInfoRecord r = ETMRecorder::GetInstance().CreateAuxTraceInfoRecord(*event_type);
+      return ProcessRecord(&r);
+    }
+    if (event_type->IsSpeEvent()) {
+      AuxTraceInfoRecord r = SPERecorder::GetInstance().CreateAuxTraceInfoRecord(*event_type);
+      return ProcessRecord(&r);
+    }
   }
   return true;
 }

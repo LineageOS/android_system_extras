@@ -241,7 +241,16 @@ EventSelectionSet::~EventSelectionSet() {}
 
 bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_name, bool first_event,
                                                     EventSelection* selection, bool check) {
-  std::unique_ptr<EventTypeAndModifier> event_type = ParseEventType(event_name);
+  std::unique_ptr<EventTypeAndModifier> event_type;
+  if (IsEtmEventName(event_name)) {
+    auto etm_name = ETMRecorder::GetInstance().GetEtmEventNameWithConfigs(event_name);
+    if (!etm_name.has_value()) {
+      return false;
+    }
+    event_type = ParseEventType(etm_name.value());
+  } else {
+    event_type = ParseEventType(event_name);
+  }
   if (event_type == nullptr) {
     return false;
   }
@@ -263,12 +272,6 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
   selection->event_attr.exclude_guest = event_type->exclude_guest;
   selection->event_attr.precise_ip = event_type->precise_ip;
   if (event_type->event_type.IsEtmEvent()) {
-    auto& etm_recorder = ETMRecorder::GetInstance();
-    bool need_etr = event_type->event_type.name.find("etr") != std::string::npos;
-    if (auto result = etm_recorder.CheckEtmSupport(need_etr); !result.has_value()) {
-      LOG(ERROR) << result.error();
-      return false;
-    }
 #if defined(__ANDROID__)
     // To prevent KASLR disclosure, disallow recording kernel ETM data for profileable apps.
     if (!selection->event_attr.exclude_kernel && IsInAppUid()) {
@@ -276,10 +279,6 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
       return false;
     }
 #endif
-    if (!ETMRecorder::GetInstance().SetEtmPerfEventAttr(event_type->event_type,
-                                                        selection->event_attr)) {
-      return false;
-    }
     if (IsKernelUsingContiguousAuxBuffer()) {
       // The kernel (rb_allocate_aux) allocates high order of pages based on aux_watermark.
       // To avoid that, use aux_watermark <= 1 page size.
@@ -298,7 +297,7 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
       selection->event_attr.sample_period = 1;
       // An ETM event can't be enabled without mmap aux buffer. So disable it by default.
       selection->event_attr.disabled = 1;
-    } else if (IsSpeEventName(event_name)) {
+    } else if (event_type->event_type.IsSpeEvent()) {
       selection->event_attr.freq = 0;
       // If min interval cannot be read from SPE HW, use default 4096.
       uint64_t min_interval = SPERecorder::GetInstance().GetMinInterval();
