@@ -100,11 +100,25 @@ cc_binary {
 cc_binary_host {
     name: "lpmake",
     defaults: ["lp_defaults"],
-    shared_libs: [
-        "libbase",
-        "liblog",
-        "liblp",
-    ],
+    shared: {
+        shared_libs: [
+            "libbase",
+            "liblog",
+            "liblp",
+        ],
+    },
+    static: {
+        static_libs: [
+            "libbase",
+            "liblog",
+            "liblp",
+            "libsparse",
+            "libcrypto_static",
+            "libcrypto_utils",
+            "libext4_utils",
+            "libz",
+        ],
+    },
     srcs: [
         "lpmake.cc",
     ],
@@ -173,12 +187,26 @@ cc_binary {
 cc_binary_host {
     name: "lpunpack",
     defaults: ["lp_defaults"],
-    shared_libs: [
-        "libbase",
-        "liblog",
-        "liblp",
-        "libsparse",
-    ],
+    shared: {
+        shared_libs: [
+            "libbase",
+            "liblog",
+            "liblp",
+            "libsparse",
+        ],
+    },
+    static: {
+        static_libs: [
+            "libbase",
+            "liblog",
+            "liblp",
+            "libsparse",
+            "libcrypto_static",
+            "libcrypto_utils",
+            "libext4_utils",
+            "libz",
+        ],
+    },
     srcs: [
         "lpunpack.cc",
     ],
