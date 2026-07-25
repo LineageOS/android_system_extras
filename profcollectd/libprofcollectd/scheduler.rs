@@ -29,6 +29,7 @@ use crate::config::{Config, get_sampling_period};
 use crate::storage::{ProfcollectPaths, check_space_limit};
 use crate::trace_provider::{self, TraceProvider};
 use anyhow::{Context, Result, anyhow};
+use atrace::{AtraceTag, begin_scoped_event};
 
 const PER_USER_RANGE: u32 = 100_000;
 
@@ -56,6 +57,7 @@ impl Scheduler {
         tag: &str,
         sampling_period: i32,
     ) -> Result<()> {
+        let _guard = begin_scoped_event(AtraceTag::SystemServer, "profcollectd_trace_system");
         let trace_provider = self.trace_provider.clone();
         let duration = match sampling_period {
             0 => get_sampling_period(),
@@ -78,6 +80,7 @@ impl Scheduler {
         processes: &str,
         sampling_period: i32,
     ) -> Result<()> {
+        let _guard = begin_scoped_event(AtraceTag::SystemServer, "profcollectd_trace_process");
         let trace_provider = self.trace_provider.clone();
         let duration = match sampling_period {
             0 => get_sampling_period(),
@@ -101,6 +104,7 @@ impl Scheduler {
         user_id: i32,
         sampling_period: i32,
     ) -> Result<()> {
+        let _guard = begin_scoped_event(AtraceTag::SystemServer, "profcollectd_trace_app");
         let app_info = simpleperf_profcollect::get_app_info(package_name)
             .ok_or_else(|| anyhow!("Package not found: {} (user {})", package_name, user_id))?;
 
@@ -130,6 +134,7 @@ impl Scheduler {
     }
 
     pub fn process(&self, config: &Config, trace_dir: &Path, profile_dir: &Path) -> Result<()> {
+        let _guard = begin_scoped_event(AtraceTag::SystemServer, "profcollectd_process");
         let trace_provider = self.trace_provider.clone();
         trace_provider
             .lock()
