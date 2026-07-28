@@ -25,6 +25,7 @@
 #include "RegEx.h"
 #include "dso.h"
 #include "thread_tree.h"
+#include "utils/app_utils.h"
 #include "utils/math_utils.h"
 
 namespace simpleperf {
@@ -176,10 +177,20 @@ class BinaryKeyBuilder {
   void SetReadVersionCode(bool read_version_code) { read_version_code_ = read_version_code; }
   BinaryKey Build(Dso* dso) const;
 
+  // Parses APEX module name from APEX binary path (e.g., /apex/com.android.runtime/bin/linker64).
+  static std::string GetApexModuleNameFromApexPath(std::string_view path);
+  // Parses package name from app binary path (e.g.,
+  // /data/app/~~hash/com.example.app-hash/base.apk).
+  static std::string GetPackageNameFromAppPath(std::string_view path);
+  // Parses ABI from app binary path (e.g.,
+  // /data/app/~~hash/com.example.app-hash/base.apk!/lib/arm64-v8a/libfoo.so -> "arm64-v8a").
+  static std::string GetAbiFromAppPath(std::string_view path);
+
  protected:
   virtual std::string GetSystemProperty(const std::string& key) const;
   virtual void ReadBuildIdFromFile(const Dso& dso, BuildId& build_id) const;
   virtual uint64_t GetApexVersionCode(const std::string& module_name) const;
+  virtual uint64_t GetAppVersionCode(const std::string& package_name) const;
 
  private:
   BinaryKey CreateKey(const Dso& dso, BinaryType type, bool read_build_id = true) const;
@@ -188,14 +199,13 @@ class BinaryKeyBuilder {
   BinaryKey BuildAppKey(Dso* dso) const;
   BinaryKey BuildSystemKey(Dso* dso) const;
 
-  std::string GetApexModuleNameFromApexPath(std::string_view path) const;
-
   uint64_t kernel_start_addr_ = 0;
   bool require_build_id_ = false;
   bool read_version_code_ = false;
   mutable std::optional<std::string> system_fingerprint_;
   mutable std::optional<std::string> vendor_fingerprint_;
   mutable std::optional<std::unordered_map<std::string, uint64_t>> apex_version_map_;
+  mutable std::optional<std::unordered_map<std::string, AppInfo>> app_info_map_;
 };
 
 class BinaryFilter {
