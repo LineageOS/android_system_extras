@@ -263,7 +263,7 @@ mod tests {
     use crate::config::Config;
     use crate::storage::ProfcollectPaths;
     use macaddr::MacAddr6;
-    use rand::Rng;
+    use rand::prelude::*;
     use std::fs::{self, File};
     use std::io::Write;
     use std::time::Duration;
@@ -292,7 +292,7 @@ mod tests {
             for path in [&file1_path, &file2_path] {
                 let mut f = File::create(path).unwrap();
                 let mut data = vec![0u8; file_size_kb * 1024];
-                rand::thread_rng().fill(&mut data[..]);
+                rand::rng().fill(&mut data[..]);
                 f.write_all(&data).unwrap();
             }
 
