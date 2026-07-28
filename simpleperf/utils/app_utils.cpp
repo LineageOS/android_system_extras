@@ -20,6 +20,9 @@
 #include <packagelistparser/packagelistparser.h>
 #include <unistd.h>
 #include <cstring>
+#if defined(__ANDROID__)
+#include "com_android_apex.h"
+#endif
 
 namespace simpleperf {
 
@@ -27,10 +30,6 @@ struct PackageListCallbackArg {
   const char* name;
   pkg_info* info;
 };
-
-bool GetAppInfo(const std::string& package_name, AppInfo* info) {
-  return GetAppInfo(package_name, info, "/data/system/packages.list");
-}
 
 bool GetAppInfo(const std::string& package_name, AppInfo* info,
                 const std::string& packages_list_path) {
@@ -67,5 +66,21 @@ bool GetAppInfo(const std::string& package_name, AppInfo* info,
   packagelist_free(arg.info);
   return true;
 }
+
+#if defined(__ANDROID__)
+std::unordered_map<std::string, uint64_t> GetActiveApexModuleMap(
+    const std::string& apex_info_list_path) {
+  std::unordered_map<std::string, uint64_t> result;
+  auto info_list = com::android::apex::readApexInfoList(apex_info_list_path.c_str());
+  if (info_list.has_value()) {
+    for (const auto& info : info_list->getApexInfo()) {
+      if (info.getIsActive()) {
+        result[info.getModuleName()] = info.getVersionCode();
+      }
+    }
+  }
+  return result;
+}
+#endif
 
 }  // namespace simpleperf

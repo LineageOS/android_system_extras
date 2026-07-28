@@ -173,11 +173,13 @@ class BinaryKeyBuilder {
   virtual ~BinaryKeyBuilder() = default;
   void SetKernelStartAddr(uint64_t kernel_start_addr) { kernel_start_addr_ = kernel_start_addr; }
   void SetRequireBuildId(bool require_build_id) { require_build_id_ = require_build_id; }
+  void SetReadVersionCode(bool read_version_code) { read_version_code_ = read_version_code; }
   BinaryKey Build(Dso* dso) const;
 
  protected:
   virtual std::string GetSystemProperty(const std::string& key) const;
   virtual void ReadBuildIdFromFile(const Dso& dso, BuildId& build_id) const;
+  virtual uint64_t GetApexVersionCode(const std::string& module_name) const;
 
  private:
   BinaryKey CreateKey(const Dso& dso, BinaryType type, bool read_build_id = true) const;
@@ -186,10 +188,14 @@ class BinaryKeyBuilder {
   BinaryKey BuildAppKey(Dso* dso) const;
   BinaryKey BuildSystemKey(Dso* dso) const;
 
+  std::string GetApexModuleNameFromApexPath(std::string_view path) const;
+
   uint64_t kernel_start_addr_ = 0;
   bool require_build_id_ = false;
+  bool read_version_code_ = false;
   mutable std::optional<std::string> system_fingerprint_;
   mutable std::optional<std::string> vendor_fingerprint_;
+  mutable std::optional<std::unordered_map<std::string, uint64_t>> apex_version_map_;
 };
 
 class BinaryFilter {
