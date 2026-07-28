@@ -14,13 +14,6 @@ service profcollectctl_set_property /system/bin/profcollectctl set-property
     disabled
     oneshot
 
-service profcollectctl_reset /system/bin/profcollectctl reset
-    class main
-    user root
-    group root shell
-    disabled
-    oneshot
-
 on post-fs-data
     # Create directory for profcollectd.
     mkdir /data/misc/profcollectd 0770 profcollectd system
@@ -41,9 +34,3 @@ on property:sys.boot_completed=1
 
 on property:persist.profcollectd.enabled=true
     start profcollectd
-
-on property:persist.profcollectd.enabled_override=true
-    start profcollectd
-
-on property:persist.profcollectd.enabled=false && property:persist.profcollectd.enabled_override!=true
-    start profcollectctl_reset
