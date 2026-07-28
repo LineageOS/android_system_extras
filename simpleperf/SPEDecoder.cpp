@@ -16,6 +16,7 @@
 
 #include "SPEDecoder.h"
 
+#include <format>
 #include <print>
 #include <string>
 #include <string_view>
@@ -217,8 +218,8 @@ spe_perf_event_attr_with_name ReplicateSpeEventAttr(const perf_event_attr& attr)
   for (int i = 0; i < ARM_SPE_EVENT_MAX; i++) {
     if (arm_spe_event_names[i] != arm_spe_event_unused) {
       spe_attr.attr.emplace_back(attr);
-      std::string new_name = kSPEEventName + " - ";
-      spe_attr.attr_name.emplace_back(new_name.append(arm_spe_event_names[i]));
+      spe_attr.attr_name.emplace_back(
+          std::format("{} - {}", kSPEEventName, arm_spe_event_names[i]));
     }
   }
   return spe_attr;

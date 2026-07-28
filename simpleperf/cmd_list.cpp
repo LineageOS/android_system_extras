@@ -416,18 +416,13 @@ class ListCommand : public Command {
 #if defined(__arm__) || defined(__aarch64__)
             {"cs-etm",
              { "coresight etm events",
-               [](const EventType& e) {
-                 return e.type == ETMRecorder::GetInstance().GetEtmEventType();
-               } }},
+               [](const EventType& e) { return e.IsEtmEvent(); } }},
             {"arm_spe",
              { "Arm Statistical Profiling Extension events",
-               [](const EventType& e) {
-                 return e.type == SPERecorder::GetInstance().GetSPEEventType();
-               } }},
+               [](const EventType& e) { return e.IsSpeEvent(); } }},
 #endif
             {"pmu",
-             {"pmu events",
-              [](const EventType& e) { return (e.IsPmuEvent() && !e.IsSpeEvent()); }}},
+             {"pmu events", [](const EventType& e) { return e.IsPmuEvent() && !e.IsSpeEvent(); }}},
         };
 
     std::vector<std::string> names;

@@ -16,50 +16,108 @@
 
 #include <gtest/gtest.h>
 
-#include <android-base/strings.h>
-#include <algorithm>
+#include <android-base/file.h>
+#include <format>
 
+#include "ETMConstants.h"
 #include "ETMRecorder.h"
+
+#include "environment.h"
 
 using namespace simpleperf;
 
-// @CddTest = 6.1/C-0-2
-TEST(ETMRecorder, etr_sinks) {
-  ETMRecorder& recorder = ETMRecorder::GetInstance();
-  if (!recorder.CheckEtmSupport().has_value()) {
-    GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
-    return;
+static void CreateMockEtmDir(const std::filesystem::path& pmu_dir, bool has_trbe, bool has_etr) {
+  ASSERT_TRUE(std::filesystem::create_directories(pmu_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("10\n", (pmu_dir / "type").string()));
+
+  std::filesystem::path format_dir = pmu_dir / "format";
+  ASSERT_TRUE(std::filesystem::create_directories(format_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("config:1\n", (format_dir / "contextid").string()));
+
+  std::filesystem::path sinks_dir = pmu_dir / "sinks";
+  ASSERT_TRUE(std::filesystem::create_directories(sinks_dir));
+  if (has_etr) {
+    ASSERT_TRUE(android::base::WriteStringToFile("0x1\n", (sinks_dir / "tmc_etr0").string()));
+    ASSERT_TRUE(android::base::WriteStringToFile("0x2\n", (sinks_dir / "tmc_etr1").string()));
   }
 
-  std::set<EventType> event_types;
-  recorder.BuildEventTypes(event_types);
-  auto get_event_type = [&](const std::string event_name) -> const EventType& {
-    auto it =
-        std::find_if(event_types.begin(), event_types.end(),
-                     [&](const EventType& event_type) { return event_type.name == event_name; });
-    CHECK(it != event_types.end());
-    return *it;
-  };
-
-  // Record with TRBE sink.
-  bool saved_trbe_sink = !recorder.GetCPUsHavingTRBESink().empty();
-  recorder.SetTRBESinkForTesting(true);
-  perf_event_attr attr;
-  ASSERT_TRUE(recorder.SetEtmPerfEventAttr(get_event_type("cs-etm"), attr));
-  ASSERT_EQ(attr.config2, 0);
-
-  const std::map<std::string, uint32_t> etr_sinks = recorder.GetETRSinksForTesting();
-  if (!etr_sinks.empty()) {
-    recorder.SetTRBESinkForTesting(false);
-    // Record with default ETR sink.
-    ASSERT_TRUE(recorder.SetEtmPerfEventAttr(get_event_type("cs-etm"), attr));
-    ASSERT_EQ(attr.config2, etr_sinks.begin()->second);
-    // Record with ETR sink name. Recording via an ETR sink can fail if no ETE/ETM connects to it.
-    // So only do userspace checks.
-    for (const auto& [etr_name, etr_config] : etr_sinks) {
-      ASSERT_TRUE(recorder.SetEtmPerfEventAttr(get_event_type("cs-etm/@" + etr_name + "/"), attr));
-      ASSERT_EQ(attr.config2, etr_config);
+  uint32_t trcidr0 = (1U << 24) | (1U << 7) | (1U << 9);  // TS, CYCACC, RETSTK supported
+  for (int cpu : GetOnlineCpus()) {
+    std::filesystem::path cpu_dir = pmu_dir / std::format("cpu{}", cpu);
+    if (has_trbe) {
+      ASSERT_TRUE(android::base::WriteStringToFile(
+          std::to_string(cpu) + "\n", (sinks_dir / std::format("trbe{}", cpu)).string()));
     }
+    ASSERT_TRUE(std::filesystem::create_directories(cpu_dir / "trcidr"));
+    ASSERT_TRUE(std::filesystem::create_directories(cpu_dir / "mgmt"));
+
+    ASSERT_TRUE(android::base::WriteStringToFile(std::format("0x{:x}\n", trcidr0),
+                                                 (cpu_dir / "trcidr/trcidr0").string()));
+    ASSERT_TRUE(android::base::WriteStringToFile("0x400\n",
+                                                 (cpu_dir / "trcidr/trcidr1").string()));  // v4.0
+    ASSERT_TRUE(android::base::WriteStringToFile(
+        "0x80\n", (cpu_dir / "trcidr/trcidr2").string()));  // ContextID
+    ASSERT_TRUE(android::base::WriteStringToFile("0x0\n", (cpu_dir / "trcidr/trcidr4").string()));
+    ASSERT_TRUE(android::base::WriteStringToFile("0x0\n", (cpu_dir / "trcidr/trcidr8").string()));
+    ASSERT_TRUE(
+        android::base::WriteStringToFile("0xc\n", (cpu_dir / "mgmt/trcauthstatus").string()));
   }
-  recorder.SetTRBESinkForTesting(saved_trbe_sink);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(ETMRecorder, get_etm_event_name_with_configs) {
+  TemporaryDir tmpdir;
+  std::filesystem::path pmu_dir = std::filesystem::path(tmpdir.path) / "cs_etm";
+  CreateMockEtmDir(pmu_dir, /*has_trbe=*/true, /*has_etr=*/true);
+
+  auto recorder = ETMRecorder::CreateInstanceForTesting(pmu_dir);
+  auto res1 = recorder->CheckEtmSupport();
+  ASSERT_TRUE(res1.has_value()) << res1.error();
+
+  // 1. Default options with TRBE sink present.
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm"), "cs-etm/contextid=1/");
+
+  // 2. Explicit ETR sinks.
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/@tmc_etr0/"),
+            "cs-etm/contextid=1,sinkid=0x1/");
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/@tmc_etr1/"),
+            "cs-etm/contextid=1,sinkid=0x2/");
+
+  // 3. Custom options: timestamp, cycles, retstack, threshold.
+  recorder->SetRecordTimestamp(true);
+  recorder->SetTimestampInterval(4);
+  recorder->SetRecordCycles(true);
+  recorder->SetCycleThreshold(100);
+  recorder->SetUseRetStack(true);
+
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm"),
+            "cs-etm/cc_threshold=100,contextid=1,cycacc=1,retstack=1,timestamp=4/");
+  // 4. Modifiers like :u, :k, or sink with modifier.
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm:u"),
+            "cs-etm/cc_threshold=100,contextid=1,cycacc=1,retstack=1,timestamp=4/u");
+  ASSERT_FALSE(recorder->GetEtmEventNameWithConfigs("cs-etm/@invalid_sink/").has_value());
+
+  // 5. Pre-existing custom options in / / combined with -- options.
+  // Custom timestamp=2 overrides default timestamp interval=4 while merging cc_threshold,
+  // contextid, cycacc, retstack.
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/timestamp=2/"),
+            "cs-etm/cc_threshold=100,contextid=1,cycacc=1,retstack=1,timestamp=2/");
+
+  // Custom contextid2=1 and timestamp=8 combined with modifier /u.
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/contextid2=1,timestamp=8/u"),
+            "cs-etm/cc_threshold=100,contextid2=1,cycacc=1,retstack=1,timestamp=8/u");
+
+  // Verify etm_config_reg_ bitmask matches the merged options.
+  auto etm_event_name = recorder->GetEtmEventNameWithConfigs("cs-etm/contextid2=1,timestamp=8/u");
+  ASSERT_TRUE(etm_event_name.has_value());
+  ScopedEventTypes scoped_types(
+      "cs-etm/cc_threshold=100,contextid2=1,cycacc=1,retstack=1,timestamp=8/,10,0,0,0,0");
+  auto event_type = ParseEventType(etm_event_name.value());
+  ASSERT_TRUE(event_type != nullptr);
+  auto aux_record = recorder->CreateAuxTraceInfoRecord(event_type->event_type);
+  auto ete_info = reinterpret_cast<const AuxTraceInfoRecord::ETEInfo<1>*>(aux_record.data->info);
+  uint64_t expected_reg = (1U << ETM4_CFG_BIT_VMID) | (1U << ETM4_CFG_BIT_VMID_OPT) |
+                          (1U << ETM4_CFG_BIT_TS) | (1U << ETM4_CFG_BIT_CYCACC) |
+                          (1U << ETM4_CFG_BIT_RETSTK);
+  ASSERT_EQ(ete_info[0].trcconfigr, expected_reg);
 }

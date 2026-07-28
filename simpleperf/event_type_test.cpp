@@ -253,3 +253,74 @@ TEST(event_type, parse_event_type_with_modifiers) {
   ASSERT_FALSE(pmu_event->exclude_user);
   ASSERT_TRUE(pmu_event->exclude_kernel);
 }
+
+TEST(event_type, spe_pmu_type_finder) {
+  TemporaryDir tmpdir;
+  std::filesystem::path pmu_dir = std::filesystem::path(tmpdir.path) / "arm_spe_0";
+  ASSERT_TRUE(std::filesystem::create_directory(pmu_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("12\n", (pmu_dir / "type").string()));
+
+  std::filesystem::path format_dir = pmu_dir / "format";
+  ASSERT_TRUE(std::filesystem::create_directory(format_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("config:0\n", (format_dir / "ts_enable").string()));
+  ASSERT_TRUE(
+      android::base::WriteStringToFile("config:1-2\n", (format_dir / "load_filter").string()));
+
+  PMUTypeFinder finder(tmpdir.path);
+  const EventType* type1 = finder.FindType("arm_spe_0/ts_enable=1,load_filter=2/");
+  ASSERT_NE(type1, nullptr);
+  ASSERT_EQ(type1->type, 12u);
+  ASSERT_EQ(type1->config, 0x5u);  // ts_enable (bit 0 = 1) | load_filter (bits 1-2 = 4)
+
+  const EventType* type2 = finder.FindType("arm_spe/ts_enable=1,load_filter=2/");
+  ASSERT_NE(type2, nullptr);
+  ASSERT_EQ(type2->type, 12u);
+  ASSERT_EQ(type2->config, 0x5u);
+
+  const EventType* type3 = finder.FindType("arm_spe");
+  ASSERT_NE(type3, nullptr);
+  ASSERT_EQ(type3->type, 12u);
+
+  const EventType* type4 = finder.FindType("arm_spe_0");
+  ASSERT_NE(type4, nullptr);
+  ASSERT_EQ(type4->type, 12u);
+}
+
+TEST(event_type, etm_pmu_type_finder) {
+  TemporaryDir tmpdir;
+  std::filesystem::path pmu_dir = std::filesystem::path(tmpdir.path) / "cs_etm";
+  ASSERT_TRUE(std::filesystem::create_directory(pmu_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("10\n", (pmu_dir / "type").string()));
+
+  std::filesystem::path format_dir = pmu_dir / "format";
+  ASSERT_TRUE(std::filesystem::create_directory(format_dir));
+  ASSERT_TRUE(android::base::WriteStringToFile("config:0\n", (format_dir / "cycacc").string()));
+  ASSERT_TRUE(android::base::WriteStringToFile("config:1-2\n", (format_dir / "sinkid").string()));
+
+  std::filesystem::path sinks_dir = pmu_dir / "sinks";
+  ASSERT_TRUE(std::filesystem::create_directory(sinks_dir));
+  ASSERT_TRUE(std::filesystem::create_directory(sinks_dir / "tmc_etr0"));
+
+  PMUTypeFinder finder(tmpdir.path);
+  const EventType* type1 = finder.FindType("cs_etm/cycacc=1,sinkid=2/");
+  ASSERT_NE(type1, nullptr);
+  ASSERT_EQ(type1->type, 10u);
+  ASSERT_EQ(type1->config, 0x5u);
+
+  const EventType* type2 = finder.FindType("cs-etm/cycacc=1,sinkid=2/");
+  ASSERT_NE(type2, nullptr);
+  ASSERT_EQ(type2->type, 10u);
+  ASSERT_EQ(type2->config, 0x5u);
+
+  const EventType* type3 = finder.FindType("cs-etm");
+  ASSERT_NE(type3, nullptr);
+  ASSERT_EQ(type3->type, 10u);
+
+  const EventType* type4 = finder.FindType("cs_etm");
+  ASSERT_NE(type4, nullptr);
+  ASSERT_EQ(type4->type, 10u);
+
+  const EventType* type5 = finder.FindType("cs-etm/@tmc_etr0/");
+  ASSERT_NE(type5, nullptr);
+  ASSERT_EQ(type5->type, 10u);
+}

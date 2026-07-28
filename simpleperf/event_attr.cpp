@@ -253,7 +253,7 @@ std::string GetEventNameByAttr(const perf_event_attr& attr) {
       name = event_type.name;
       std::string modifier = GetEventModifier(attr);
       if (!modifier.empty()) {
-        if (event_type.IsPmuEvent()) {
+        if (name.ends_with("/")) {
           name += modifier;
         } else {
           name += ":" + modifier;

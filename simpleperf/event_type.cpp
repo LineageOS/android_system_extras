@@ -17,7 +17,6 @@
 #include "event_type.h"
 #include "event_type_impl.h"
 
-#include <inttypes.h>
 #include <format>
 #include <iterator>
 #include <string>
@@ -27,9 +26,6 @@
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
 #include <android-base/strings.h>
-
-#include "ETMRecorder.h"
-#include "SPERecorder.h"
 #include "environment.h"
 #include "event_attr.h"
 #include "event_selection_set.h"
@@ -218,7 +214,7 @@ const EventType* PMUTypeFinder::FindType(const std::string& name) {
     return nullptr;
   }
   uint32_t type_id = pmu_it->second;
-  std::filesystem::path evtdev_path = sysfs_path_ / pmu_name;
+  std::filesystem::path evtdev_path = sysfs_path_ / GetSysfsPmuName(pmu_name);
   std::vector<EventFormat> formats = ParseEventFormats(evtdev_path.string());
   EventTypeConfig event_config;
   for (const auto& s : android::base::Split(config_str, ",")) {
@@ -242,6 +238,56 @@ const EventType* PMUTypeFinder::FindType(const std::string& name) {
   }
   auto res = types_.emplace(name, type_id, event_config, "", "");
   return &*res.first;
+}
+
+std::string_view PMUTypeFinder::GetSysfsPmuName(std::string_view pmu_name) const {
+  if (pmu_name == kSPEEventName) {
+    return kSPEDefaultDeviceName;
+  }
+  if (pmu_name == kETMEventName) {
+    return kETMDefaultDeviceName;
+  }
+  return pmu_name;
+}
+
+void PMUTypeFinder::AddPmuAliasEventTypes(std::string_view alias_name,
+                                          std::string_view default_device_name, uint32_t type_id,
+                                          std::string_view description,
+                                          std::string_view limited_arch) {
+  pmu_type_ids_[std::string(alias_name)] = type_id;
+  auto res = types_.emplace(default_device_name, type_id, 0, 0, 0, 0, 0, description, limited_arch);
+  // Add alias PMU events under `alias_name` (e.g. "arm_spe" or "cs-etm") both with and without
+  // configs. Note: types_ is sorted lexicographically by name. Since alias_name ("arm_spe" or
+  // "cs-etm") precedes default_device_name ("arm_spe_0" or "cs_etm"), newly inserted alias entries
+  // are placed before res.first, making it safe to insert into types_ while iterating forward from
+  // res.first.
+  for (auto it = res.first;
+       it != types_.end() && android::base::StartsWith(it->name, default_device_name); ++it) {
+    std::string name = std::string(alias_name) + it->name.substr(default_device_name.size());
+    std::string desc = it->description;
+    if (name == alias_name) {
+      std::format_to(std::back_inserter(desc), " (alias to {})", default_device_name);
+    }
+    types_.emplace(std::move(name), it->type, it->config, it->config1, it->config2, it->config3,
+                   it->config4, std::move(desc), it->limited_arch);
+  }
+}
+
+void PMUTypeFinder::AddSpePmuAliasEventTypes(uint32_t spe_type) {
+  AddPmuAliasEventTypes(kSPEEventName, kSPEDefaultDeviceName, spe_type,
+                        "ARM Statistical Profiling Extension", "arm64");
+}
+
+void PMUTypeFinder::AddEtmPmuAliasEventTypes(uint32_t etm_type) {
+  AddPmuAliasEventTypes(kETMEventName, kETMDefaultDeviceName, etm_type,
+                        "Coresight ETM instruction tracing", "arm");
+  std::filesystem::path sinks_dir = sysfs_path_ / kETMDefaultDeviceName / "sinks";
+  for (const auto& sink_name : GetEntriesInDir(sinks_dir.string())) {
+    if (sink_name.find("etr") != std::string::npos) {
+      types_.emplace("cs-etm/@" + sink_name + "/", etm_type, 0, 0, 0, 0, 0,
+                     "Coresight ETM instruction tracing (via " + sink_name + ")", "arm");
+    }
+  }
 }
 
 // Enumerates PMU devices in sysfs to populate type IDs, format templates,
@@ -284,6 +330,12 @@ void PMUTypeFinder::LoadTypes() {
       }
     }
   }
+  if (auto it = pmu_type_ids_.find(std::string(kSPEDefaultDeviceName)); it != pmu_type_ids_.end()) {
+    AddSpePmuAliasEventTypes(it->second);
+  }
+  if (auto it = pmu_type_ids_.find(std::string(kETMDefaultDeviceName)); it != pmu_type_ids_.end()) {
+    AddEtmPmuAliasEventTypes(it->second);
+  }
 }
 
 std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
@@ -324,83 +376,6 @@ std::optional<EventTypeConfig> PMUTypeFinder::MakeEventConfig(
   return event_config;
 }
 
-class ETMTypeFinder : public EventTypeFinder {
- public:
-  ETMTypeFinder() : EventTypeFinder(EventFinderType::ETM) {}
-
- protected:
-  void LoadTypes() override {
-#if defined(__linux__)
-    ETMRecorder::GetInstance().BuildEventTypes(types_);
-#endif
-  }
-};
-
-class SPETypeFinder : public EventTypeFinder {
- public:
-  SPETypeFinder() : EventTypeFinder(EventFinderType::SPE) {}
-
-  const EventType* FindType(const std::string& name) override {
-    if (!IsSpeEventName(name)) {
-      return nullptr;
-    }
-    return EventTypeFinder::FindType(name);
-  }
-
- protected:
-  void LoadTypes() override {
-#if defined(__linux__)
-    const std::string device_path = "/sys/bus/event_source/devices/";
-    for (const auto& device_name : GetSubDirs(device_path)) {
-      if (IsSpeEventName(device_name)) {
-        SPERecorder& recorder = SPERecorder::GetInstance();
-        std::vector<EventFormat> formats = ParseEventFormats(device_path + device_name);
-        EventTypeConfig spe_config;
-        uint64_t config_val = 0;
-        for (const auto& f : formats) {
-          if (recorder.FindSpeConfig(f.name, &config_val)) {
-            spe_config.SetAttr(f.attr, f.MakeValue(config_val));
-          }
-          // Build these for list command.
-          std::unique_ptr<EventType> spe_event =
-              BuildEventType(device_name + "/" + f.name + "=<value>/", 0, 0, 0, 0, 0);
-          if (spe_event != nullptr) {
-            types_.emplace(std::move(*spe_event));
-          }
-        }
-        // Build an event to be looked up later.
-        std::unique_ptr<EventType> spe_event =
-            BuildEventType(device_name, spe_config.config, spe_config.config1, spe_config.config2,
-                           spe_config.config3, spe_config.config4);
-        if (spe_event != nullptr) {
-          types_.emplace(std::move(*spe_event));
-        }
-      }
-    }
-#endif
-  }
-
- private:
-#if defined(__linux__)
-  std::unique_ptr<EventType> BuildEventType(std::string spe_device_name, uint64_t config,
-                                            uint64_t config1, uint64_t config2, uint64_t config3,
-                                            uint64_t config4) {
-    int spe_event_type = SPERecorder::GetInstance().GetSPEEventType();
-    if (spe_event_type == -1) {
-      return nullptr;
-    }
-    if (spe_device_name.find('/') != std::string::npos) {
-      return std::make_unique<EventType>(spe_device_name, spe_event_type, 0, 0, 0, 0, 0, "",
-                                         "arm64");
-    } else {
-      return std::make_unique<EventType>(spe_device_name, spe_event_type, config, config1, config2,
-                                         config3, config4, "ARM Statistical Profiling Extension",
-                                         "arm64");
-    }
-  }
-#endif
-};
-
 class RawTypeFinder : public EventTypeFinder {
  public:
   RawTypeFinder() : EventTypeFinder(EventFinderType::RAW) {}
@@ -430,8 +405,6 @@ EventTypeManager::EventTypeManager() {
   type_finders_.emplace_back(new BuiltinTypeFinder());
   type_finders_.emplace_back(new TracepointSystemFinder());
   type_finders_.emplace_back(new PMUTypeFinder());
-  type_finders_.emplace_back(new ETMTypeFinder());
-  type_finders_.emplace_back(new SPETypeFinder());
   type_finders_.emplace_back(new RawTypeFinder());
 }
 
@@ -560,23 +533,21 @@ bool EventType::SupportsExtensionRegs() const {
 }
 
 std::vector<int> EventType::GetPmuCpumask() const {
-  std::vector<int> empty_result;
-  std::string pmu;
   if (IsPmuEvent() || IsSpeEvent()) {
-    pmu = name.substr(0, name.find('/'));
-  } else {
-    return empty_result;
+    std::string pmu = name.substr(0, name.find('/'));
+    if (pmu == kSPEEventName) {
+      pmu = kSPEDefaultDeviceName;
+    }
+    std::string cpumask_path = "/sys/bus/event_source/devices/" + pmu + "/cpumask";
+    std::string cpumask_content;
+    if (!android::base::ReadFileToString(cpumask_path, &cpumask_content)) {
+      LOG(DEBUG) << "cannot read cpumask content in " << pmu;
+    } else if (auto cpus = GetCpusFromString(cpumask_content); cpus) {
+      return std::vector<int>(cpus->begin(), cpus->end());
+    }
   }
-  std::string cpumask_path = "/sys/bus/event_source/devices/" + pmu + "/cpumask";
-  std::string cpumask_content;
-  if (!android::base::ReadFileToString(cpumask_path, &cpumask_content)) {
-    LOG(DEBUG) << "cannot read cpumask content in " << pmu;
-    return empty_result;
-  }
-  if (auto cpus = GetCpusFromString(cpumask_content); cpus) {
-    return std::vector<int>(cpus->begin(), cpus->end());
-  }
-  return empty_result;
+
+  return {};
 }
 
 uint64_t EventType::GetIntelAtomCpuConfig() const {
@@ -665,6 +636,31 @@ const EventType* FindEventTypeByName(const std::string& name, bool report_error)
                << "', try `simpleperf list` to list all possible event type names";
   }
   return nullptr;
+}
+
+std::pair<std::string_view, std::string_view> ExtractModifier(std::string_view event_type_str) {
+  constexpr std::string_view modifier_characters = "ukhGHp";
+
+  size_t colon_pos = event_type_str.rfind(':');
+  if (colon_pos != std::string_view::npos && colon_pos < event_type_str.size() - 1) {
+    std::string_view mod = event_type_str.substr(colon_pos + 1);
+    if (!mod.empty() && mod.find_first_not_of(modifier_characters) == std::string_view::npos) {
+      return {event_type_str.substr(0, colon_pos), mod};
+    }
+  }
+
+  size_t slash_pos = event_type_str.rfind('/');
+  // slash_pos > event_type_str.find('/') ensures at least two slashes are present
+  // (e.g. "pmu/event/u"), distinguishing PMU event syntax from single-slash paths.
+  if (slash_pos != std::string_view::npos && slash_pos < event_type_str.size() - 1 &&
+      slash_pos > event_type_str.find('/')) {
+    std::string_view mod = event_type_str.substr(slash_pos + 1);
+    if (!mod.empty() && mod.find_first_not_of(modifier_characters) == std::string_view::npos) {
+      return {event_type_str.substr(0, slash_pos + 1), mod};
+    }
+  }
+
+  return {event_type_str, ""};
 }
 
 std::unique_ptr<EventTypeAndModifier> ParseEventType(const std::string& event_type_str) {

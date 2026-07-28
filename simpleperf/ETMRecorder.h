@@ -16,17 +16,14 @@
 
 #pragma once
 
-#include <inttypes.h>
-
+#include <filesystem>
 #include <map>
 #include <memory>
-#include <ranges>
 #include <set>
 
 #include <android-base/expected.h>
 
 #include "event_type.h"
-#include "perf_event.h"
 #include "record.h"
 
 namespace simpleperf {
@@ -58,50 +55,48 @@ struct ETMPerCpu {
 class ETMRecorder {
  public:
   static ETMRecorder& GetInstance();
+  static std::unique_ptr<ETMRecorder> CreateInstanceForTesting(
+      const std::filesystem::path& sysfs_path);
 
-  // If not found, return -1.
-  int GetEtmEventType();
-  void BuildEventTypes(std::set<EventType>& event_types);
   bool IsETMDriverAvailable();
   // If need_etr is true, then return true only if ETR is ready.
   // Otherwise, return true if either ETR or TRBE is ready.
   android::base::expected<bool, std::string> CheckEtmSupport(bool need_etr = false);
-  bool SetEtmPerfEventAttr(const EventType& event_type, perf_event_attr& attr);
-  AuxTraceInfoRecord CreateAuxTraceInfoRecord();
+  std::optional<std::string> GetEtmEventNameWithConfigs(std::string_view event_type_name);
+  AuxTraceInfoRecord CreateAuxTraceInfoRecord(const EventType& event_type);
   size_t GetAddrFilterPairs();
   void SetRecordTimestamp(bool record);
   void SetTimestampInterval(size_t interval);
   void SetRecordCycles(bool record);
   void SetCycleThreshold(size_t threshold);
-  bool IsUsingTRBE(const perf_event_attr& attr, int cpu) const;
   const std::set<int>& GetCPUsHavingTRBESink() const { return trbe_supported_cpus_; }
   void SetUseRetStack(bool use);
 
-  const std::map<std::string, uint32_t> GetETRSinksForTesting() const { return etr_sink_configs_; }
-  void SetTRBESinkForTesting(bool has_trbe_sink) { this->has_trbe_sink = has_trbe_sink; }
-
  private:
+  explicit ETMRecorder(
+      const std::filesystem::path& sysfs_path = "/sys/bus/event_source/devices/cs_etm");
+
   bool ReadEtmInfo();
   bool CheckSinkSupport();
-  void BuildEtmConfig();
+  template <typename Func>
+  bool CheckAllCpus(Func func) const {
+    for (const auto& [cpu, info] : etm_info_) {
+      if (!(info.*func)()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  std::filesystem::path sysfs_path_;
 
   int event_type_ = 0;
   bool etm_supported_ = false;
-  bool has_trbe_sink = false;
   // mapping from etr sink name to setting in perf_event_attr->config2
   std::map<std::string, uint32_t> etr_sink_configs_;
   std::set<int> trbe_supported_cpus_;
   // use EL2 PID tracing or not
   bool use_contextid2_ = false;
-  // timestamp bits in etm_event_config_
-  int timestamp_format_bit_ = 0;
-  uint64_t timestamp_format_mask_ = 0x0;
-  // select etm options (timestamp, context_id, ...), setting in perf_event_attr->config
-  uint64_t etm_event_config_ = 0;
-  // set cycle count threshold using perf_event_attr->config3
-  uint64_t cc_threshold_config_ = 0;
-  // record etm options in AuxTraceInfoRecord
-  uint32_t etm_config_reg_ = 0;
   std::map<int, ETMPerCpu> etm_info_;
 
   bool record_timestamp_ = false;
