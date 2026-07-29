@@ -56,3 +56,10 @@ TEST_F(ListCommandTest, show_features_option) {
 TEST_F(ListCommandTest, pmu_option) {
   ASSERT_TRUE(list_cmd->Run({"pmu"}));
 }
+
+#if defined(__arm__) || defined(__aarch64__)
+// @CddTest = 6.1/C-0-2
+TEST_F(ListCommandTest, cs_etm_option) {
+  ASSERT_TRUE(list_cmd->Run({"cs-etm"}));
+}
+#endif

@@ -166,6 +166,7 @@ cc_defaults {
         android: {
             static_libs: [
                 "libpackagelistparser",
+                "libtinyxml2",
             ],
         },
         linux: {
@@ -218,6 +219,7 @@ cc_defaults {
         "libpcre2",
         "libprocinfo",
         "libprotobuf-cpp-lite",
+        "libtinyxml2",
         "libunwindstack",
         "libz",
         "libziparchive",
@@ -290,6 +292,7 @@ cc_defaults {
                 "cmd_boot_record.cpp",
                 "utils/app_utils.cpp",
             ],
+            generated_sources: ["apex-info-list-tinyxml"],
         },
         linux: {
             srcs: [

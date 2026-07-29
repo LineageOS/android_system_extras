@@ -409,7 +409,7 @@ class ProfileVerifier:
   def verify_profile_content(self, profile_file_path):
     print(f"Dumping profile {profile_file_path}...")
     dump_res = self.device.run_adb(
-        ["shell", "simpleperf", "inject", "--dump", profile_file_path]
+        ["shell", "simpleperf", "dump", "-i", profile_file_path]
     )
     dump_output = dump_res.stdout
 

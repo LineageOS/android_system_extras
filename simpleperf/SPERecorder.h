@@ -16,15 +16,13 @@
 
 #pragma once
 
-#include <inttypes.h>
+#include <stdint.h>
 
-#include <map>
-#include <memory>
+#include <vector>
 
 #include <android-base/expected.h>
 
 #include "event_type.h"
-#include "perf_event.h"
 #include "record.h"
 
 namespace simpleperf {
@@ -32,13 +30,10 @@ namespace simpleperf {
 class SPERecorder {
  public:
   static SPERecorder& GetInstance();
-  int GetSPEEventType();
   uint64_t GetMinInterval();
 
-  AuxTraceInfoRecord CreateAuxTraceInfoRecord();
+  AuxTraceInfoRecord CreateAuxTraceInfoRecord(const EventType& event_type);
   void ReadSpeMidrInfo(const std::vector<int>& cpus);
-  std::string ParseSpeTypes(const std::string& name);
-  bool FindSpeConfig(const std::string& name, uint64_t* ret_val);
 
  private:
   struct spe_midr_info_s {
@@ -47,7 +42,5 @@ class SPERecorder {
     uint64_t midr_val;  // CPU MIDR value
   };
   std::vector<struct spe_midr_info_s> spe_midr_info_;
-  std::unordered_map<std::string, uint64_t> spe_config_;
-  int event_type_ = 0;
 };
 }  // namespace simpleperf

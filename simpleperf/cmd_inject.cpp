@@ -180,6 +180,9 @@ class PerfDataReader {
   void AddCallback(const AutoFDOBinaryCallback& callback) { autofdo_callback_ = callback; }
   void AddCallback(const ETMBinaryCallback& callback) { etm_binary_callback_ = callback; }
   void AddCallback(const LBRDataCallback& callback) { lbr_data_callback_ = callback; }
+  void SetReadVersionCode(bool read_version_code) {
+    binary_key_builder_.SetReadVersionCode(read_version_code);
+  }
 
   virtual bool Read() {
     if (exclude_perf_) {
@@ -1245,6 +1248,7 @@ class InjectCommand : public Command {
 "--exclude-process-name process_name_regex      Exclude data for processes with name containing\n"
 "                                               the regular expression.\n"
 "--symdir <dir>               Look for binaries in a directory recursively.\n"
+"--add-version-code           Add version code in branch-list output.\n"
 "--allow-mismatched-build-id  Allow mismatched build ids when searching for debug binaries.\n"
 "-j <jobs>                    Use multiple threads to process branch list files.\n"
 "-z                           Compress branch-list output\n"
@@ -1290,6 +1294,7 @@ class InjectCommand : public Command {
  private:
   bool ParseOptions(const std::vector<std::string>& args) {
     const OptionFormatMap option_formats = {
+        {"--add-version-code", {OptionValueType::NONE, OptionType::SINGLE}},
         {"--allow-mismatched-build-id", {OptionValueType::NONE, OptionType::SINGLE}},
         {"--binary", {OptionValueType::STRING, OptionType::SINGLE}},
         {"--dump-etm", {OptionValueType::STRING, OptionType::SINGLE}},
@@ -1308,6 +1313,7 @@ class InjectCommand : public Command {
       return false;
     }
 
+    add_version_code_ = options.PullBoolValue("--add-version-code");
     if (options.PullBoolValue("--allow-mismatched-build-id")) {
       allow_mismatched_build_id_ = true;
       Dso::AllowMismatchedBuildId();
@@ -1460,6 +1466,9 @@ class InjectCommand : public Command {
     };
 
     auto reader_callback = [&](PerfDataReader& reader) {
+      if (add_version_code_) {
+        reader.SetReadVersionCode(true);
+      }
       reader.AddCallback(etm_callback);
       reader.AddCallback(lbr_callback);
     };
@@ -1559,6 +1568,7 @@ class InjectCommand : public Command {
   ETMDumpOption etm_dump_option_;
   bool compress_ = false;
   bool allow_mismatched_build_id_ = false;
+  bool add_version_code_ = false;
   size_t jobs_ = 1;
 
   std::unique_ptr<Dso> placeholder_dso_;
