@@ -197,10 +197,9 @@ const char* RunDeviceConfigCmd(const char** args, int arg_count) {
 }
 
 bool GetAppInfo(const char* package_name, ProfcollectAppInfo* info) {
-  simpleperf::AppInfo cpp_info;
-  if (simpleperf::GetAppInfo(package_name, &cpp_info)) {
-    info->app_id = cpp_info.app_id;
-    info->profileable = cpp_info.profileable;
+  if (auto cpp_info = simpleperf::GetAppInfo(package_name); cpp_info.has_value()) {
+    info->app_id = cpp_info->app_id;
+    info->profileable = cpp_info->profileable;
     return true;
   }
   return false;

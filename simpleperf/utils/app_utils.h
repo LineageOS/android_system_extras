@@ -17,19 +17,25 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
 namespace simpleperf {
 
 struct AppInfo {
-  uint32_t app_id;
-  bool profileable;
+  uint32_t app_id = 0;
+  bool profileable = false;
+  uint64_t version_code = 0;
 };
 
-// Returns true if the app is found, and populates info.
-bool GetAppInfo(const std::string& package_name, AppInfo* info,
-                const std::string& packages_list_path = "/data/system/packages.list");
+// Returns AppInfo if the app is found in packages_list_path.
+std::optional<AppInfo> GetAppInfo(
+    const std::string& package_name,
+    const std::string& packages_list_path = "/data/system/packages.list");
+
+std::unordered_map<std::string, AppInfo> GetAppInfoMap(
+    const std::string& packages_list_path = "/data/system/packages.list");
 
 #if defined(__ANDROID__)
 // Reads active APEX module version codes from apex-info-list.xml (default:
