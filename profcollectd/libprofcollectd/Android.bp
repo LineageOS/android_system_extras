@@ -71,6 +71,10 @@ rust_library {
 rust_test {
     name: "libprofcollectd_test",
     crate_name: "profcollectd_tests",
+    test_suites: [
+        "general-tests",
+        "device-tests",
+    ],
     srcs: ["lib.rs"],
     rustlibs: [
         "libandroid_logger",
