@@ -386,8 +386,12 @@ std::string BinaryKeyBuilder::GetPackageNameFromAppPath(std::string_view path) {
   if (!BinaryKey::IsAppBinary(path)) {
     return "";
   }
+  // Constants from
+  // frameworks/base/services/core/java/com/android/server/pm/PackageManagerService.java
+  constexpr std::string_view kRandomDirPrefix = "~~";
+  constexpr char kRandomCodepathPrefix = '-';
   std::string_view sub = path.substr(strlen(BinaryKey::kAppPathPrefix));
-  if (sub.starts_with("~~")) {
+  if (sub.starts_with(kRandomDirPrefix)) {
     size_t slash_pos = sub.find('/');
     if (slash_pos == std::string_view::npos) {
       return "";
@@ -399,7 +403,10 @@ std::string BinaryKeyBuilder::GetPackageNameFromAppPath(std::string_view path) {
   if (folder.ends_with(".apk") || folder.ends_with(".vdex") || folder.ends_with(".odex")) {
     return "";
   }
-  size_t dash_pos = folder.rfind('-');
+  // Package names in Android are Java identifiers and cannot contain hyphens ('-').
+  // PackageManagerService constructs code paths as /data/app/~~[randomA]/[pkg]-[randomB]/...
+  // Thus, the first hyphen inside the folder name marks the end of the package name.
+  size_t dash_pos = folder.find(kRandomCodepathPrefix);
   if (dash_pos != std::string_view::npos) {
     folder = folder.substr(0, dash_pos);
   }

@@ -437,6 +437,11 @@ TEST(BranchListFile, binary_key_builder_version_code) {
       BinaryKeyBuilder::GetPackageNameFromAppPath(
           "/data/app/~~hash/com.example.sample.tunnel-hash/base.apk!/lib/arm64-v8a/libgame.so"),
       "com.example.sample.tunnel");
+  EXPECT_EQ(BinaryKeyBuilder::GetPackageNameFromAppPath(
+                "/data/app/~~mN7Pf5kEviNetN0jnm_u3w==/"
+                "com.android.profcollectd.testapp--YHA3iPl7sICriAqIKyNPg==/"
+                "base.apk!/lib/arm64-v8a/libprofcollectd_test_jni.so"),
+            "com.android.profcollectd.testapp");
   EXPECT_EQ(BinaryKeyBuilder::GetPackageNameFromAppPath("/data/app/com.example.app-1/base.apk"),
             "com.example.app");
   EXPECT_EQ(BinaryKeyBuilder::GetPackageNameFromAppPath("/data/app/com.example.app/base.apk"),
