@@ -23,7 +23,10 @@ python_test_host {
     name: "profcollectd_host_test",
     srcs: ["profcollectd_host_test.py"],
     main: "profcollectd_host_test.py",
-    test_suites: ["general-tests"],
+    test_suites: [
+        "general-tests",
+        "device-tests",
+    ],
     test_options: {
         unit_test: false,
     },
