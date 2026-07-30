@@ -16,6 +16,7 @@
 
 //! ProfCollect trace provider trait and helper functions.
 
+mod simpleperf_common;
 mod simpleperf_etm;
 mod simpleperf_lbr;
 
