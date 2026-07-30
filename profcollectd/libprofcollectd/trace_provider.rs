@@ -16,12 +16,10 @@
 
 //! ProfCollect trace provider trait and helper functions.
 
+mod logging;
 mod simpleperf_common;
 mod simpleperf_etm;
 mod simpleperf_lbr;
-
-#[cfg(feature = "test")]
-mod logging;
 
 use anyhow::{Result, anyhow};
 use chrono::Utc;
@@ -30,11 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use logging::LoggingTraceProvider;
 use simpleperf_etm::SimpleperfEtmTraceProvider;
 use simpleperf_lbr::SimpleperfLbrTraceProvider;
-
-#[cfg(feature = "test")]
-use logging::LoggingTraceProvider;
 
 pub trait TraceProvider {
     fn get_name(&self) -> &'static str;
@@ -75,6 +71,14 @@ pub fn prune_memory() {
     }
 }
 
+fn is_logging_trace_provider_enabled() -> bool {
+    rustutils::android::system_properties::read_bool(
+        "debug.profcollectd.enable_logging_trace_provider",
+        false,
+    )
+    .unwrap_or(false)
+}
+
 pub fn get_trace_provider() -> Result<Arc<Mutex<dyn TraceProvider + Send>>> {
     if SimpleperfEtmTraceProvider::supported() {
         log::info!("simpleperf_etm trace provider registered.");
@@ -85,9 +89,11 @@ pub fn get_trace_provider() -> Result<Arc<Mutex<dyn TraceProvider + Send>>> {
         return Ok(Arc::new(Mutex::new(SimpleperfLbrTraceProvider {})));
     }
 
-    #[cfg(feature = "test")]
-    if LoggingTraceProvider::supported() {
-        log::info!("logging trace provider registered.");
+    if LoggingTraceProvider::supported()
+        && crate::config::is_debuggable()
+        && is_logging_trace_provider_enabled()
+    {
+        log::info!("logging trace provider registered for test mode.");
         return Ok(Arc::new(Mutex::new(LoggingTraceProvider {})));
     }
 
