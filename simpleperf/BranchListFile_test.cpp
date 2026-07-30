@@ -368,6 +368,13 @@ class MockBinaryKeyBuilder : public BinaryKeyBuilder {
     return BinaryKeyBuilder::GetApexVersionCode(module_name);
   }
 
+  uint64_t GetAppVersionCode(const std::string& package_name) const override {
+    if (package_name == "com.example.sample.tunnel") {
+      return 100200;
+    }
+    return BinaryKeyBuilder::GetAppVersionCode(package_name);
+  }
+
  private:
   mutable std::vector<std::string> build_id_queried_paths_;
 };
@@ -418,6 +425,36 @@ TEST(BranchListFile, binary_key_builder_fingerprints) {
 }
 
 TEST(BranchListFile, binary_key_builder_version_code) {
+  EXPECT_EQ(
+      BinaryKeyBuilder::GetApexModuleNameFromApexPath("/apex/com.android.runtime/bin/linker64"),
+      "com.android.runtime");
+  EXPECT_EQ(BinaryKeyBuilder::GetApexModuleNameFromApexPath(
+                "/apex/com.android.runtime@340000000/bin/linker64"),
+            "com.android.runtime");
+  EXPECT_EQ(BinaryKeyBuilder::GetApexModuleNameFromApexPath("/system/bin/surfaceflinger"), "");
+
+  EXPECT_EQ(
+      BinaryKeyBuilder::GetPackageNameFromAppPath(
+          "/data/app/~~hash/com.example.sample.tunnel-hash/base.apk!/lib/arm64-v8a/libgame.so"),
+      "com.example.sample.tunnel");
+  EXPECT_EQ(BinaryKeyBuilder::GetPackageNameFromAppPath(
+                "/data/app/~~mN7Pf5kEviNetN0jnm_u3w==/"
+                "com.android.profcollectd.testapp--YHA3iPl7sICriAqIKyNPg==/"
+                "base.apk!/lib/arm64-v8a/libprofcollectd_test_jni.so"),
+            "com.android.profcollectd.testapp");
+  EXPECT_EQ(BinaryKeyBuilder::GetPackageNameFromAppPath("/data/app/com.example.app-1/base.apk"),
+            "com.example.app");
+  EXPECT_EQ(BinaryKeyBuilder::GetPackageNameFromAppPath("/data/app/com.example.app/base.apk"),
+            "com.example.app");
+  EXPECT_EQ(BinaryKeyBuilder::GetPackageNameFromAppPath("/system/bin/surfaceflinger"), "");
+
+  EXPECT_EQ(
+      BinaryKeyBuilder::GetAbiFromAppPath(
+          "/data/app/~~hash/com.example.sample.tunnel-hash/base.apk!/lib/arm64-v8a/libgame.so"),
+      "arm64-v8a");
+  EXPECT_EQ(BinaryKeyBuilder::GetAbiFromAppPath("/data/app/com.example.app-1/base.apk"), "");
+  EXPECT_EQ(BinaryKeyBuilder::GetAbiFromAppPath("/system/bin/surfaceflinger"), "");
+
   MockBinaryKeyBuilder builder;
   builder.SetReadVersionCode(true);
 
@@ -428,4 +465,14 @@ TEST(BranchListFile, binary_key_builder_version_code) {
   EXPECT_EQ(apex_key.type, BinaryType::SYSTEM);
   EXPECT_EQ(apex_key.system_info.apex_info.module_name, "com.android.runtime");
   EXPECT_EQ(apex_key.system_info.apex_info.version_code, 340000000u);
+
+  std::unique_ptr<Dso> app_dso = Dso::CreateDso(
+      DSO_ELF_FILE,
+      "/data/app/~~hash/com.example.sample.tunnel-hash/base.apk!/lib/arm64-v8a/libgame.so");
+  ASSERT_TRUE(app_dso);
+  BinaryKey app_key = builder.Build(app_dso.get());
+  EXPECT_EQ(app_key.type, BinaryType::APP);
+  EXPECT_EQ(app_key.app_info.package_name, "com.example.sample.tunnel");
+  EXPECT_EQ(app_key.app_info.version_code, 100200u);
+  EXPECT_EQ(app_key.app_info.abi, "arm64-v8a");
 }

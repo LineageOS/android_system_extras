@@ -193,35 +193,47 @@ TEST(utils, HasSystemWideRecordingAbility) {
 TEST(utils, GetAppInfo) {
   TemporaryFile tf;
   ASSERT_TRUE(android::base::WriteStringToFile(
-      "com.test.debuggable 10001 1 /data/user/0/com.test.debuggable gp none 0 1\n"
-      "com.test.profileable_shell 10002 0 /data/user/0/com.test.profileable_shell gp none 1 1 1\n"
+      "com.test.debuggable 10001 1 /data/user/0/com.test.debuggable gp none 0 12345 0\n"
+      "com.test.profileable_shell 10002 0 /data/user/0/com.test.profileable_shell gp none 1 "
+      "67890 1\n"
       "com.test.profileable_platform 10003 0 /data/user/0/com.test.profileable_platform gp none 0 "
       "1 1\n"
       "com.test.non_profileable 10004 0 /data/user/0/com.test.non_profileable gp none 0 1 0\n"
       "com.test.old_format 10005 0 /data/user/0/com.test.old_format gp none\n",
       tf.path));
 
-  AppInfo info;
-  ASSERT_TRUE(GetAppInfo("com.test.debuggable", &info, tf.path));
-  ASSERT_EQ(info.app_id, 10001U);
-  ASSERT_FALSE(info.profileable);
+  auto info = GetAppInfo("com.test.debuggable", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10001U);
+  ASSERT_FALSE(info->profileable);
+  ASSERT_EQ(info->version_code, 12345U);
 
-  ASSERT_TRUE(GetAppInfo("com.test.profileable_shell", &info, tf.path));
-  ASSERT_EQ(info.app_id, 10002U);
-  ASSERT_TRUE(info.profileable);
+  info = GetAppInfo("com.test.profileable_shell", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10002U);
+  ASSERT_TRUE(info->profileable);
+  ASSERT_EQ(info->version_code, 67890U);
 
-  ASSERT_TRUE(GetAppInfo("com.test.profileable_platform", &info, tf.path));
-  ASSERT_EQ(info.app_id, 10003U);
-  ASSERT_TRUE(info.profileable);
+  info = GetAppInfo("com.test.profileable_platform", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10003U);
+  ASSERT_TRUE(info->profileable);
 
-  ASSERT_TRUE(GetAppInfo("com.test.non_profileable", &info, tf.path));
-  ASSERT_EQ(info.app_id, 10004U);
-  ASSERT_FALSE(info.profileable);
+  info = GetAppInfo("com.test.non_profileable", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10004U);
+  ASSERT_FALSE(info->profileable);
 
-  ASSERT_TRUE(GetAppInfo("com.test.old_format", &info, tf.path));
-  ASSERT_EQ(info.app_id, 10005U);
-  ASSERT_FALSE(info.profileable);
+  info = GetAppInfo("com.test.old_format", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10005U);
+  ASSERT_FALSE(info->profileable);
 
-  ASSERT_FALSE(GetAppInfo("com.test.non_existent", &info, tf.path));
+  ASSERT_FALSE(GetAppInfo("com.test.non_existent", tf.path).has_value());
+
+  auto map = GetAppInfoMap(tf.path);
+  ASSERT_EQ(map.size(), 5U);
+  ASSERT_EQ(map["com.test.debuggable"].version_code, 12345U);
+  ASSERT_EQ(map["com.test.profileable_shell"].version_code, 67890U);
 }
 #endif  // defined(__ANDROID__)

@@ -364,14 +364,86 @@ NativeBranchProfile NativeBranchProfile::FromLBRData(LBRData&& lbr_data, AddrTyp
   return profile;
 }
 
-std::string BinaryKeyBuilder::GetApexModuleNameFromApexPath(std::string_view path) const {
+static const char* BinaryTypeToString(BinaryType type) {
+  switch (type) {
+    case BinaryType::APP:
+      return "APP";
+    case BinaryType::SYSTEM:
+      return "SYSTEM";
+    case BinaryType::KERNEL:
+      return "KERNEL";
+    case BinaryType::KERNEL_MODULE:
+      return "KERNEL_MODULE";
+  }
+  return "UNKNOWN";
+}
+
+// Parses package name from app binary path. Examples:
+// - /data/app/~~hash/com.example.app-hash/base.apk!/lib/arm64-v8a/libfoo.so -> "com.example.app"
+// - /data/app/com.example.app-hash/base.apk -> "com.example.app"
+// - /data/app/com.example.app/base.apk -> "com.example.app"
+std::string BinaryKeyBuilder::GetPackageNameFromAppPath(std::string_view path) {
+  if (!BinaryKey::IsAppBinary(path)) {
+    return "";
+  }
+  // Constants from
+  // frameworks/base/services/core/java/com/android/server/pm/PackageManagerService.java
+  constexpr std::string_view kRandomDirPrefix = "~~";
+  constexpr char kRandomCodepathPrefix = '-';
+  std::string_view sub = path.substr(strlen(BinaryKey::kAppPathPrefix));
+  if (sub.starts_with(kRandomDirPrefix)) {
+    size_t slash_pos = sub.find('/');
+    if (slash_pos == std::string_view::npos) {
+      return "";
+    }
+    sub = sub.substr(slash_pos + 1);
+  }
+  size_t end_pos = sub.find_first_of("/!");
+  std::string_view folder = (end_pos != std::string_view::npos) ? sub.substr(0, end_pos) : sub;
+  if (folder.ends_with(".apk") || folder.ends_with(".vdex") || folder.ends_with(".odex")) {
+    return "";
+  }
+  // Package names in Android are Java identifiers and cannot contain hyphens ('-').
+  // PackageManagerService constructs code paths as /data/app/~~[randomA]/[pkg]-[randomB]/...
+  // Thus, the first hyphen inside the folder name marks the end of the package name.
+  size_t dash_pos = folder.find(kRandomCodepathPrefix);
+  if (dash_pos != std::string_view::npos) {
+    folder = folder.substr(0, dash_pos);
+  }
+  return std::string(folder);
+}
+
+// Parses ABI from app binary path. Examples:
+// - /data/app/~~hash/com.example.app-hash/base.apk!/lib/arm64-v8a/libfoo.so -> "arm64-v8a"
+// - /data/app/com.example.app/base.apk -> ""
+std::string BinaryKeyBuilder::GetAbiFromAppPath(std::string_view path) {
+  size_t lib_pos = path.rfind("/lib/");
+  if (lib_pos == std::string_view::npos) {
+    return "";
+  }
+  std::string_view sub_lib = path.substr(lib_pos + 5);
+  size_t slash_pos = sub_lib.find('/');
+  if (slash_pos == std::string_view::npos) {
+    return "";
+  }
+  return std::string(sub_lib.substr(0, slash_pos));
+}
+
+// Parses APEX module name from APEX binary path. Examples:
+// - /apex/com.android.runtime/bin/linker64 -> "com.android.runtime"
+// - /apex/com.android.runtime@340000000/bin/linker64 -> "com.android.runtime"
+std::string BinaryKeyBuilder::GetApexModuleNameFromApexPath(std::string_view path) {
   if (!BinaryKey::IsApexBinary(path)) {
     return "";
   }
   std::string_view sub = path.substr(strlen(BinaryKey::kApexPathPrefix));
   size_t slash_pos = sub.find('/');
   if (slash_pos != std::string_view::npos) {
-    return std::string(sub.substr(0, slash_pos));
+    sub = sub.substr(0, slash_pos);
+  }
+  size_t at_pos = sub.find('@');
+  if (at_pos != std::string_view::npos) {
+    sub = sub.substr(0, at_pos);
   }
   return std::string(sub);
 }
@@ -386,6 +458,18 @@ uint64_t BinaryKeyBuilder::GetApexVersionCode(const std::string& module_name) co
   }
   auto it = apex_version_map_->find(module_name);
   return (it != apex_version_map_->end()) ? it->second : 0;
+}
+
+uint64_t BinaryKeyBuilder::GetAppVersionCode(const std::string& package_name) const {
+  if (!app_info_map_.has_value()) {
+#if defined(__ANDROID__)
+    app_info_map_ = GetAppInfoMap();
+#else
+    app_info_map_ = std::unordered_map<std::string, AppInfo>();
+#endif
+  }
+  auto it = app_info_map_->find(package_name);
+  return (it != app_info_map_->end()) ? it->second.version_code : 0;
 }
 
 std::string BinaryKeyBuilder::GetSystemProperty(const std::string& key) const {
@@ -430,7 +514,21 @@ BinaryKey BinaryKeyBuilder::BuildKernelModuleKey(Dso* dso) const {
 }
 
 BinaryKey BinaryKeyBuilder::BuildAppKey(Dso* dso) const {
-  return CreateKey(*dso, BinaryType::APP);
+  BinaryKey key = CreateKey(*dso, BinaryType::APP);
+  if (BinaryKey::IsAppBinary(dso->Path())) {
+    std::string package_name = GetPackageNameFromAppPath(dso->Path());
+    if (!package_name.empty()) {
+      key.app_info.package_name = package_name;
+      if (read_version_code_) {
+        key.app_info.version_code = GetAppVersionCode(package_name);
+      }
+    }
+    std::string abi = GetAbiFromAppPath(dso->Path());
+    if (!abi.empty()) {
+      key.app_info.abi = abi;
+    }
+  }
+  return key;
 }
 
 BinaryKey BinaryKeyBuilder::BuildSystemKey(Dso* dso) const {
@@ -1229,7 +1327,7 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
       PrintIndented(base_indent + 1, "binary[{}].path: {}\n", i, key.path);
       PrintIndented(base_indent + 1, "binary[{}].build_id: {}\n", i, key.build_id.ToString());
       PrintIndented(base_indent + 1, "binary[{}].binary_type: {}\n", i,
-                    DsoTypeToString(binary.dso_type));
+                    BinaryTypeToString(key.type));
       if (key.type == BinaryType::KERNEL) {
         PrintIndented(base_indent + 1, "binary[{}].kernel_start_addr: 0x{:x}\n", i,
                       key.kernel_info.kernel_start_addr);
@@ -1245,6 +1343,16 @@ void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_in
                       module_info.memory_symbol_addr);
         PrintIndented(base_indent + 1, "binary[{}].kernel_module_memory_symbol_len: 0x{:x}\n", i,
                       module_info.memory_symbol_len);
+      } else if (key.type == BinaryType::APP) {
+        if (!key.app_info.package_name.empty()) {
+          PrintIndented(base_indent + 1, "binary[{}].app_package_name: {}\n", i,
+                        key.app_info.package_name);
+          PrintIndented(base_indent + 1, "binary[{}].app_version_code: {}\n", i,
+                        key.app_info.version_code);
+        }
+        if (!key.app_info.abi.empty()) {
+          PrintIndented(base_indent + 1, "binary[{}].app_abi: {}\n", i, key.app_info.abi);
+        }
       } else if (key.type == BinaryType::SYSTEM) {
         if (!key.system_info.apex_info.module_name.empty()) {
           PrintIndented(base_indent + 1, "binary[{}].apex_module_name: {}\n", i,

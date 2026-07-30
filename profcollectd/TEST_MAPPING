@@ -1,0 +1,12 @@
+{
+  "presubmit": [
+    {
+      "name": "libprofcollectd_test"
+    }
+  ],
+  "postsubmit": [
+    {
+      "name": "profcollectd_host_test"
+    }
+  ]
+}

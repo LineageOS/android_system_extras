@@ -26,45 +26,36 @@
 
 namespace simpleperf {
 
-struct PackageListCallbackArg {
-  const char* name;
-  pkg_info* info;
-};
+std::optional<AppInfo> GetAppInfo(const std::string& package_name,
+                                  const std::string& packages_list_path) {
+  auto map = GetAppInfoMap(packages_list_path);
+  auto it = map.find(package_name);
+  if (it != map.end()) {
+    return it->second;
+  }
+  return std::nullopt;
+}
 
-bool GetAppInfo(const std::string& package_name, AppInfo* info,
-                const std::string& packages_list_path) {
-  PackageListCallbackArg arg;
-  arg.name = package_name.c_str();
-  arg.info = nullptr;
-
+std::unordered_map<std::string, AppInfo> GetAppInfoMap(const std::string& packages_list_path) {
+  std::unordered_map<std::string, AppInfo> result;
   auto callback = [](pkg_info* info, void* userdata) -> bool {
-    PackageListCallbackArg* arg = static_cast<PackageListCallbackArg*>(userdata);
-    if (strcmp(arg->name, info->name) == 0) {
-      arg->info = info;
-      return false;  // Stop parsing
-    }
+    auto* map = static_cast<std::unordered_map<std::string, AppInfo>*>(userdata);
+    bool profileable =
+        (info->profileable == PKG_PROFILEABLE || info->profileable == PKG_PROFILEABLE_FROM_SHELL);
+    uint64_t version_code = info->version_code > 0 ? static_cast<uint64_t>(info->version_code) : 0;
+    map->emplace(info->name, AppInfo{
+                                 .app_id = info->uid,
+                                 .profileable = profileable,
+                                 .version_code = version_code,
+                             });
     packagelist_free(info);
     return true;
   };
 
-  bool parse_ok = packagelist_parse_file(packages_list_path.c_str(), callback, &arg);
-
-  if (!parse_ok) {
+  if (!packagelist_parse_file(packages_list_path.c_str(), callback, &result)) {
     LOG(ERROR) << "packagelist_parse_file failed for " << packages_list_path;
-    return false;
   }
-
-  if (arg.info == nullptr) {
-    LOG(DEBUG) << "package " << package_name << " not found in " << packages_list_path;
-    return false;
-  }
-
-  info->app_id = arg.info->uid;
-  info->profileable = (arg.info->profileable == PKG_PROFILEABLE ||
-                       arg.info->profileable == PKG_PROFILEABLE_FROM_SHELL);
-
-  packagelist_free(arg.info);
-  return true;
+  return result;
 }
 
 #if defined(__ANDROID__)
