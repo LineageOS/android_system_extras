@@ -982,6 +982,23 @@ TEST(record_cmd, record_java_app) {
 #endif
 }
 
+#if defined(__ANDROID__)
+static void RecordNativeApp(RecordingAppHelper& helper, const std::string& extra_options = "") {
+  // 1. Install apk.
+  ASSERT_TRUE(helper.InstallApk(GetTestData("EndlessTunnel.apk"), "com.google.sample.tunnel"));
+  // 2. Start the app.
+  ASSERT_TRUE(
+      helper.StartApp("am start -n com.google.sample.tunnel/android.app.NativeActivity -a "
+                      "android.intent.action.MAIN -c android.intent.category.LAUNCHER"));
+  std::string record_cmd = "-e cpu-clock --app com.google.sample.tunnel -g";
+  if (!extra_options.empty()) {
+    record_cmd += " " + extra_options;
+  }
+  // 3. Record perf.data.
+  ASSERT_TRUE(helper.RecordData(record_cmd));
+}
+#endif  // defined(__ANDROID__)
+
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, record_native_app) {
 #if defined(__ANDROID__)
@@ -991,18 +1008,12 @@ TEST(record_cmd, record_native_app) {
   OMIT_TEST_ON_NON_NATIVE_ABIS();
 
   RecordingAppHelper helper;
-  // 1. Install apk.
-  ASSERT_TRUE(helper.InstallApk(GetTestData("EndlessTunnel.apk"), "com.google.sample.tunnel"));
+  RecordNativeApp(helper, "--duration 10");
+  if (HasFailure()) {
+    return;
+  }
 
-  // 2. Start the app.
-  ASSERT_TRUE(
-      helper.StartApp("am start -n com.google.sample.tunnel/android.app.NativeActivity -a "
-                      "android.intent.action.MAIN -c android.intent.category.LAUNCHER"));
-
-  // 3. Record perf.data.
-  ASSERT_TRUE(helper.RecordData("-e cpu-clock --app com.google.sample.tunnel -g --duration 10"));
-
-  // 4. Check perf.data.
+  // Check perf.data.
   auto process_symbol = [&](const char* name) {
     const char* expected_name_with_keyguard = "NativeActivity";  // when screen is locked
     if (strstr(name, expected_name_with_keyguard) != nullptr) {
@@ -1012,6 +1023,28 @@ TEST(record_cmd, record_native_app) {
     return strstr(name, expected_name) != nullptr;
   };
   ASSERT_TRUE(helper.CheckData(process_symbol));
+#else
+  GTEST_LOG_(INFO) << "This test tests a function only available on Android.";
+#endif
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(record_cmd, record_app_uid_option) {
+#if defined(__ANDROID__)
+  OMIT_TEST_ON_NON_NATIVE_ABIS();
+
+  RecordingAppHelper helper;
+  RecordNativeApp(helper, "--record-app-uid --duration 1");
+  if (HasFailure()) {
+    return;
+  }
+
+  std::unique_ptr<RecordFileReader> reader = RecordFileReader::CreateInstance(helper.GetDataPath());
+  ASSERT_TRUE(reader);
+  const auto& meta_info = reader->GetMetaInfoFeature();
+  auto it = meta_info.find("app_uid_map");
+  ASSERT_NE(it, meta_info.end());
+  ASSERT_FALSE(it->second.empty());
 #else
   GTEST_LOG_(INFO) << "This test tests a function only available on Android.";
 #endif

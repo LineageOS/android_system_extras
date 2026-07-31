@@ -21,7 +21,22 @@
 #include <string>
 #include <unordered_map>
 
+#if defined(__ANDROID__)
+#include <cutils/android_filesystem_config.h>
+#include <unistd.h>
+#endif
+
 namespace simpleperf {
+
+#if defined(__ANDROID__)
+constexpr bool IsAppUid(uint32_t uid) {
+  return (uid % AID_USER_OFFSET) >= AID_APP_START;
+}
+
+inline bool IsInAppUid() {
+  return IsAppUid(getuid());
+}
+#endif
 
 struct AppInfo {
   uint32_t app_id = 0;

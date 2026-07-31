@@ -26,6 +26,8 @@ namespace simpleperf {
 
 std::optional<std::set<int>> GetCpusFromString(const std::string& s);
 std::string ToCpuString(const std::set<int>& cpus);
+std::string ToPidString(const std::set<pid_t>& pids);
+std::optional<uint32_t> GetUidForProcess(pid_t pid);
 std::optional<std::set<pid_t>> GetTidsFromString(const std::string& s, bool check_if_exists);
 std::optional<std::set<pid_t>> GetPidsFromStrings(const std::vector<std::string>& strs,
                                                   bool check_if_exists,
