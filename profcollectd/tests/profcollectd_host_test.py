@@ -23,14 +23,22 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Iterator, Sequence
 import unittest
 import uuid
 import zipfile
 
 DUMP_PROFILE = os.environ.get("DUMP_PROFILE") == "1"
 ASSERT_NO_AVC = os.environ.get("ASSERT_NO_AVC") == "1"
-NO_SYNC_BINARIES = os.environ.get("NO_SYNC_BINARIES") == "1"
+# Skip binary syncing when running in automated presubmit/postsubmit CI environments
+# (atest sets LOCAL_MODE=1 for local testing).
+NO_SYNC_BINARIES = (
+    os.environ.get("NO_SYNC_BINARIES") == "1"
+    or os.environ.get("LOCAL_MODE") != "1"
+)
 TEST_USER_ID = int(os.environ.get("TEST_USER_ID", "0"))
+
+TRACE_EXTENSIONS = [".etmtrace", ".lbrtrace", ".loggingtrace"]
 
 TRACE_DIR = f"/data/misc_ce/{TEST_USER_ID}/profcollectd/trace"
 PROFILE_DIR = f"/data/misc_ce/{TEST_USER_ID}/profcollectd/output"
@@ -42,19 +50,24 @@ APP_PROFILE_DIR = f"/data/misc_ce/{TEST_USER_ID}/profcollectd/app_output"
 class DeviceHelper:
   """Helper class to manage device operations and daemon lifecycle."""
 
-  def __init__(self, user_id: int):
+  def __init__(self, user_id: int) -> None:
     self.user_id = user_id
-    self.serial = os.environ.get("ANDROID_SERIAL")
-    if not self.serial:
-      raise RuntimeError("ANDROID_SERIAL env var is not set")
-    self.adb_prefix = ["adb", "-s", self.serial]
     self.product_out = os.environ.get("ANDROID_PRODUCT_OUT")
-    self._synced_binaries = False
-    self.initial_user = None
-    self.report_dir = None
+    self.initial_user: str | None = None
+    self.report_dir: str | None = None
+    self.using_logging_trace_provider: bool = False
 
-  def run_adb(self, args, check=True, capture_output=True):
-    cmd = self.adb_prefix + args
+  def ensure_adb_root(self) -> None:
+    self.run_adb(["root"], check=False)
+    self.run_adb(["wait-for-device"])
+
+  def run_adb(
+      self,
+      args: Sequence[str],
+      check: bool = True,
+      capture_output: bool = True,
+  ) -> subprocess.CompletedProcess[str]:
+    cmd = ["adb"] + list(args)
     try:
       return subprocess.run(
           cmd,
@@ -69,11 +82,7 @@ class DeviceHelper:
       print(f"Stderr: {e.stderr}")
       raise
 
-  def ensure_adb_root(self):
-    print("Running adb root...")
-    self.run_adb(["root"])
-
-  def switch_to_test_user(self):
+  def switch_to_test_user(self) -> None:
     self.initial_user = self.run_adb(
         ["shell", "am", "get-current-user"]
     ).stdout.strip()
@@ -82,31 +91,31 @@ class DeviceHelper:
       self.run_adb(["shell", "am", "switch-user", str(self.user_id)])
       time.sleep(5)
 
-  def restore_initial_user(self):
+  def restore_initial_user(self) -> None:
     if self.initial_user and self.initial_user != str(self.user_id):
       print(f"Restoring user to {self.initial_user}...")
       self.run_adb(["shell", "am", "switch-user", self.initial_user])
 
-  def wake_and_unlock(self):
+  def wake_and_unlock(self) -> None:
     self.run_adb(["shell", "input", "keyevent", "KEYCODE_WAKEUP"])
     self.run_adb(["shell", "wm", "dismiss-keyguard"])
 
-  def clear_logcat(self):
+  def clear_logcat(self) -> None:
     self.run_adb(["logcat", "-c"])
 
-  def verify_daemon_running(self):
+  def verify_daemon_running(self) -> None:
     ps_result = self.run_adb(["shell", "ps", "-A"])
     if "profcollectd" not in ps_result.stdout:
       raise RuntimeError("profcollectd process not found")
 
-  def initialize_report_dir(self):
+  def initialize_report_dir(self) -> None:
     is_debuggable_res = self.run_adb(["shell", "getprop", "ro.debuggable"])
     is_debuggable = is_debuggable_res.stdout.strip() == "1"
     self.report_dir = (
         "/data/misc/profcollectd/report" if is_debuggable else REPORT_DIR
     )
 
-  def check_logcat_avc(self):
+  def check_logcat_avc(self) -> None:
     print("Checking logcat for profcollectd errors/warnings...")
     logcat = self.run_adb(["logcat", "-d"]).stdout
     relevant_lines = []
@@ -127,16 +136,13 @@ class DeviceHelper:
           + "\n".join(avc_lines)
       )
 
-  def restart_daemon(self):
+  def restart_daemon(self) -> None:
     print("Restarting profcollectd...")
     self.run_adb(["shell", "stop", "profcollectd"], check=False)
-    if not self._synced_binaries:
-      self.sync_binaries()
-      self._synced_binaries = True
     self.run_adb(["shell", "start", "profcollectd"])
     time.sleep(2)
 
-  def sync_binaries(self):
+  def sync_binaries(self) -> None:
     if NO_SYNC_BINARIES:
       print("Skipping binary sync.")
       return
@@ -178,7 +184,12 @@ class DeviceHelper:
     for local, remote in binaries:
       self.run_adb(["push", str(Path(self.product_out) / local), remote])
 
-  def create_file(self, path, date_str=None, content=None):
+  def create_file(
+      self,
+      path: str,
+      date_str: str | None = None,
+      content: str | None = None,
+  ) -> None:
     quoted_path = shlex.quote(path)
     if content is not None:
       cmd = f"printf -- %s {shlex.quote(content)} > {quoted_path}"
@@ -192,7 +203,7 @@ class DeviceHelper:
     if content is not None and date_str:
       self.run_adb(["shell", "touch", "-d", date_str, quoted_path])
 
-  def delete_files(self, path):
+  def delete_files(self, path: str) -> None:
     if "*" in path:
       dir_part, glob_part = path.rsplit("/", 1)
       shell_cmd = f"rm -rf {shlex.quote(dir_part)}/{glob_part}"
@@ -200,16 +211,69 @@ class DeviceHelper:
       shell_cmd = f"rm -rf {shlex.quote(path)}"
     self.run_adb(["shell", shell_cmd], check=False)
 
-  def find_files(self, directory, suffix):
+  def find_files(
+      self, directory: str, suffix: str | Sequence[str]
+  ) -> list[str]:
     ls_result = self.run_adb(
         ["shell", "ls", shlex.quote(directory)], check=False
     )
     if ls_result.returncode != 0:
       return []
     files = ls_result.stdout.strip().split()
-    return [f for f in files if f.endswith(suffix)]
+    suffixes = tuple(suffix) if isinstance(suffix, (list, tuple)) else suffix
+    return [f for f in files if f.endswith(suffixes)]
 
-  def clear_data(self):
+  def has_hardware_trace_support(self) -> bool:
+    try:
+      etm_cmd = [
+          "shell",
+          "simpleperf",
+          "record",
+          "-e",
+          "cs-etm:u",
+          "-o",
+          "/data/local/tmp/perf.data",
+          "sleep",
+          "1",
+      ]
+      if self.run_adb(etm_cmd, check=False).returncode == 0:
+        return True
+
+      lbr_cmd = [
+          "shell",
+          "simpleperf",
+          "record",
+          "-e",
+          "BR_INST_RETIRED.NEAR_TAKEN:u",
+          "-b",
+          "-o",
+          "/data/local/tmp/perf.data",
+          "sleep",
+          "1",
+      ]
+      return self.run_adb(lbr_cmd, check=False).returncode == 0
+    finally:
+      self.delete_files("/data/local/tmp/perf.data")
+
+  def enable_logging_trace_provider(self) -> None:
+    self.run_adb([
+        "shell",
+        "setprop",
+        "debug.profcollectd.enable_logging_trace_provider",
+        "1",
+    ])
+    self.using_logging_trace_provider = True
+
+  def disable_logging_trace_provider(self) -> None:
+    self.run_adb([
+        "shell",
+        "setprop",
+        "debug.profcollectd.enable_logging_trace_provider",
+        '""',
+    ])
+    self.using_logging_trace_provider = False
+
+  def clear_data(self) -> None:
     print(f"Clearing old data for user {self.user_id}...")
     report_target = self.report_dir or REPORT_DIR
     for path in [
@@ -221,27 +285,37 @@ class DeviceHelper:
     ]:
       self.delete_files(path)
 
-  def profcollectctl(self, args, check=True):
+  def profcollectctl(
+      self, args: Sequence[str], check: bool = True
+  ) -> subprocess.CompletedProcess[str]:
     return self.run_adb(
         ["shell", "profcollectctl"] + list(args) + ["--user", str(self.user_id)],
         check=check,
     )
 
-  def trace_system(self, tag, duration_ms=2000, check=True):
+  def trace_system(
+      self, tag: str, duration_ms: int = 2000, check: bool = True
+  ) -> subprocess.CompletedProcess[str]:
     return self.profcollectctl(
         ["trace", "-t", tag, "-d", str(duration_ms)], check=check
     )
 
-  def trace_app(self, package_name, tag, duration_ms=2000, check=True):
+  def trace_app(
+      self,
+      package_name: str,
+      tag: str,
+      duration_ms: int = 2000,
+      check: bool = True,
+  ) -> subprocess.CompletedProcess[str]:
     return self.profcollectctl(
         ["trace-app", package_name, "-t", tag, "-d", str(duration_ms)],
         check=check,
     )
 
-  def process(self):
+  def process(self) -> subprocess.CompletedProcess[str]:
     return self.profcollectctl(["process"])
 
-  def generate_report(self):
+  def generate_report(self) -> str:
     print("Generating report...")
     report_res = self.profcollectctl(["report"])
     match = re.search(r"Report created at: ([\w-]+)", report_res.stdout)
@@ -253,7 +327,7 @@ class DeviceHelper:
     print(f"Generated report: {report_filename}")
     return report_filename
 
-  def set_space_limit(self, limit_mb):
+  def set_space_limit(self, limit_mb: int) -> None:
     self.run_adb([
         "shell",
         "device_config",
@@ -264,7 +338,7 @@ class DeviceHelper:
     ])
     self.restart_daemon()
 
-  def clear_space_limit(self):
+  def clear_space_limit(self) -> None:
     self.run_adb([
         "shell",
         "device_config",
@@ -278,11 +352,11 @@ class DeviceHelper:
 class WorkloadHelper:
   """Context managers for generating background workload during traces."""
 
-  def __init__(self, device: DeviceHelper):
+  def __init__(self, device: DeviceHelper) -> None:
     self.device = device
 
   @contextmanager
-  def system_workload(self):
+  def system_workload(self) -> Iterator[None]:
     print("Waking up screen and generating background UI workload...")
     self.device.wake_and_unlock()
     self.device.run_adb(["shell", "input", "keyevent", "KEYCODE_HOME"])
@@ -304,14 +378,16 @@ class WorkloadHelper:
       self.device.run_adb(["shell", "cmd", "statusbar", "collapse"], check=False)
 
   @contextmanager
-  def app_workload(self, package_name, start_args):
+  def app_workload(
+      self, package_name: str, start_args: Sequence[str]
+  ) -> Iterator[None]:
     print("Waking up screen...")
     self.device.wake_and_unlock()
     self.device.run_adb(["shell", "input", "keyevent", "KEYCODE_HOME"])
 
     print(f"Starting {package_name}...")
     self.device.run_adb(
-        ["shell", "am", "start", "--user", str(self.device.user_id)] + start_args
+        ["shell", "am", "start", "--user", str(self.device.user_id)] + list(start_args)
     )
     time.sleep(1)
 
@@ -339,7 +415,7 @@ class WorkloadHelper:
       )
       self.device.run_adb(["shell", "pkill", "-f", "input keyevent"], check=False)
 
-  def stop_background_workloads(self):
+  def stop_background_workloads(self) -> None:
     self.device.run_adb(["shell", "pkill", "-f", "cmd statusbar"], check=False)
     self.device.run_adb(["shell", "cmd", "statusbar", "collapse"], check=False)
     self.device.run_adb(["shell", "pkill", "-f", "input keyevent"], check=False)
@@ -359,10 +435,15 @@ class WorkloadHelper:
 class ProfileVerifier:
   """Verification helper for trace files, profiles, and report zip archives."""
 
-  def __init__(self, device: DeviceHelper):
+  def __init__(self, device: DeviceHelper) -> None:
     self.device = device
 
-  def assert_file_exists(self, directory, suffix, msg=None):
+  def assert_file_exists(
+      self,
+      directory: str,
+      suffix: str | Sequence[str],
+      msg: str | None = None,
+  ) -> str:
     files = self.device.find_files(directory, suffix)
     if not files:
       raise AssertionError(
@@ -370,7 +451,12 @@ class ProfileVerifier:
       )
     return files[0]
 
-  def assert_file_not_exists(self, directory, suffix, msg=None):
+  def assert_file_not_exists(
+      self,
+      directory: str,
+      suffix: str | Sequence[str],
+      msg: str | None = None,
+  ) -> None:
     files = self.device.find_files(directory, suffix)
     if files:
       raise AssertionError(
@@ -380,10 +466,15 @@ class ProfileVerifier:
       )
 
   def verify_trace_and_profile(
-      self, tag, trace_dir=TRACE_DIR, profile_dir=PROFILE_DIR
-  ):
+      self,
+      tag: str,
+      trace_dir: str = TRACE_DIR,
+      profile_dir: str = PROFILE_DIR,
+  ) -> None:
     trace_file = self.assert_file_exists(
-        trace_dir, f"_{tag}.etmtrace", f"No trace file found for tag {tag}"
+        trace_dir,
+        [f"_{tag}{ext}" for ext in TRACE_EXTENSIONS],
+        f"No trace file found for tag {tag}",
     )
     print(f"Found trace file: {trace_file}")
 
@@ -396,7 +487,10 @@ class ProfileVerifier:
         "Trace file was not deleted after processing",
     )
 
-    expected_profile = trace_file.replace(".etmtrace", ".data")
+    expected_profile = trace_file
+    for ext in TRACE_EXTENSIONS:
+      expected_profile = expected_profile.replace(ext, ".data")
+
     self.assert_file_exists(
         profile_dir,
         expected_profile,
@@ -406,7 +500,14 @@ class ProfileVerifier:
     self.verify_profile_content(f"{profile_dir}/{expected_profile}")
     print(f"Verified trace file and profile content for tag {tag}")
 
-  def verify_profile_content(self, profile_file_path):
+  def verify_profile_content(self, profile_file_path: str) -> None:
+    if self.device.using_logging_trace_provider:
+      print(
+          "Logging trace provider in use: skipping detailed profile branch"
+          " data verification."
+      )
+      return
+
     print(f"Dumping profile {profile_file_path}...")
     dump_res = self.device.run_adb(
         ["shell", "simpleperf", "dump", "-i", profile_file_path]
@@ -429,7 +530,9 @@ class ProfileVerifier:
           f"Profile dump does not contain valid branch data:\n{dump_output}"
       )
 
-  def verify_report_files(self, report_filename, expected_files):
+  def verify_report_files(
+      self, report_filename: str, expected_files: Sequence[str]
+  ) -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
       local_path = os.path.join(tmpdir, "report.zip")
       self.device.run_adb(
@@ -460,26 +563,53 @@ class ProfileVerifier:
 class ProfcollectdHostTest(unittest.TestCase):
   """Host test suite verifying profcollectd trace collection, processing, and reporting."""
 
-  def setUp(self):
-    self.device = DeviceHelper(TEST_USER_ID)
+  device: DeviceHelper
+
+  @classmethod
+  def setUpClass(cls) -> None:
+    super().setUpClass()
+    serial = os.environ.get("ANDROID_SERIAL", "")
+    if serial.startswith("null-device"):
+      raise unittest.SkipTest(
+          f"Skipping host-driven device test: ANDROID_SERIAL is {serial}"
+      )
+    cls.device = DeviceHelper(TEST_USER_ID)
+    cls.device.ensure_adb_root()
+    cls.device.sync_binaries()
+    cls.device.switch_to_test_user()
+    cls.device.wake_and_unlock()
+    if not cls.device.has_hardware_trace_support():
+      print(
+          "Hardware trace (ETM/LBR) not supported: enabling"
+          " debug.profcollectd.enable_logging_trace_provider"
+      )
+      cls.device.enable_logging_trace_provider()
+    else:
+      print("Hardware trace supported: using native ETM/LBR trace provider.")
+
+  @classmethod
+  def tearDownClass(cls) -> None:
+    if hasattr(cls, "device"):
+      if cls.device.using_logging_trace_provider:
+        cls.device.disable_logging_trace_provider()
+      cls.device.restore_initial_user()
+    super().tearDownClass()
+
+  def setUp(self) -> None:
     self.workload = WorkloadHelper(self.device)
     self.verifier = ProfileVerifier(self.device)
 
-    self.device.ensure_adb_root()
-    self.device.switch_to_test_user()
-    self.device.wake_and_unlock()
     self.device.clear_logcat()
     self.device.restart_daemon()
     self.device.verify_daemon_running()
     self.device.initialize_report_dir()
     self.device.clear_data()
 
-  def tearDown(self):
+  def tearDown(self) -> None:
     self.workload.stop_background_workloads()
     self.device.check_logcat_avc()
-    self.device.restore_initial_user()
 
-  def get_expired_report_filename(self):
+  def get_expired_report_filename(self) -> str:
     intervals = int((time.time() - 15 * 24 * 3600 + 12219292800) * 10000000)
     time_low = intervals & 0xFFFFFFFF
     time_mid = (intervals >> 32) & 0xFFFF
@@ -497,12 +627,12 @@ class ProfcollectdHostTest(unittest.TestCase):
     )
     return str(u)
 
-  def test_trace_system(self):
+  def test_trace_system(self) -> None:
     with self.workload.system_workload():
       self.device.trace_system("system_trace", duration_ms=2000)
       self.verifier.verify_trace_and_profile("system_trace")
 
-  def test_trace_app(self):
+  def test_trace_app(self) -> None:
     with self.workload.app_workload(
         "com.android.settings", ["-a", "android.settings.SETTINGS"]
     ):
@@ -513,7 +643,7 @@ class ProfcollectdHostTest(unittest.TestCase):
           "app_trace", trace_dir=APP_TRACE_DIR, profile_dir=APP_PROFILE_DIR
       )
 
-  def test_process_and_report(self):
+  def test_process_and_report(self) -> None:
     print("Recording first trace...")
     with self.workload.system_workload():
       self.device.trace_system("test_report_1", duration_ms=2000)
@@ -524,14 +654,14 @@ class ProfcollectdHostTest(unittest.TestCase):
       self.device.trace_system("test_report_2", duration_ms=2000)
 
     self.assertEqual(
-        len(self.device.find_files(TRACE_DIR, ".etmtrace")), 2
+        len(self.device.find_files(TRACE_DIR, TRACE_EXTENSIONS)), 2
     )
 
     print("Processing traces...")
     self.device.process()
 
     self.assertEqual(
-        len(self.device.find_files(TRACE_DIR, ".etmtrace")), 0
+        len(self.device.find_files(TRACE_DIR, TRACE_EXTENSIONS)), 0
     )
     self.assertEqual(
         len(self.device.find_files(PROFILE_DIR, ".data")), 2
@@ -547,7 +677,7 @@ class ProfcollectdHostTest(unittest.TestCase):
         ["test_report_1.data", "test_report_2.data", "config.json", "trace.log"],
     )
 
-  def test_remove_old_report(self):
+  def test_remove_old_report(self) -> None:
     expired_ts = (
         datetime.datetime.now() - datetime.timedelta(days=15)
     ).strftime("%Y-%m-%dT%H:%M:%S")
@@ -557,9 +687,10 @@ class ProfcollectdHostTest(unittest.TestCase):
         f"{self.device.report_dir}/{old_report_filename}.zip", expired_ts
     )
     self.device.create_file(f"{PROFILE_DIR}/fake.data", expired_ts)
-    self.device.create_file(f"{TRACE_DIR}/fake_old.etmtrace", expired_ts)
     self.device.create_file(f"{APP_PROFILE_DIR}/fake_app.data", expired_ts)
-    self.device.create_file(f"{APP_TRACE_DIR}/fake_app_old.etmtrace", expired_ts)
+    for ext in TRACE_EXTENSIONS:
+      self.device.create_file(f"{TRACE_DIR}/fake_old{ext}", expired_ts)
+      self.device.create_file(f"{APP_TRACE_DIR}/fake_app_old{ext}", expired_ts)
 
     self.device.create_file(f"{PROFILE_DIR}/current.data")
 
@@ -569,21 +700,22 @@ class ProfcollectdHostTest(unittest.TestCase):
         self.device.report_dir, f"{old_report_filename}.zip"
     )
     self.verifier.assert_file_not_exists(PROFILE_DIR, "fake.data")
-    self.verifier.assert_file_not_exists(TRACE_DIR, "fake_old.etmtrace")
     self.verifier.assert_file_not_exists(APP_PROFILE_DIR, "fake_app.data")
-    self.verifier.assert_file_not_exists(APP_TRACE_DIR, "fake_app_old.etmtrace")
+    for ext in TRACE_EXTENSIONS:
+      self.verifier.assert_file_not_exists(TRACE_DIR, f"fake_old{ext}")
+      self.verifier.assert_file_not_exists(APP_TRACE_DIR, f"fake_app_old{ext}")
 
     self.verifier.assert_file_exists(
         self.device.report_dir, f"{report_filename}.zip"
     )
 
-  def test_space_limit(self):
+  def test_space_limit(self) -> None:
     print("Testing space limit check across trace directories...")
     self.device.set_space_limit(0)
 
     try:
       self.device.create_file(
-          f"{APP_TRACE_DIR}/existing_app_trace.etmtrace",
+          f"{APP_TRACE_DIR}/existing_app_trace.loggingtrace",
           content="dummy_data",
       )
 
@@ -591,7 +723,7 @@ class ProfcollectdHostTest(unittest.TestCase):
           "blocked_system_trace", duration_ms=1000, check=False
       )
       self.verifier.assert_file_not_exists(
-          TRACE_DIR, "_blocked_system_trace.etmtrace"
+          TRACE_DIR, [f"_blocked_system_trace{ext}" for ext in TRACE_EXTENSIONS]
       )
 
       self.device.trace_app(
@@ -601,10 +733,10 @@ class ProfcollectdHostTest(unittest.TestCase):
           check=False,
       )
       self.verifier.assert_file_not_exists(
-          APP_TRACE_DIR, "_blocked_app_trace.etmtrace"
+          APP_TRACE_DIR, [f"_blocked_app_trace{ext}" for ext in TRACE_EXTENSIONS]
       )
     finally:
-      self.device.delete_files(f"{APP_TRACE_DIR}/existing_app_trace.etmtrace")
+      self.device.delete_files(f"{APP_TRACE_DIR}/existing_app_trace.loggingtrace")
       self.device.clear_space_limit()
 
 
