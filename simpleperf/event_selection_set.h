@@ -28,6 +28,7 @@
 #include <android-base/macros.h>
 
 #include "AddrFilter.h"
+#include "ETMRecorder.h"
 #include "IOEventLoop.h"
 #include "RecordReadThread.h"
 #include "event_attr.h"
@@ -127,6 +128,7 @@ class EventSelectionSet {
   void EnableSwitchRecord();
   void WakeupPerSample();
   void SetAddrFilters(std::vector<AddrFilter>&& filters) { addr_filters_ = std::move(filters); }
+  void SetEtmOptions(const ETMRecordingOptions& options) { etm_options_ = options; }
   bool SetTracepointFilter(const std::string& filter);
 
   template <typename Collection = std::vector<pid_t>>
@@ -247,6 +249,7 @@ class EventSelectionSet {
   bool has_sample_event_ = false;
   std::optional<bool> atrace_enabled_;
   std::vector<AddrFilter> addr_filters_;
+  ETMRecordingOptions etm_options_;
   std::optional<SampleRate> sample_rate_;
   std::optional<std::vector<int>> cpus_;
 

@@ -75,40 +75,42 @@ TEST(ETMRecorder, get_etm_event_name_with_configs) {
   ASSERT_TRUE(res1.has_value()) << res1.error();
 
   // 1. Default options with TRBE sink present.
-  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm"), "cs-etm/contextid=1/");
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm", {}), "cs-etm/contextid=1/");
 
   // 2. Explicit ETR sinks.
-  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/@tmc_etr0/"),
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/@tmc_etr0/", {}),
             "cs-etm/contextid=1,sinkid=0x1/");
-  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/@tmc_etr1/"),
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/@tmc_etr1/", {}),
             "cs-etm/contextid=1,sinkid=0x2/");
 
   // 3. Custom options: timestamp, cycles, retstack, threshold.
-  recorder->SetRecordTimestamp(true);
-  recorder->SetTimestampInterval(4);
-  recorder->SetRecordCycles(true);
-  recorder->SetCycleThreshold(100);
-  recorder->SetUseRetStack(true);
+  ETMRecordingOptions options;
+  options.record_timestamp = true;
+  options.timestamp_interval = 4;
+  options.record_cycles = true;
+  options.cycle_threshold = 100;
+  options.use_retstack = true;
 
-  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm"),
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm", options),
             "cs-etm/cc_threshold=100,contextid=1,cycacc=1,retstack=1,timestamp=4/");
   // 4. Modifiers like :u, :k, or sink with modifier.
-  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm:u"),
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm:u", options),
             "cs-etm/cc_threshold=100,contextid=1,cycacc=1,retstack=1,timestamp=4/u");
-  ASSERT_FALSE(recorder->GetEtmEventNameWithConfigs("cs-etm/@invalid_sink/").has_value());
+  ASSERT_FALSE(recorder->GetEtmEventNameWithConfigs("cs-etm/@invalid_sink/", options).has_value());
 
   // 5. Pre-existing custom options in / / combined with -- options.
   // Custom timestamp=2 overrides default timestamp interval=4 while merging cc_threshold,
   // contextid, cycacc, retstack.
-  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/timestamp=2/"),
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/timestamp=2/", options),
             "cs-etm/cc_threshold=100,contextid=1,cycacc=1,retstack=1,timestamp=2/");
 
   // Custom contextid2=1 and timestamp=8 combined with modifier /u.
-  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/contextid2=1,timestamp=8/u"),
+  ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm/contextid2=1,timestamp=8/u", options),
             "cs-etm/cc_threshold=100,contextid2=1,cycacc=1,retstack=1,timestamp=8/u");
 
   // Verify etm_config_reg_ bitmask matches the merged options.
-  auto etm_event_name = recorder->GetEtmEventNameWithConfigs("cs-etm/contextid2=1,timestamp=8/u");
+  auto etm_event_name =
+      recorder->GetEtmEventNameWithConfigs("cs-etm/contextid2=1,timestamp=8/u", options);
   ASSERT_TRUE(etm_event_name.has_value());
   ScopedEventTypes scoped_types(
       "cs-etm/cc_threshold=100,contextid2=1,cycacc=1,retstack=1,timestamp=8/,10,0,0,0,0");
