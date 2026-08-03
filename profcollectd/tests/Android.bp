@@ -23,6 +23,9 @@ python_test_host {
     name: "profcollectd_host_test",
     srcs: ["profcollectd_host_test.py"],
     main: "profcollectd_host_test.py",
+    device_common_data: [
+        ":ProfcollectdTestApp",
+    ],
     test_suites: [
         "general-tests",
         "device-tests",
@@ -33,5 +36,6 @@ python_test_host {
     target_required: [
         "profcollectd",
         "profcollectctl",
+        "ProfcollectdTestApp",
     ],
 }
