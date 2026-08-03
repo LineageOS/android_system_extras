@@ -37,7 +37,6 @@ struct simple_fb {
 };
 
 static struct simple_fb gr_fbs[2];
-static unsigned gr_active_fb = 0;
 
 static int gr_fb_fd = -1;
 static int gr_vt_fd = -1;
@@ -163,8 +162,7 @@ int gr_init(int bpp, int id)
 
     gr_vt_fd = fd;
 
-        /* start with 0 as front (displayed) and 1 as back (drawing) */
-    gr_active_fb = id;
+    /* start with 0 as front (displayed) and 1 as back (drawing) */
     set_active_framebuffer(id);
 
     return 0;
