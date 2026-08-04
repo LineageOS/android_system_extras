@@ -1489,25 +1489,6 @@ TEST(record_cmd, kprobe_option) {
   ASSERT_TRUE(RunRecordCmd({"--group", "kprobes:do_sys_openat2"}));
 }
 
-static uint64_t GetSymbolOffset(const std::string& elf_path, const std::string& symbol_name) {
-  ElfStatus status;
-  auto elf = ElfFile::Open(elf_path, &status);
-  if (!elf) {
-    return 0;
-  }
-  uint64_t vaddr = 0;
-  auto callback = [&](const ElfFileSymbol& symbol) {
-    if (symbol.name == symbol_name) {
-      vaddr = symbol.vaddr;
-    }
-  };
-  elf->ParseSymbols(callback);
-  if (vaddr == 0) {
-    elf->ParseDynamicSymbols(callback);
-  }
-  return vaddr;
-}
-
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, uprobe_option) {
   TEST_REQUIRE_ROOT();
