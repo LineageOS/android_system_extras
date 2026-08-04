@@ -116,6 +116,12 @@ pub fn get_sampling_period() -> Duration {
     )
 }
 
+pub fn get_lbr_sample_period() -> String {
+    // Use a prime value to make sure that there are no weird interactions with e.g. short loops.
+    let default_period = 500009u64;
+    get_device_config("lbr_sample_period", default_period).unwrap_or(default_period).to_string()
+}
+
 fn get_property<T>(key: &str, default_value: T) -> Result<T>
 where
     T: FromStr + ToString,
@@ -152,4 +158,27 @@ fn get_kernel_release() -> String {
 
 pub fn is_debuggable() -> bool {
     rustutils::android::system_properties::read_bool("ro.debuggable", false).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustutils::android::system_properties;
+
+    #[test]
+    fn test_get_lbr_sample_period() {
+        let property_name = "persist.device_config.profcollect_native_boot.lbr_sample_period";
+        let default_period = "500009";
+
+        // Ensure default fallback works when unset or empty.
+        let _ = system_properties::write(property_name, "");
+        assert_eq!(get_lbr_sample_period(), default_period);
+
+        // Verify custom sampling period is read correctly when property write succeeds.
+        if system_properties::write(property_name, "100003").is_ok() {
+            assert_eq!(get_lbr_sample_period(), "100003");
+            let _ = system_properties::write(property_name, "");
+            assert_eq!(get_lbr_sample_period(), default_period);
+        }
+    }
 }

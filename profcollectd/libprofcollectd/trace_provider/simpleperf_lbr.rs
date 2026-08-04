@@ -16,6 +16,7 @@
 
 //! Trace provider backed by Intel LBR, using simpleperf tool.
 
+use crate::config;
 use crate::trace_provider::TraceProvider;
 use anyhow::Result;
 use std::path::Path;
@@ -24,8 +25,6 @@ use std::time::Duration;
 use super::simpleperf_common;
 
 static LBR_TRACEFILE_EXTENSION: &str = "lbrtrace";
-// Use a prime value to make sure that there are no weird interactions with e.g. short loops.
-static LBR_SAMPLE_PERIOD: &str = "500009";
 
 pub struct SimpleperfLbrTraceProvider {}
 
@@ -52,13 +51,14 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
         } else {
             "BR_INST_RETIRED.NEAR_TAKEN:u"
         };
+        let lbr_sample_period = config::get_lbr_sample_period();
         simpleperf_common::record(
             trace_dir,
             tag,
             LBR_TRACEFILE_EXTENSION,
             event_name,
             sampling_period,
-            &["-a", "--binary", binary_filter, "-c", LBR_SAMPLE_PERIOD, "-b", "--exclude-perf"],
+            &["-a", "--binary", binary_filter, "-c", &lbr_sample_period, "-b", "--exclude-perf"],
         );
     }
 
@@ -69,13 +69,14 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
         sampling_period: &Duration,
         processes: &str,
     ) {
+        let lbr_sample_period = config::get_lbr_sample_period();
         simpleperf_common::record(
             trace_dir,
             tag,
             LBR_TRACEFILE_EXTENSION,
             "BR_INST_RETIRED.NEAR_TAKEN:u",
             sampling_period,
-            &["-p", processes, "-c", LBR_SAMPLE_PERIOD, "-b"],
+            &["-p", processes, "-c", &lbr_sample_period, "-b"],
         );
     }
 
