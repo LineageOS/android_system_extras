@@ -1126,35 +1126,40 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     etm_flush_interval_ = std::chrono::milliseconds(interval);
   }
 
+  std::optional<ETMRecordingOptions> etm_options;
+  auto get_etm_options = [&]() -> ETMRecordingOptions& {
+    if (!etm_options.has_value()) {
+      etm_options.emplace();
+    }
+    return etm_options.value();
+  };
+
   if (options.PullBoolValue("--record-timestamp")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetRecordTimestamp(true);
+    get_etm_options().record_timestamp = true;
   }
 
   if (options.PullBoolValue("--record-cycles")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetRecordCycles(true);
+    get_etm_options().record_cycles = true;
   }
 
   if (options.PullBoolValue("--use-ret-stack")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetUseRetStack(true);
+    get_etm_options().use_retstack = true;
   }
 
   if (!options.PullUintValue("--delay", &delay_in_ms_)) {
     return false;
   }
 
-  size_t cyc_threshold;
-  if (options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetCycleThreshold(cyc_threshold);
+  if (size_t cyc_threshold = 0; options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
+    get_etm_options().cycle_threshold = cyc_threshold;
   }
 
-  size_t ts_interval = 1;
-  if (options.PullUintValue("--timestamp-interval", &ts_interval, 0, 15)) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetTimestampInterval(ts_interval);
+  if (size_t ts_interval = 1; options.PullUintValue("--timestamp-interval", &ts_interval, 0, 15)) {
+    get_etm_options().timestamp_interval = ts_interval;
+  }
+
+  if (etm_options.has_value()) {
+    event_selection_set_.SetEtmOptions(etm_options.value());
   }
 
   if (!options.PullDoubleValue("--duration", &duration_in_sec_, 1e-9)) {

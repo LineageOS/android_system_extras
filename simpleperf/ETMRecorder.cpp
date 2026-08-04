@@ -249,7 +249,7 @@ static void ParseEtmEventName(std::string_view name_without_mod,
 }
 
 std::optional<std::string> ETMRecorder::GetEtmEventNameWithConfigs(
-    std::string_view event_type_name) {
+    std::string_view event_type_name, const ETMRecordingOptions& options) {
   bool need_etr = event_type_name.find("etr") != std::string::npos;
   if (auto result = CheckEtmSupport(need_etr); !result.has_value()) {
     LOG(ERROR) << result.error();
@@ -271,24 +271,24 @@ std::optional<std::string> ETMRecorder::GetEtmEventNameWithConfigs(
     }
   }
 
-  if (record_timestamp_ && !config_map.contains("timestamp")) {
+  if (options.record_timestamp && !config_map.contains("timestamp")) {
     if (CheckAllCpus(&ETMPerCpu::IsTimestampSupported)) {
-      config_map["timestamp"] = std::to_string(timestamp_interval_);
+      config_map["timestamp"] = std::to_string(options.timestamp_interval);
     }
   }
 
-  if (record_cycles_) {
+  if (options.record_cycles) {
     if (CheckAllCpus(&ETMPerCpu::IsCycAccSupported)) {
       if (!config_map.contains("cycacc")) {
         config_map["cycacc"] = "1";
       }
-      if (cycle_threshold_ && !config_map.contains("cc_threshold")) {
-        config_map["cc_threshold"] = std::to_string(cycle_threshold_);
+      if (options.cycle_threshold && !config_map.contains("cc_threshold")) {
+        config_map["cc_threshold"] = std::to_string(options.cycle_threshold);
       }
     }
   }
 
-  if (use_retstack_ && !config_map.contains("retstack")) {
+  if (options.use_retstack && !config_map.contains("retstack")) {
     if (CheckAllCpus(&ETMPerCpu::IsRetStackSupported)) {
       config_map["retstack"] = "1";
     } else {
@@ -378,26 +378,6 @@ size_t ETMRecorder::GetAddrFilterPairs() {
     --min_pairs;  // One pair is used by the kernel to set default addr filter.
   }
   return min_pairs;
-}
-
-void ETMRecorder::SetRecordTimestamp(bool record) {
-  record_timestamp_ = record;
-}
-
-void ETMRecorder::SetTimestampInterval(size_t interval) {
-  timestamp_interval_ = interval;
-}
-
-void ETMRecorder::SetRecordCycles(bool record) {
-  record_cycles_ = record;
-}
-
-void ETMRecorder::SetCycleThreshold(size_t threshold) {
-  cycle_threshold_ = threshold;
-}
-
-void ETMRecorder::SetUseRetStack(bool use) {
-  use_retstack_ = use;
 }
 
 }  // namespace simpleperf
