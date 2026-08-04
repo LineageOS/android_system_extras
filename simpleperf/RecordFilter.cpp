@@ -155,7 +155,7 @@ class UidFilter : public RecordFilterCondition {
     if (auto it = pid_to_uid_map_.find(pid); it != pid_to_uid_map_.end()) {
       uid = it->second;
     } else {
-      uid = GetProcessUid(pid);
+      uid = GetUidForProcess(pid);
       pid_to_uid_map_[pid] = uid;
     }
     if (!uid) {

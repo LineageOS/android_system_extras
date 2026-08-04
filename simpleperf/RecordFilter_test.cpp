@@ -15,6 +15,7 @@
  */
 
 #include "RecordFilter.h"
+#include "utils/cpu_thread_utils.h"
 
 #include <gtest/gtest.h>
 
@@ -110,7 +111,7 @@ TEST_F(RecordFilterTest, exclude_thread_name_regex) {
 // @CddTest = 6.1/C-0-2
 TEST_F(RecordFilterTest, exclude_uid) {
   pid_t pid = getpid();
-  std::optional<uint32_t> uid = GetProcessUid(pid);
+  std::optional<uint32_t> uid = GetUidForProcess(pid);
   ASSERT_TRUE(uid.has_value());
   filter.AddUids({uid.value()}, true);
   ASSERT_FALSE(filter.Check(GetRecord(pid, pid)));
@@ -156,7 +157,7 @@ TEST_F(RecordFilterTest, include_thread_name_regex) {
 // @CddTest = 6.1/C-0-2
 TEST_F(RecordFilterTest, include_uid) {
   pid_t pid = getpid();
-  std::optional<uint32_t> uid = GetProcessUid(pid);
+  std::optional<uint32_t> uid = GetUidForProcess(pid);
   ASSERT_TRUE(uid.has_value());
   filter.AddUids({uid.value()}, false);
   ASSERT_TRUE(filter.Check(GetRecord(pid, pid)));

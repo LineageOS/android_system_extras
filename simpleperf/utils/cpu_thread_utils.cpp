@@ -21,6 +21,9 @@
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
 #include <android-base/strings.h>
+#if defined(__linux__)
+#include <procinfo/process.h>
+#endif
 
 #include "RegEx.h"
 #include "environment.h"
@@ -96,6 +99,27 @@ std::string ToCpuString(const std::set<int>& cpus) {
   }
   add_cpu_range();
   return s;
+}
+
+std::string ToPidString(const std::set<pid_t>& pids) {
+  std::string s;
+  for (pid_t pid : pids) {
+    if (!s.empty()) {
+      s.push_back(',');
+    }
+    s += std::to_string(pid);
+  }
+  return s;
+}
+
+std::optional<uint32_t> GetUidForProcess([[maybe_unused]] pid_t pid) {
+#if defined(__linux__)
+  android::procinfo::ProcessInfo process_info;
+  if (android::procinfo::GetProcessInfo(pid, &process_info)) {
+    return process_info.uid;
+  }
+#endif
+  return std::nullopt;
 }
 
 std::optional<std::set<pid_t>> GetTidsFromString(const std::string& s, bool check_if_exists) {
