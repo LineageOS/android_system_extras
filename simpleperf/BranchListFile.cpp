@@ -460,7 +460,7 @@ uint64_t BinaryKeyBuilder::GetApexVersionCode(const std::string& module_name) co
   return (it != apex_version_map_->end()) ? it->second : 0;
 }
 
-uint64_t BinaryKeyBuilder::GetAppVersionCode(const std::string& package_name) const {
+const std::unordered_map<std::string, AppInfo>& BinaryKeyBuilder::GetCachedAppInfoMap() const {
   if (!app_info_map_.has_value()) {
 #if defined(__ANDROID__)
     app_info_map_ = GetAppInfoMap();
@@ -468,8 +468,36 @@ uint64_t BinaryKeyBuilder::GetAppVersionCode(const std::string& package_name) co
     app_info_map_ = std::unordered_map<std::string, AppInfo>();
 #endif
   }
-  auto it = app_info_map_->find(package_name);
-  return (it != app_info_map_->end()) ? it->second.version_code : 0;
+  return app_info_map_.value();
+}
+
+uint64_t BinaryKeyBuilder::GetAppVersionCode(const std::string& package_name) const {
+  const auto& map = GetCachedAppInfoMap();
+  auto it = map.find(package_name);
+  return (it != map.end()) ? it->second.version_code : 0;
+}
+
+bool BinaryKeyBuilder::IsProfileableAppUid([[maybe_unused]] uint32_t uid) const {
+#if defined(__ANDROID__)
+  auto opt_app_id = GetAppIdFromUid(uid);
+  if (!opt_app_id.has_value()) {
+    return false;
+  }
+  uint32_t app_id = opt_app_id.value();
+  const auto& map = GetCachedAppInfoMap();
+  if (!profileable_app_ids_.has_value()) {
+    std::unordered_set<uint32_t> ids;
+    for (const auto& [_, app_info] : map) {
+      if (app_info.profileable) {
+        ids.insert(app_info.app_id);
+      }
+    }
+    profileable_app_ids_ = std::move(ids);
+  }
+  return profileable_app_ids_->count(app_id) > 0;
+#else
+  return false;
+#endif
 }
 
 std::string BinaryKeyBuilder::GetSystemProperty(const std::string& key) const {

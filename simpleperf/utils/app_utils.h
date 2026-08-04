@@ -33,6 +33,10 @@ constexpr bool IsAppUid(uint32_t uid) {
   return (uid % AID_USER_OFFSET) >= AID_APP_START;
 }
 
+inline std::optional<uint32_t> GetAppIdFromUid(uint32_t uid) {
+  return IsAppUid(uid) ? std::optional<uint32_t>(uid % AID_USER_OFFSET) : std::nullopt;
+}
+
 inline bool IsInAppUid() {
   return IsAppUid(getuid());
 }

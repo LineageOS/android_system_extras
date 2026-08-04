@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "utils/app_utils.h"
 #include "utils/archive_utils.h"
 #include "utils/binary_utils.h"
 #include "utils/cpu_thread_utils.h"
@@ -21,10 +22,6 @@
 #include "utils/memory_utils.h"
 #include "utils/string_utils.h"
 #include "utils/system_utils.h"
-
-#if defined(__ANDROID__)
-#include "utils/app_utils.h"
-#endif
 
 #include <gtest/gtest.h>
 
@@ -235,6 +232,15 @@ TEST(utils, GetAppInfo) {
   ASSERT_EQ(map.size(), 5U);
   ASSERT_EQ(map["com.test.debuggable"].version_code, 12345U);
   ASSERT_EQ(map["com.test.profileable_shell"].version_code, 67890U);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(utils, GetAppIdFromUid) {
+  ASSERT_FALSE(GetAppIdFromUid(0).has_value());
+  ASSERT_FALSE(GetAppIdFromUid(1000).has_value());
+  ASSERT_EQ(GetAppIdFromUid(10100), std::optional<uint32_t>(10100u));
+  ASSERT_EQ(GetAppIdFromUid(100000 + 10100), std::optional<uint32_t>(10100u));
+  ASSERT_EQ(GetAppIdFromUid(200000 + 10100), std::optional<uint32_t>(10100u));
 }
 #endif  // defined(__ANDROID__)
 

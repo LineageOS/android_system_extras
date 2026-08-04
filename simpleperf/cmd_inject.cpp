@@ -31,11 +31,11 @@
 #include "BranchListFile.h"
 #include "ETMDecoder.h"
 #include "RegEx.h"
-#include "ZstdUtil.h"
+#include "cmd_inject_impl.h"
 #include "command.h"
 #include "record_file.h"
-#include "system/extras/simpleperf/branch_list.pb.h"
 #include "thread_tree.h"
+#include "utils/cpu_thread_utils.h"
 #include "utils/math_utils.h"
 
 namespace simpleperf {
@@ -168,14 +168,57 @@ class PerfDataReader {
     return "unknown";
   }
 
-  PerfDataReader(std::unique_ptr<RecordFileReader> reader, bool exclude_perf,
-                 const RegEx* binary_name_regex)
+  PerfDataReader(std::unique_ptr<RecordFileReader> reader, const RegEx* binary_name_regex)
       : reader_(std::move(reader)),
-        exclude_perf_(exclude_perf),
-        binary_filter_(binary_name_regex) {}
+        binary_filter_(binary_name_regex),
+        process_filter_(thread_tree_) {}
   virtual ~PerfDataReader() {}
 
   std::string GetDataType() const { return GetDataType(*reader_); }
+
+  bool SetProcessFilter(bool exclude_perf,
+                        const std::vector<std::unique_ptr<RegEx>>& exclude_process_names,
+                        bool only_profileable_app) {
+    const auto& info_map = reader_->GetMetaInfoFeature();
+    if (exclude_perf) {
+      auto it = info_map.find("recording_process");
+      if (it == info_map.end()) {
+        LOG(ERROR) << reader_->FileName() << " doesn't support --exclude-perf";
+        return false;
+      }
+      int pid;
+      if (!android::base::ParseInt(it->second, &pid, 0)) {
+        LOG(ERROR) << "invalid recording_process " << it->second << " in " << reader_->FileName();
+        return false;
+      }
+      process_filter_.ExcludeProcess({pid});
+    }
+
+    if (!exclude_process_names.empty()) {
+      process_filter_.ExcludeProcessNames(exclude_process_names);
+    }
+
+    if (only_profileable_app) {
+      if (auto it = info_map.find("app_uid_map"); it != info_map.end()) {
+        for (const std::string& entry : android::base::Split(it->second, ";")) {
+          auto pos = entry.find(':');
+          if (pos == std::string::npos) {
+            continue;
+          }
+          uint32_t uid;
+          if (!android::base::ParseUint(entry.substr(0, pos), &uid)) {
+            continue;
+          }
+          if (!binary_key_builder_.IsProfileableAppUid(uid)) {
+            if (auto pids = GetTidsFromString(entry.substr(pos + 1), false); pids.has_value()) {
+              process_filter_.ExcludeProcess(pids.value());
+            }
+          }
+        }
+      }
+    }
+    return true;
+  }
 
   void AddCallback(const AutoFDOBinaryCallback& callback) { autofdo_callback_ = callback; }
   void AddCallback(const ETMBinaryCallback& callback) { etm_binary_callback_ = callback; }
@@ -185,21 +228,6 @@ class PerfDataReader {
   }
 
   virtual bool Read() {
-    if (exclude_perf_) {
-      const auto& info_map = reader_->GetMetaInfoFeature();
-      if (auto it = info_map.find("recording_process"); it == info_map.end()) {
-        LOG(ERROR) << reader_->FileName() << " doesn't support --exclude-perf";
-        return false;
-      } else {
-        int pid;
-        if (!android::base::ParseInt(it->second, &pid, 0)) {
-          LOG(ERROR) << "invalid recording_process " << it->second << " in " << reader_->FileName();
-          return false;
-        }
-        exclude_pid_ = pid;
-      }
-    }
-
     if (!reader_->LoadBuildIdAndFileFeatures(thread_tree_)) {
       return false;
     }
@@ -230,12 +258,11 @@ class PerfDataReader {
 
   const std::string data_type_;
   std::unique_ptr<RecordFileReader> reader_;
-  bool exclude_perf_;
   BinaryFilter binary_filter_;
   BinaryKeyBuilder binary_key_builder_;
 
-  std::optional<int> exclude_pid_;
   ThreadTree thread_tree_;
+  ProcessFilter process_filter_;
   AutoFDOBinaryCallback autofdo_callback_;
   ETMBinaryCallback etm_binary_callback_;
   LBRDataCallback lbr_data_callback_;
@@ -245,17 +272,14 @@ class PerfDataReader {
 
 class ETMThreadTreeWithFilter : public ETMThreadTree {
  public:
-  ETMThreadTreeWithFilter(ThreadTree& thread_tree, std::optional<int>& exclude_pid,
-                          const std::vector<std::unique_ptr<RegEx>>& exclude_process_names)
-      : thread_tree_(thread_tree),
-        exclude_pid_(exclude_pid),
-        exclude_process_names_(exclude_process_names) {}
+  ETMThreadTreeWithFilter(ThreadTree& thread_tree, const ProcessFilter& process_filter)
+      : thread_tree_(thread_tree), process_filter_(process_filter) {}
 
   void DisableThreadExitRecords() override { thread_tree_.DisableThreadExitRecords(); }
 
   const ThreadEntry* FindThread(int tid) override {
     const ThreadEntry* thread = thread_tree_.FindThread(tid);
-    if (thread != nullptr && ShouldExcludePid(thread->pid)) {
+    if (thread != nullptr && process_filter_.ShouldExcludePid(thread->pid)) {
       return nullptr;
     }
     return thread;
@@ -264,26 +288,8 @@ class ETMThreadTreeWithFilter : public ETMThreadTree {
   const MapSet& GetKernelMaps() override { return thread_tree_.GetKernelMaps(); }
 
  private:
-  bool ShouldExcludePid(int pid) {
-    if (exclude_pid_ && pid == exclude_pid_) {
-      return true;
-    }
-    if (!exclude_process_names_.empty()) {
-      const ThreadEntry* process = thread_tree_.FindThread(pid);
-      if (process != nullptr) {
-        for (const auto& regex : exclude_process_names_) {
-          if (regex->Search(process->comm)) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  }
-
   ThreadTree& thread_tree_;
-  std::optional<int>& exclude_pid_;
-  const std::vector<std::unique_ptr<RegEx>>& exclude_process_names_;
+  const ProcessFilter& process_filter_;
 };
 
 // Convert ETMBinary or LBRData into AutoFDOBinaryInfo.
@@ -463,12 +469,11 @@ class BranchListToAutoFDOConverter {
 // Read perf.data with ETM data and generate AutoFDO or branch list data.
 class ETMPerfDataReader : public PerfDataReader {
  public:
-  ETMPerfDataReader(std::unique_ptr<RecordFileReader> reader, bool exclude_perf,
-                    const std::vector<std::unique_ptr<RegEx>>& exclude_process_names,
-                    const RegEx* binary_name_regex, ETMDumpOption etm_dump_option)
-      : PerfDataReader(std::move(reader), exclude_perf, binary_name_regex),
+  ETMPerfDataReader(std::unique_ptr<RecordFileReader> reader, const RegEx* binary_name_regex,
+                    ETMDumpOption etm_dump_option)
+      : PerfDataReader(std::move(reader), binary_name_regex),
         etm_dump_option_(etm_dump_option),
-        etm_thread_tree_(thread_tree_, exclude_pid_, exclude_process_names) {}
+        etm_thread_tree_(thread_tree_, process_filter_) {}
 
   bool Read() override {
     if (reader_->HasFeature(PerfFileFormat::FEAT_ETM_BRANCH_LIST)) {
@@ -535,9 +540,6 @@ class ETMPerfDataReader : public PerfDataReader {
   }
 
   bool ProcessETMBranchListFeature() {
-    if (exclude_perf_) {
-      LOG(WARNING) << "--exclude-perf has no effect on perf.data with etm branch list";
-    }
     if (autofdo_callback_) {
       LOG(ERROR) << "convert to autofdo format isn't support on perf.data with etm branch list";
       return false;
@@ -604,9 +606,8 @@ class ETMPerfDataReader : public PerfDataReader {
 
 class LBRPerfDataReader : public PerfDataReader {
  public:
-  LBRPerfDataReader(std::unique_ptr<RecordFileReader> reader, bool exclude_perf,
-                    const RegEx* binary_name_regex)
-      : PerfDataReader(std::move(reader), exclude_perf, binary_name_regex) {}
+  LBRPerfDataReader(std::unique_ptr<RecordFileReader> reader, const RegEx* binary_name_regex)
+      : PerfDataReader(std::move(reader), binary_name_regex) {}
 
  private:
   bool ProcessRecord(Record& r) override {
@@ -614,7 +615,7 @@ class LBRPerfDataReader : public PerfDataReader {
     if (r.type() == PERF_RECORD_SAMPLE) {
       auto& sr = static_cast<SampleRecord&>(r);
       ThreadEntry* thread = thread_tree_.FindThread(sr.tid_data.tid);
-      if (thread == nullptr) {
+      if (thread == nullptr || process_filter_.ShouldExcludePid(thread->pid)) {
         return true;
       }
       auto& stack = sr.branch_stack_data;
@@ -1247,6 +1248,9 @@ class InjectCommand : public Command {
 "--exclude-perf               Exclude trace data for the recording process.\n"
 "--exclude-process-name process_name_regex      Exclude data for processes with name containing\n"
 "                                               the regular expression.\n"
+#if defined(__ANDROID__)
+"--only-profileable-app       Exclude trace data and binaries for non-profileable apps.\n"
+#endif
 "--symdir <dir>               Look for binaries in a directory recursively.\n"
 "--add-version-code           Add version code in branch-list output.\n"
 "--allow-mismatched-build-id  Allow mismatched build ids when searching for debug binaries.\n"
@@ -1261,10 +1265,10 @@ class InjectCommand : public Command {
 "$ simpleperf inject -i perf.data -o branch_list.data --output branch-list\n"
 "$ simpleperf inject -i branch_list.data -o autofdo.txt --output autofdo\n"
                 // clang-format on
-        ) {}
+        ) {
+  }
 
   bool Run(const std::vector<std::string>& args) override {
-    GOOGLE_PROTOBUF_VERIFY_VERSION;
     if (!ParseOptions(args)) {
       return false;
     }
@@ -1303,6 +1307,9 @@ class InjectCommand : public Command {
         {"-i", {OptionValueType::STRING, OptionType::MULTIPLE}},
         {"-j", {OptionValueType::UINT, OptionType::SINGLE}},
         {"-o", {OptionValueType::STRING, OptionType::SINGLE}},
+#if defined(__ANDROID__)
+        {"--only-profileable-app", {OptionValueType::NONE, OptionType::SINGLE}},
+#endif
         {"--output", {OptionValueType::STRING, OptionType::SINGLE}},
         {"--symdir", {OptionValueType::STRING, OptionType::MULTIPLE}},
         {"-z", {OptionValueType::NONE, OptionType::SINGLE}},
@@ -1357,6 +1364,9 @@ class InjectCommand : public Command {
       return false;
     }
     options.PullStringValue("-o", &output_filename_);
+#if defined(__ANDROID__)
+    only_profileable_app_ = options.PullBoolValue("--only-profileable-app");
+#endif
     if (auto value = options.PullValue("--output"); value) {
       const std::string& output = value->str_value;
       if (output == "autofdo") {
@@ -1417,14 +1427,15 @@ class InjectCommand : public Command {
       }
       std::unique_ptr<PerfDataReader> reader;
       if (data_type == "etm") {
-        reader.reset(new ETMPerfDataReader(std::move(file_reader), exclude_perf_,
-                                           exclude_process_names_, binary_name_regex_.get(),
+        reader.reset(new ETMPerfDataReader(std::move(file_reader), binary_name_regex_.get(),
                                            etm_dump_option_));
       } else if (data_type == "lbr") {
-        reader.reset(
-            new LBRPerfDataReader(std::move(file_reader), exclude_perf_, binary_name_regex_.get()));
+        reader.reset(new LBRPerfDataReader(std::move(file_reader), binary_name_regex_.get()));
       } else {
         LOG(ERROR) << "unsupported data type " << data_type << " in " << filename;
+        return false;
+      }
+      if (!reader->SetProcessFilter(exclude_perf_, exclude_process_names_, only_profileable_app_)) {
         return false;
       }
       reader_callback(*reader);
@@ -1562,6 +1573,7 @@ class InjectCommand : public Command {
   std::unique_ptr<RegEx> binary_name_regex_;
   bool exclude_perf_ = false;
   std::vector<std::unique_ptr<RegEx>> exclude_process_names_;
+  bool only_profileable_app_ = false;
   std::vector<std::string> input_filenames_;
   std::string output_filename_ = "perf_inject.data";
   OutputFormat output_format_ = OutputFormat::AutoFDO;
