@@ -85,7 +85,7 @@ static void RecordApp(const std::string& package_name, const std::string& apk_pa
   ASSERT_TRUE(CreateCommandInstance("api-prepare")->Run({"--app", package_name, "--days", "1"}));
 
   // 3. Start the app.
-  ASSERT_TRUE(app_helper.StartApp("am start " + package_name + "/.MainActivity"));
+  ASSERT_TRUE(app_helper.StartApp("am start --user current " + package_name + "/.MainActivity"));
 
   // 4. Wait until the app stops.
   ASSERT_TRUE(WaitUntilAppStart(package_name));

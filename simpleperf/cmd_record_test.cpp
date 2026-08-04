@@ -866,7 +866,7 @@ class RecordingAppHelper {
 static void TestRecordingApps(const std::string& app_name, const std::string& app_type) {
   RecordingAppHelper helper;
   // Bring the app to foreground to avoid no samples.
-  ASSERT_TRUE(helper.StartApp("am start " + app_name + "/.MainActivity"));
+  ASSERT_TRUE(helper.StartApp("am start --user current " + app_name + "/.MainActivity"));
 
   ASSERT_TRUE(helper.RecordData("--app " + app_name + " -g --duration 10 -e " + GetDefaultEvent()));
 
@@ -941,7 +941,7 @@ static void RecordJavaApp(RecordingAppHelper& helper) {
 
   // 2. Start the app.
   ASSERT_TRUE(
-      helper.StartApp("am instrument -w -r -e debug false -e class "
+      helper.StartApp("am instrument --user current -w -r -e debug false -e class "
                       "com.example.android.displayingbitmaps.tests.GridViewFastTest "
                       "com.example.android.displayingbitmaps.test/"
                       "androidx.test.runner.AndroidJUnitRunner"));
@@ -987,9 +987,9 @@ static void RecordNativeApp(RecordingAppHelper& helper, const std::string& extra
   // 1. Install apk.
   ASSERT_TRUE(helper.InstallApk(GetTestData("EndlessTunnel.apk"), "com.google.sample.tunnel"));
   // 2. Start the app.
-  ASSERT_TRUE(
-      helper.StartApp("am start -n com.google.sample.tunnel/android.app.NativeActivity -a "
-                      "android.intent.action.MAIN -c android.intent.category.LAUNCHER"));
+  ASSERT_TRUE(helper.StartApp(
+      "am start --user current -n com.google.sample.tunnel/android.app.NativeActivity -a "
+      "android.intent.action.MAIN -c android.intent.category.LAUNCHER"));
   std::string record_cmd = "-e cpu-clock --app com.google.sample.tunnel -g";
   if (!extra_options.empty()) {
     record_cmd += " " + extra_options;
