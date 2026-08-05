@@ -27,6 +27,7 @@
 #include <android-base/strings.h>
 
 #include "environment.h"
+#include "utils/app_utils.h"
 
 namespace simpleperf {
 

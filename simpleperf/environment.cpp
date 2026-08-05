@@ -46,7 +46,6 @@
 
 #if defined(__ANDROID__)
 #include <android-base/properties.h>
-#include <cutils/android_filesystem_config.h>
 #endif
 
 #include "IOEventLoop.h"
@@ -1054,31 +1053,6 @@ std::optional<std::pair<int, int>> GetKernelVersion() {
     kernel_version = std::make_pair(major, minor);
   }
   return kernel_version;
-}
-
-#if defined(__ANDROID__)
-bool IsInAppUid() {
-  return getuid() % AID_USER_OFFSET >= AID_APP_START;
-}
-#endif
-
-std::optional<uid_t> GetProcessUid(pid_t pid) {
-  std::string status_file = "/proc/" + std::to_string(pid) + "/status";
-  LineReader reader(status_file);
-  if (!reader.Ok()) {
-    return std::nullopt;
-  }
-
-  std::string* line;
-  while ((line = reader.ReadLine()) != nullptr) {
-    if (android::base::StartsWith(*line, "Uid:")) {
-      uid_t uid;
-      if (sscanf(line->data() + strlen("Uid:"), "%u", &uid) == 1) {
-        return uid;
-      }
-    }
-  }
-  return std::nullopt;
 }
 
 namespace {

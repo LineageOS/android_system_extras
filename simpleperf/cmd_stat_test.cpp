@@ -519,7 +519,7 @@ TEST(stat_cmd, set_comm_in_another_thread) {
 
 static void TestStatingApps(const std::string& app_name) {
   // Bring the app to foreground.
-  ASSERT_TRUE(Workload::RunCmd({"am", "start", app_name + "/.MainActivity"}));
+  ASSERT_TRUE(Workload::RunCmd({"am", "start", "--user", "current", app_name + "/.MainActivity"}));
   ASSERT_TRUE(StatCmd()->Run({"--app", app_name, "--duration", "3"}));
 }
 

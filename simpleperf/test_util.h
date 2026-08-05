@@ -173,12 +173,13 @@ class AppHelper {
  public:
   ~AppHelper() {
     for (auto& package : installed_packages_) {
-      Workload::RunCmd({"pm", "uninstall", package});
+      Workload::RunCmd({"pm", "uninstall", "--user", "current", package});
     }
   }
 
   bool InstallApk(const std::string& apk_path, const std::string& package_name) {
-    if (Workload::RunCmd({"pm", "install", "-t", "--abi", GetABI(), apk_path})) {
+    if (Workload::RunCmd(
+            {"pm", "install", "-r", "-t", "--user", "current", "--abi", GetABI(), apk_path})) {
       installed_packages_.emplace_back(package_name);
       return true;
     }

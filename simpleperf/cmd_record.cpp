@@ -15,7 +15,6 @@
  */
 
 #include <fcntl.h>
-#include <inttypes.h>
 #include <libgen.h>
 #include <signal.h>
 #include <stdio.h>
@@ -73,6 +72,7 @@
 #include "record_file.h"
 #include "thread_tree.h"
 #include "tracing.h"
+#include "utils/app_utils.h"
 #include "utils/cpu_thread_utils.h"
 #include "utils/file_io_utils.h"
 #include "utils/math_utils.h"
@@ -355,11 +355,13 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 "--tracepoint-events file_name   Read tracepoint events from [file_name] instead of tracefs.\n"
 #endif
 #if 0
-// Below options are only used internally and shouldn't be visible to the public.
+// Hidden options used internally for app recording:
 "--out-fd <fd>    Write perf.data to a file descriptor.\n"
+"--stop-signal-fd <fd>  Stop recording when fd is readable.\n"
+// Hidden options used by profcollectd:
 "--restricted-env  Run in a restricted environment (e.g. profcollectd on user build). Skip\n"
 "                  system-wide resource adjustments and certain privileged features.\n"
-"--stop-signal-fd <fd>  Stop recording when fd is readable.\n"
+"--record-app-uid  Record app UID to PID mapping.\n"
 #endif
             // clang-format on
             ),
@@ -426,6 +428,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   bool ProcessRecord(Record* record);
   bool ShouldOmitRecord(Record* record);
   bool DumpMapsForRecord(Record* record);
+  void CollectAppUidForProcess(pid_t pid);
   bool SaveRecordForPostUnwinding(Record* record);
   bool SaveRecordAfterUnwinding(Record* record);
   bool SaveRecordWithoutUnwinding(Record* record);
@@ -517,6 +520,8 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 
   size_t compression_level_ = 0;
   bool background_;
+  bool record_app_uid_ = false;
+  std::unordered_map<pid_t, std::optional<uid_t>> app_uid_map_;
 };
 
 std::string RecordCommand::LongHelpString() const {
@@ -1126,35 +1131,40 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     etm_flush_interval_ = std::chrono::milliseconds(interval);
   }
 
+  std::optional<ETMRecordingOptions> etm_options;
+  auto get_etm_options = [&]() -> ETMRecordingOptions& {
+    if (!etm_options.has_value()) {
+      etm_options.emplace();
+    }
+    return etm_options.value();
+  };
+
   if (options.PullBoolValue("--record-timestamp")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetRecordTimestamp(true);
+    get_etm_options().record_timestamp = true;
   }
 
   if (options.PullBoolValue("--record-cycles")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetRecordCycles(true);
+    get_etm_options().record_cycles = true;
   }
 
   if (options.PullBoolValue("--use-ret-stack")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetUseRetStack(true);
+    get_etm_options().use_retstack = true;
   }
 
   if (!options.PullUintValue("--delay", &delay_in_ms_)) {
     return false;
   }
 
-  size_t cyc_threshold;
-  if (options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetCycleThreshold(cyc_threshold);
+  if (size_t cyc_threshold = 0; options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
+    get_etm_options().cycle_threshold = cyc_threshold;
   }
 
-  size_t ts_interval = 1;
-  if (options.PullUintValue("--timestamp-interval", &ts_interval, 0, 15)) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetTimestampInterval(ts_interval);
+  if (size_t ts_interval = 1; options.PullUintValue("--timestamp-interval", &ts_interval, 0, 15)) {
+    get_etm_options().timestamp_interval = ts_interval;
+  }
+
+  if (etm_options.has_value()) {
+    event_selection_set_.SetEtmOptions(etm_options.value());
   }
 
   if (!options.PullDoubleValue("--duration", &duration_in_sec_, 1e-9)) {
@@ -1262,6 +1272,8 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   if (options.PullValue("--post-unwind=no")) {
     post_unwind_ = false;
   }
+
+  record_app_uid_ = options.PullBoolValue("--record-app-uid");
 
   if (auto value = options.PullValue("--user-buffer-size"); value) {
     uint64_t v = value->uint_value;
@@ -1659,6 +1671,9 @@ bool RecordCommand::DumpMaps() {
 
   // Dump each process.
   for (const auto& [pid, tids] : process_map) {
+    if (record_app_uid_) {
+      CollectAppUidForProcess(pid);
+    }
     if (!map_record_reader_->ReadProcessMaps(pid, tids, 0)) {
       return false;
     }
@@ -1773,9 +1788,24 @@ bool RecordCommand::ShouldOmitRecord(Record* record) {
   return false;
 }
 
+void RecordCommand::CollectAppUidForProcess([[maybe_unused]] pid_t pid) {
+#if defined(__ANDROID__)
+  if (!app_uid_map_.contains(pid)) {
+    std::optional<uid_t> app_uid;
+    if (auto opt_uid = GetUidForProcess(pid); opt_uid.has_value() && IsAppUid(opt_uid.value())) {
+      app_uid = opt_uid.value();
+    }
+    app_uid_map_[pid] = app_uid;
+  }
+#endif
+}
+
 bool RecordCommand::DumpMapsForRecord(Record* record) {
   auto dump_maps_for_process = [&](pid_t pid) {
     if (dumped_processes_.find(pid) == dumped_processes_.end()) {
+      if (record_app_uid_) {
+        CollectAppUidForProcess(pid);
+      }
       // Dump map info and all thread names for that process.
       if (!map_record_reader_->ReadProcessMaps(pid, last_record_timestamp_)) {
         return false;
@@ -2347,6 +2377,25 @@ bool RecordCommand::DumpMetaInfoFeature(bool kernel_symbols_available) {
       ",userspace_lost_non_samples=", std::to_string(record_stat.userspace_lost_non_samples),
       ",userspace_truncated_stack_samples=",
       std::to_string(record_stat.userspace_truncated_stack_samples));
+
+  if (record_app_uid_) {
+    std::map<uid_t, std::set<pid_t>> uid_to_pids;
+    for (const auto& [pid, opt_uid] : app_uid_map_) {
+      if (opt_uid.has_value()) {
+        uid_to_pids[opt_uid.value()].insert(pid);
+      }
+    }
+    std::string res;
+    for (const auto& [uid, pids] : uid_to_pids) {
+      if (!res.empty()) {
+        res.push_back(';');
+      }
+      res += std::to_string(uid) + ":" + ToPidString(pids);
+    }
+    if (!res.empty()) {
+      info_map["app_uid_map"] = res;
+    }
+  }
 
   return record_file_writer_->WriteMetaInfoFeature(info_map);
 }

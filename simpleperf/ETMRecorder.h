@@ -46,6 +46,14 @@ struct ETMPerCpu {
   bool IsEnabled() const;
 };
 
+struct ETMRecordingOptions {
+  bool record_timestamp = false;
+  bool record_cycles = false;
+  bool use_retstack = false;
+  uint64_t timestamp_interval = 1;
+  uint64_t cycle_threshold = 0;
+};
+
 // Help recording Coresight ETM data on ARM devices.
 // 1. Get etm event type on device.
 // 2. Get sink config, which selects the ETR device moving etm data to memory.
@@ -62,15 +70,11 @@ class ETMRecorder {
   // If need_etr is true, then return true only if ETR is ready.
   // Otherwise, return true if either ETR or TRBE is ready.
   android::base::expected<bool, std::string> CheckEtmSupport(bool need_etr = false);
-  std::optional<std::string> GetEtmEventNameWithConfigs(std::string_view event_type_name);
+  std::optional<std::string> GetEtmEventNameWithConfigs(std::string_view event_type_name,
+                                                        const ETMRecordingOptions& options);
   AuxTraceInfoRecord CreateAuxTraceInfoRecord(const EventType& event_type);
   size_t GetAddrFilterPairs();
-  void SetRecordTimestamp(bool record);
-  void SetTimestampInterval(size_t interval);
-  void SetRecordCycles(bool record);
-  void SetCycleThreshold(size_t threshold);
   const std::set<int>& GetCPUsHavingTRBESink() const { return trbe_supported_cpus_; }
-  void SetUseRetStack(bool use);
 
  private:
   explicit ETMRecorder(
@@ -98,12 +102,6 @@ class ETMRecorder {
   // use EL2 PID tracing or not
   bool use_contextid2_ = false;
   std::map<int, ETMPerCpu> etm_info_;
-
-  bool record_timestamp_ = false;
-  bool record_cycles_ = false;
-  bool use_retstack_ = false;
-  uint64_t timestamp_interval_ = 1;
-  uint64_t cycle_threshold_ = 0;
 };
 
 }  // namespace simpleperf

@@ -132,13 +132,6 @@ TEST(environment, GetKernelAndModuleMmaps) {
 }
 
 // @CddTest = 6.1/C-0-2
-TEST(environment, GetProcessUid) {
-  std::optional<uid_t> uid = GetProcessUid(getpid());
-  ASSERT_TRUE(uid.has_value());
-  ASSERT_EQ(uid.value(), getuid());
-}
-
-// @CddTest = 6.1/C-0-2
 TEST(environment, GetAppType) {
   TEST_REQUIRE_APPS();
   ASSERT_EQ(GetAppType("com.android.simpleperf.debuggable"), "debuggable");

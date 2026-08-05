@@ -46,6 +46,7 @@ static bool IsAtraceEnabled() {
 #include "event_type.h"
 #include "perf_regs.h"
 #include "tracing.h"
+#include "utils/app_utils.h"
 #include "utils/time_utils.h"
 
 namespace simpleperf {
@@ -243,7 +244,7 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
                                                     EventSelection* selection, bool check) {
   std::unique_ptr<EventTypeAndModifier> event_type;
   if (IsEtmEventName(event_name)) {
-    auto etm_name = ETMRecorder::GetInstance().GetEtmEventNameWithConfigs(event_name);
+    auto etm_name = ETMRecorder::GetInstance().GetEtmEventNameWithConfigs(event_name, etm_options_);
     if (!etm_name.has_value()) {
       return false;
     }

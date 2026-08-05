@@ -237,3 +237,12 @@ TEST(utils, GetAppInfo) {
   ASSERT_EQ(map["com.test.profileable_shell"].version_code, 67890U);
 }
 #endif  // defined(__ANDROID__)
+
+#if defined(__linux__)
+// @CddTest = 6.1/C-0-2
+TEST(cpu_thread_utils, GetUidForProcess) {
+  std::optional<uint32_t> uid = GetUidForProcess(getpid());
+  ASSERT_TRUE(uid.has_value());
+  ASSERT_EQ(uid.value(), getuid());
+}
+#endif
