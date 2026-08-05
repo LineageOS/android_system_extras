@@ -361,3 +361,13 @@ TEST_F(MteCtrlTest, launcher_override_invalid) {
   Reboot();
   EXPECT_EQ(TestProperty(), "none");
 }
+
+TEST_F(MteCtrlTest, vendor_launcher_bootctl_override) {
+  // Verifies that bootctl mode (e.g. memtag-off) takes precedence over launcher
+  // override.
+  Boot({});
+  SetMemtagProp("memtag-off");
+  SetLauncherProp("true");
+  Reboot();
+  EXPECT_EQ(TestProperty(), "memtag-off");
+}
