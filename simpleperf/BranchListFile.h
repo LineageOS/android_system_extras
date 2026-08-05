@@ -175,6 +175,7 @@ class BinaryKeyBuilder {
   void SetKernelStartAddr(uint64_t kernel_start_addr) { kernel_start_addr_ = kernel_start_addr; }
   void SetRequireBuildId(bool require_build_id) { require_build_id_ = require_build_id; }
   void SetReadVersionCode(bool read_version_code) { read_version_code_ = read_version_code; }
+  virtual bool IsProfileableAppUid(uint32_t uid) const;
   BinaryKey Build(Dso* dso) const;
 
   // Parses APEX module name from APEX binary path (e.g., /apex/com.android.runtime/bin/linker64).
@@ -191,6 +192,9 @@ class BinaryKeyBuilder {
   virtual void ReadBuildIdFromFile(const Dso& dso, BuildId& build_id) const;
   virtual uint64_t GetApexVersionCode(const std::string& module_name) const;
   virtual uint64_t GetAppVersionCode(const std::string& package_name) const;
+  const std::unordered_map<std::string, AppInfo>& GetCachedAppInfoMap() const;
+
+  mutable std::optional<std::unordered_map<std::string, AppInfo>> app_info_map_;
 
  private:
   BinaryKey CreateKey(const Dso& dso, BinaryType type, bool read_build_id = true) const;
@@ -205,7 +209,7 @@ class BinaryKeyBuilder {
   mutable std::optional<std::string> system_fingerprint_;
   mutable std::optional<std::string> vendor_fingerprint_;
   mutable std::optional<std::unordered_map<std::string, uint64_t>> apex_version_map_;
-  mutable std::optional<std::unordered_map<std::string, AppInfo>> app_info_map_;
+  mutable std::optional<std::unordered_set<uint32_t>> profileable_app_ids_;
 };
 
 class BinaryFilter {

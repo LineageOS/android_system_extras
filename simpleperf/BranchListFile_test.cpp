@@ -336,6 +336,7 @@ class MockBinaryKeyBuilder : public BinaryKeyBuilder {
  public:
   const std::vector<std::string>& GetBuildIdQueriedPaths() const { return build_id_queried_paths_; }
   void ClearQueriedPaths() { build_id_queried_paths_.clear(); }
+  void SetAppInfoMap(const std::unordered_map<std::string, AppInfo>& map) { app_info_map_ = map; }
 
  protected:
   std::string GetSystemProperty(const std::string& key) const override {
@@ -476,3 +477,17 @@ TEST(BranchListFile, binary_key_builder_version_code) {
   EXPECT_EQ(app_key.app_info.version_code, 100200u);
   EXPECT_EQ(app_key.app_info.abi, "arm64-v8a");
 }
+
+#if defined(__ANDROID__)
+TEST(BranchListFile, is_profileable_app_uid) {
+  MockBinaryKeyBuilder builder;
+  builder.SetAppInfoMap({
+      {"com.example.app1", AppInfo{10100, true, 1}},
+      {"com.example.app2", AppInfo{10101, false, 2}},
+  });
+  ASSERT_TRUE(builder.IsProfileableAppUid(10100));
+  ASSERT_FALSE(builder.IsProfileableAppUid(10101));
+  ASSERT_FALSE(builder.IsProfileableAppUid(10102));
+  ASSERT_TRUE(builder.IsProfileableAppUid(100000 + 10100));
+}
+#endif
