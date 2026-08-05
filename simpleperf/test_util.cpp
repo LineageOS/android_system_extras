@@ -138,6 +138,25 @@ bool IsInEmulator() {
          android::base::StartsWith(fingerprint, "generic/aosp_cf");
 }
 
+uint64_t GetSymbolOffset(const std::string& elf_path, const std::string& symbol_name) {
+  ElfStatus status;
+  auto elf = ElfFile::Open(elf_path, &status);
+  if (!elf) {
+    return 0;
+  }
+  uint64_t vaddr = 0;
+  auto callback = [&](const ElfFileSymbol& symbol) {
+    if (symbol.name == symbol_name) {
+      vaddr = symbol.vaddr;
+    }
+  };
+  elf->ParseSymbols(callback);
+  if (vaddr == 0) {
+    elf->ParseDynamicSymbols(callback);
+  }
+  return vaddr;
+}
+
 bool HasHardwareCounter() {
   static int has_hw_counter = -1;
   if (has_hw_counter == -1) {
