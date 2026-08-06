@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "BranchListFile.h"
+#include "cmd_inject_impl.h"
 #include "command.h"
 #include "get_test_data.h"
 #include "test_util.h"
@@ -93,6 +94,13 @@ TEST(cmd_inject, binary_option) {
 TEST(cmd_inject, exclude_perf_option) {
   ASSERT_TRUE(RunInjectCmd({"--exclude-perf"}, nullptr));
 }
+
+#if defined(__ANDROID__)
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, only_profileable_app_option) {
+  ASSERT_TRUE(RunInjectCmd({"--only-profileable-app"}, nullptr));
+}
+#endif
 
 // @CddTest = 6.1/C-0-2
 TEST(cmd_inject, output_option) {
@@ -542,4 +550,25 @@ TEST(cmd_inject, allow_missing_expected_build_id_in_branch_list) {
 // @CddTest = 6.1/C-0-2
 TEST(cmd_inject, add_version_code_option) {
   ASSERT_TRUE(RunInjectCmd({"--output", "branch-list", "--add-version-code"}, nullptr));
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, process_filter) {
+  ThreadTree thread_tree;
+  thread_tree.SetThreadName(200, 200, "foo_proc");
+
+  ProcessFilter filter(thread_tree);
+
+  filter.ExcludeProcess({100, 103, 104});
+
+  std::vector<std::unique_ptr<RegEx>> regexes;
+  regexes.emplace_back(RegEx::Create("foo"));
+  filter.ExcludeProcessNames(regexes);
+
+  ASSERT_TRUE(filter.ShouldExcludePid(100));
+  ASSERT_TRUE(filter.ShouldExcludePid(200));
+  ASSERT_FALSE(filter.ShouldExcludePid(101));
+  ASSERT_FALSE(filter.ShouldExcludePid(102));
+  ASSERT_TRUE(filter.ShouldExcludePid(103));
+  ASSERT_TRUE(filter.ShouldExcludePid(104));
 }

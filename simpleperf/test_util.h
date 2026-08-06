@@ -213,3 +213,4 @@ class AppHelper {
 };
 
 bool IsInEmulator();
+uint64_t GetSymbolOffset(const std::string& elf_path, const std::string& symbol_name);

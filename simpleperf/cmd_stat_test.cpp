@@ -672,16 +672,22 @@ TEST(stat_cmd, uprobe_option) {
     GTEST_LOG_(INFO) << "Skip this test as /system/lib64/libc.so doesn't exist";
     return;
   }
+  uint64_t offset = GetSymbolOffset("/system/lib64/libc.so", "malloc");
+  ASSERT_NE(offset, 0u);
+  std::string offset_str = std::format("0x{:x}", offset);
+
+  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
+                              "p:myprobe /system/lib64/libc.so:" + offset_str, "-a", "--duration",
+                              SLEEP_SEC}));
   ASSERT_TRUE(
-      StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
-                      "p:myprobe /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
-  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:p_libc_0x88e80", "--uprobe",
-                              "p /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
+      StatCmd()->Run({"-e", "uprobes:p_libc_" + offset_str, "--uprobe",
+                      "p /system/lib64/libc.so:" + offset_str, "-a", "--duration", SLEEP_SEC}));
+  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
+                              "r:myprobe /system/lib64/libc.so:" + offset_str, "-a", "--duration",
+                              SLEEP_SEC}));
   ASSERT_TRUE(
-      StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
-                      "r:myprobe /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
-  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:p_libc_0x88e80", "--uprobe",
-                              "r /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
+      StatCmd()->Run({"-e", "uprobes:p_libc_" + offset_str, "--uprobe",
+                      "r /system/lib64/libc.so:" + offset_str, "-a", "--duration", SLEEP_SEC}));
 }
 
 // @CddTest = 6.1/C-0-2
