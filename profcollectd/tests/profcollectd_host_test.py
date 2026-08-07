@@ -184,6 +184,64 @@ class DeviceHelper:
     for local, remote in binaries:
       self.run_adb(["push", str(Path(self.product_out) / local), remote])
 
+  def get_test_app_path(self) -> Path:
+    # 1. Local workstation build tree (via atest / lunch)
+    if self.product_out:
+      out_path = (
+          Path(self.product_out)
+          / "data/app/ProfcollectdTestApp/ProfcollectdTestApp.apk"
+      )
+      if out_path.exists():
+        return out_path
+      test_app_candidates = list(
+          Path(self.product_out).glob(
+              "testcases/ProfcollectdTestApp/**/ProfcollectdTestApp.apk"
+          )
+      )
+      if not test_app_candidates:
+        test_app_candidates = list(
+            Path(self.product_out).glob("**/ProfcollectdTestApp.apk")
+        )
+      test_apps = [
+          p
+          for p in test_app_candidates
+          if "symbols" not in p.parts and "intermediates" not in p.parts
+      ]
+      if test_apps:
+        test_apps.sort(
+            key=lambda p: (
+                0 if "arm64" in p.parts or "x86_64" in p.parts else 1,
+                str(p),
+            )
+        )
+        return test_apps[0]
+
+    # 2. Tradefed / ATP CI lab environment (relative to test binary)
+    for parent in [
+        Path(__file__).resolve().parent,
+        Path(__file__).resolve().parent.parent,
+    ]:
+      apk_path = parent / "ProfcollectdTestApp.apk"
+      if apk_path.exists():
+        print(f"Found ProfcollectdTestApp.apk at: {apk_path}")
+        return apk_path
+
+    raise RuntimeError(
+        "Could not locate ProfcollectdTestApp.apk. Searched in ANDROID_PRODUCT_OUT "
+        f"and {[p / 'ProfcollectdTestApp.apk' for p in [Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent]]}"
+    )
+
+  def install_test_app(self) -> None:
+    app_path = self.get_test_app_path()
+    print(f"Installing test app from {app_path}...")
+    self.run_adb(["install", "-r", "-g", str(app_path)], check=True)
+
+  def uninstall_test_app(self) -> None:
+    print("Uninstalling com.android.profcollectd.testapp...")
+    self.run_adb(
+        ["uninstall", "com.android.profcollectd.testapp"], check=False
+    )
+
   def create_file(
       self,
       path: str,
@@ -497,8 +555,10 @@ class ProfileVerifier:
         f"Expected profile {expected_profile} not found in {profile_dir}",
     )
 
-    self.verify_profile_content(f"{profile_dir}/{expected_profile}")
+    profile_path = f"{profile_dir}/{expected_profile}"
+    self.verify_profile_content(profile_path)
     print(f"Verified trace file and profile content for tag {tag}")
+    return profile_path
 
   def verify_profile_content(self, profile_file_path: str) -> None:
     if self.device.using_logging_trace_provider:
@@ -529,6 +589,20 @@ class ProfileVerifier:
       raise AssertionError(
           f"Profile dump does not contain valid branch data:\n{dump_output}"
       )
+
+  def get_binary_info(self, profile_file_path: str) -> str:
+    print(f"Dumping binary info for {profile_file_path}...")
+    dump_res = self.device.run_adb(
+        [
+            "shell",
+            "simpleperf",
+            "dump",
+            "-i",
+            profile_file_path,
+            "--dump-binary-info",
+        ]
+    )
+    return dump_res.stdout
 
   def verify_report_files(
       self, report_filename: str, expected_files: Sequence[str]
@@ -568,14 +642,10 @@ class ProfcollectdHostTest(unittest.TestCase):
   @classmethod
   def setUpClass(cls) -> None:
     super().setUpClass()
-    serial = os.environ.get("ANDROID_SERIAL", "")
-    if serial.startswith("null-device"):
-      raise unittest.SkipTest(
-          f"Skipping host-driven device test: ANDROID_SERIAL is {serial}"
-      )
     cls.device = DeviceHelper(TEST_USER_ID)
     cls.device.ensure_adb_root()
     cls.device.sync_binaries()
+    cls.device.install_test_app()
     cls.device.switch_to_test_user()
     cls.device.wake_and_unlock()
     if not cls.device.has_hardware_trace_support():
@@ -589,10 +659,10 @@ class ProfcollectdHostTest(unittest.TestCase):
 
   @classmethod
   def tearDownClass(cls) -> None:
-    if hasattr(cls, "device"):
-      if cls.device.using_logging_trace_provider:
-        cls.device.disable_logging_trace_provider()
-      cls.device.restore_initial_user()
+    cls.device.uninstall_test_app()
+    if cls.device.using_logging_trace_provider:
+      cls.device.disable_logging_trace_provider()
+    cls.device.restore_initial_user()
     super().tearDownClass()
 
   def setUp(self) -> None:
@@ -629,29 +699,33 @@ class ProfcollectdHostTest(unittest.TestCase):
 
   def test_trace_system(self) -> None:
     with self.workload.system_workload():
-      self.device.trace_system("system_trace", duration_ms=2000)
+      self.device.trace_system("system_trace", duration_ms=5000)
       self.verifier.verify_trace_and_profile("system_trace")
 
   def test_trace_app(self) -> None:
+    pkg_name = "com.android.profcollectd.testapp"
     with self.workload.app_workload(
-        "com.android.settings", ["-a", "android.settings.SETTINGS"]
+        pkg_name, ["-n", f"{pkg_name}/.MainActivity"]
     ):
-      self.device.trace_app(
-          "com.android.settings", "app_trace", duration_ms=2000
-      )
-      self.verifier.verify_trace_and_profile(
+      self.device.trace_app(pkg_name, "app_trace", duration_ms=5000)
+      profile_file = self.verifier.verify_trace_and_profile(
           "app_trace", trace_dir=APP_TRACE_DIR, profile_dir=APP_PROFILE_DIR
       )
+      if not self.device.using_logging_trace_provider:
+        binary_info = self.verifier.get_binary_info(profile_file)
+        self.assertIn("com.android.profcollectd.testapp", binary_info)
+        self.assertIn("app_version_code: 1000", binary_info)
+        self.assertIn("libprofcollectd_test_jni.so", binary_info)
 
   def test_process_and_report(self) -> None:
     print("Recording first trace...")
     with self.workload.system_workload():
-      self.device.trace_system("test_report_1", duration_ms=2000)
+      self.device.trace_system("test_report_1", duration_ms=5000)
     time.sleep(2)
 
     print("Recording second trace...")
     with self.workload.system_workload():
-      self.device.trace_system("test_report_2", duration_ms=2000)
+      self.device.trace_system("test_report_2", duration_ms=5000)
 
     self.assertEqual(
         len(self.device.find_files(TRACE_DIR, TRACE_EXTENSIONS)), 2
