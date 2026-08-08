@@ -200,6 +200,7 @@ pub fn process_trace_files(
             "branch-list",
             "--binary",
             binary_filter,
+            "--add-version-code",
         ];
         args.extend_from_slice(extra_inject_args);
         simpleperf_profcollect::run_inject_cmd(&args);
