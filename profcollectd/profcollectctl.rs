@@ -86,12 +86,15 @@ fn main() -> Result<()> {
     match &cli.command {
         Commands::Trace(TraceArgs { tag, duration_ms, user }) => {
             println!("Performing system-wide trace for user {}", user);
-            libprofcollectd::trace_system(tag, *user, *duration_ms).context("Failed to trace.")?;
+            let path = libprofcollectd::trace_system(tag, *user, *duration_ms)
+                .context("Failed to trace.")?;
+            println!("Trace created at: {}", &path);
         }
         Commands::TraceApp(TraceAppArgs { package_name, user, tag, duration_ms }) => {
             println!("Performing app trace for {} (user {})", package_name, user);
-            libprofcollectd::trace_app(tag, package_name, *user, *duration_ms)
+            let path = libprofcollectd::trace_app(tag, package_name, *user, *duration_ms)
                 .context("Failed to trace app.")?;
+            println!("Trace created at: {}", &path);
         }
         Commands::Process(ProcessArgs { user }) => {
             println!("Processing traces for user {}", user);

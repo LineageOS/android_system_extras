@@ -19,7 +19,7 @@
 use crate::config;
 use crate::trace_provider::TraceProvider;
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::simpleperf_common;
@@ -43,7 +43,7 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
         tag: &str,
         sampling_period: &Duration,
         binary_filter: &str,
-    ) {
+    ) -> Result<PathBuf> {
         // Record LBR data for kernel space only when it's not filtered out by binary_filter.
         // So we can get more LBR data for user space when LBR data for kernel space isn't needed.
         let event_name = if binary_filter.contains("kernel") {
@@ -59,7 +59,7 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
             event_name,
             sampling_period,
             &["-a", "--binary", binary_filter, "-c", &lbr_sample_period, "-b", "--exclude-perf"],
-        );
+        )
     }
 
     fn trace_process(
@@ -68,7 +68,7 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
         tag: &str,
         sampling_period: &Duration,
         processes: &str,
-    ) {
+    ) -> Result<PathBuf> {
         let lbr_sample_period = config::get_lbr_sample_period();
         simpleperf_common::record(
             trace_dir,
@@ -77,7 +77,7 @@ impl TraceProvider for SimpleperfLbrTraceProvider {
             "BR_INST_RETIRED.NEAR_TAKEN:u",
             sampling_period,
             &["-p", processes, "-c", &lbr_sample_period, "-b"],
-        );
+        )
     }
 
     fn process(&self, trace_dir: &Path, profile_dir: &Path, binary_filter: &str) -> Result<()> {

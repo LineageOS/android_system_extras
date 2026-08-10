@@ -18,7 +18,7 @@
 
 use crate::trace_provider::TraceProvider;
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::simpleperf_common;
@@ -42,7 +42,7 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
         tag: &str,
         sampling_period: &Duration,
         binary_filter: &str,
-    ) {
+    ) -> Result<PathBuf> {
         // Record ETM data for kernel space only when it's not filtered out by binary_filter.
         // So we can get more ETM data for user space when ETM data for kernel space isn't needed.
         let event_name = if binary_filter.contains("kernel") { "cs-etm" } else { "cs-etm:u" };
@@ -53,7 +53,7 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
             event_name,
             sampling_period,
             &["-a", "--binary", binary_filter, "-z"],
-        );
+        )
     }
 
     fn trace_process(
@@ -62,7 +62,7 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
         tag: &str,
         sampling_period: &Duration,
         processes: &str,
-    ) {
+    ) -> Result<PathBuf> {
         simpleperf_common::record(
             trace_dir,
             tag,
@@ -70,7 +70,7 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
             "cs-etm:u",
             sampling_period,
             &["-p", processes, "-z"],
-        );
+        )
     }
 
     fn process(&self, trace_dir: &Path, profile_dir: &Path, binary_filter: &str) -> Result<()> {

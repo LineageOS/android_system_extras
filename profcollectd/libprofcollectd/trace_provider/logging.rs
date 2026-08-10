@@ -43,7 +43,7 @@ impl TraceProvider for LoggingTraceProvider {
         tag: &str,
         sampling_period: &Duration,
         _binary_filter: &str,
-    ) {
+    ) -> Result<PathBuf> {
         let trace_file = trace_provider::get_path(trace_dir, tag, LOGGING_TRACEFILE_EXTENSION);
 
         log::info!(
@@ -52,9 +52,9 @@ impl TraceProvider for LoggingTraceProvider {
             sampling_period.as_millis(),
             trace_file.display()
         );
-        if let Err(e) = write(&trace_file, b"logging_trace_content") {
-            log::warn!("Failed to write trace file {:?}: {}", trace_file, e);
-        }
+        write(&trace_file, b"logging_trace_content")
+            .with_context(|| format!("Failed to write trace file {:?}", trace_file))?;
+        Ok(trace_file.into_path_buf())
     }
 
     fn trace_process(
@@ -63,7 +63,7 @@ impl TraceProvider for LoggingTraceProvider {
         tag: &str,
         sampling_period: &Duration,
         processes: &str,
-    ) {
+    ) -> Result<PathBuf> {
         let trace_file = trace_provider::get_path(trace_dir, tag, LOGGING_TRACEFILE_EXTENSION);
 
         log::info!(
@@ -73,9 +73,9 @@ impl TraceProvider for LoggingTraceProvider {
             sampling_period.as_millis(),
             trace_file.display()
         );
-        if let Err(e) = write(&trace_file, b"logging_trace_content") {
-            log::warn!("Failed to write trace file {:?}: {}", trace_file, e);
-        }
+        write(&trace_file, b"logging_trace_content")
+            .with_context(|| format!("Failed to write trace file {:?}", trace_file))?;
+        Ok(trace_file.into_path_buf())
     }
 
     fn process(&self, trace_dir: &Path, profile_dir: &Path, _binary_filter: &str) -> Result<()> {
