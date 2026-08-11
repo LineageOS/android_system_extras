@@ -230,3 +230,92 @@ pub fn check_space_limit(paths: &ProfcollectPaths, config: &Config) -> Result<bo
     }
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_test_paths(temp_dir: &Path, is_ce: bool) -> ProfcollectPaths {
+        ProfcollectPaths::new(temp_dir.to_str().unwrap(), is_ce)
+    }
+
+    fn get_test_config(max_trace_limit_mb: u64) -> Config {
+        Config {
+            version: 1,
+            node_id: macaddr::MacAddr6::nil(),
+            build_fingerprint: "test".to_string(),
+            collection_interval: std::time::Duration::from_secs(600),
+            binary_filter: "".to_string(),
+            max_trace_limit_mb,
+            max_report_size_mb: 0,
+            kernel_release: "".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_check_space_limit_within() {
+        let temp_dir = std::env::temp_dir().join("profcollect_test_storage_space_limit_within");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let paths = create_test_paths(&temp_dir, false);
+        fs::create_dir_all(&paths.trace_dir).unwrap();
+        fs::create_dir_all(&paths.app_trace_dir).unwrap();
+
+        let config = get_test_config(1); // 1 MB limit
+
+        // Write 400KB in trace_dir and 400KB in app_trace_dir (800KB total < 1MB)
+        fs::File::create(paths.trace_dir.join("trace1.etmtrace"))
+            .unwrap()
+            .set_len(400 * 1024)
+            .unwrap();
+        fs::File::create(paths.app_trace_dir.join("trace2.etmtrace"))
+            .unwrap()
+            .set_len(400 * 1024)
+            .unwrap();
+
+        let under_limit = check_space_limit(&paths, &config).unwrap();
+        assert!(under_limit);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_check_space_limit_exceeded() {
+        let temp_dir = std::env::temp_dir().join("profcollect_test_storage_space_limit_exceeded");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let paths = create_test_paths(&temp_dir, false);
+        fs::create_dir_all(&paths.trace_dir).unwrap();
+        fs::create_dir_all(&paths.app_trace_dir).unwrap();
+
+        let config = get_test_config(1); // 1 MB limit
+
+        // Write 600KB in trace_dir and 600KB in app_trace_dir (1200KB total > 1MB)
+        fs::File::create(paths.trace_dir.join("trace1.etmtrace"))
+            .unwrap()
+            .set_len(600 * 1024)
+            .unwrap();
+        fs::File::create(paths.app_trace_dir.join("trace2.etmtrace"))
+            .unwrap()
+            .set_len(600 * 1024)
+            .unwrap();
+
+        let over_limit = check_space_limit(&paths, &config).unwrap();
+        assert!(!over_limit);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_check_space_limit_missing_dirs() {
+        let temp_dir = std::env::temp_dir().join("profcollect_test_storage_missing_dirs");
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        let paths = create_test_paths(&temp_dir, false);
+        let config = get_test_config(1);
+
+        assert!(check_space_limit(&paths, &config).unwrap());
+    }
+}
