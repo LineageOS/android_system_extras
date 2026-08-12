@@ -58,15 +58,13 @@ fn get_profcollectd_service() -> Result<binder::Strong<dyn IProfCollectd::IProfC
 }
 
 /// Immediately schedule a one-off trace.
-pub fn trace_system(tag: &str, user_id: i32, duration_ms: i32) -> Result<()> {
-    get_profcollectd_service()?.trace_system(tag, user_id, duration_ms)?;
-    Ok(())
+pub fn trace_system(tag: &str, user_id: i32, duration_ms: i32) -> Result<String> {
+    Ok(get_profcollectd_service()?.trace_system(tag, user_id, duration_ms)?)
 }
 
 /// Immediately schedule a one-off app trace.
-pub fn trace_app(tag: &str, package_name: &str, user_id: i32, duration_ms: i32) -> Result<()> {
-    get_profcollectd_service()?.trace_app(tag, package_name, user_id, duration_ms)?;
-    Ok(())
+pub fn trace_app(tag: &str, package_name: &str, user_id: i32, duration_ms: i32) -> Result<String> {
+    Ok(get_profcollectd_service()?.trace_app(tag, package_name, user_id, duration_ms)?)
 }
 
 /// Process traces.

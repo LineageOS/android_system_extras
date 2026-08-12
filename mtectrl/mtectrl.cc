@@ -338,11 +338,11 @@ int main(int argc, char** argv) {
   m.memtag_mode = valid_value ? memtag_mode : 0;
 
   std::string effective_override = override_value ? override_value : "default";
-  if (effective_override == "default" && launcher_value && std::string(launcher_value) == "true") {
-    effective_override = "force_on";
-  }
-
   bool valid_override = HandleOverride(effective_override, &m);
+  if (effective_override == "default" && m.memtag_mode == 0 && launcher_value &&
+      std::string(launcher_value) == "true") {
+    valid_override = HandleOverride("force_on", &m);
+  }
 
   if (!valid_value && !valid_override) {
     return 1;

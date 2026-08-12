@@ -131,17 +131,11 @@ pub fn record(
     event_name: &str,
     sampling_period: &Duration,
     flags: &[&str],
-) {
+) -> Result<PathBuf> {
     let trace_file = trace_provider::get_path(trace_dir, tag, trace_extension);
     let trace_file_str = trace_file.to_string_lossy();
     let duration = sampling_period.as_secs_f64().to_string();
-    let buffer_config = match get_memory_adaptive_buffer_config() {
-        Ok(config) => config,
-        Err(e) => {
-            log::warn!("Failed to get memory adaptive buffer config: {}", e);
-            return;
-        }
-    };
+    let buffer_config = get_memory_adaptive_buffer_config()?;
     let user_buffer_size_str = buffer_config.user_buffer_size.to_string();
     let aux_buffer_size_str = buffer_config.aux_buffer_size.to_string();
     let mmap_pages_str = buffer_config.mmap_pages.to_string();
@@ -168,6 +162,7 @@ pub fn record(
     ];
     args.extend_from_slice(flags);
     simpleperf_profcollect::run_record_cmd(&args);
+    Ok(trace_file.into_path_buf())
 }
 
 pub fn process_trace_files(

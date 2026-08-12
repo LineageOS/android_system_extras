@@ -49,17 +49,22 @@ struct Lock {
 impl binder::Interface for ProfcollectdBinderService {}
 
 impl IProfCollectd for ProfcollectdBinderService {
-    fn trace_system(&self, tag: &str, user_id: i32, duration_ms: i32) -> BinderResult<()> {
+    fn trace_system(&self, tag: &str, user_id: i32, duration_ms: i32) -> BinderResult<String> {
         let Some(paths) = get_user_paths(user_id, "trace_system").map_err(err_to_binder_status)?
         else {
-            return Ok(());
+            return Err(Status::new_service_specific_error(
+                1,
+                Some(c"User storage is unavailable"),
+            ));
         };
 
         let lock = &mut *self.lock();
-        lock.scheduler
+        let path = lock
+            .scheduler
             .trace_system(&lock.config, &paths, tag, duration_ms)
             .context("Failed to perform system-wide trace.")
-            .map_err(err_to_binder_status)
+            .map_err(err_to_binder_status)?;
+        Ok(path.to_string_lossy().into_owned())
     }
     fn trace_process(
         &self,
@@ -67,17 +72,22 @@ impl IProfCollectd for ProfcollectdBinderService {
         process: &str,
         user_id: i32,
         duration_ms: i32,
-    ) -> BinderResult<()> {
+    ) -> BinderResult<String> {
         let Some(paths) = get_user_paths(user_id, "trace_process").map_err(err_to_binder_status)?
         else {
-            return Ok(());
+            return Err(Status::new_service_specific_error(
+                1,
+                Some(c"User storage is unavailable"),
+            ));
         };
 
         let lock = &mut *self.lock();
-        lock.scheduler
+        let path = lock
+            .scheduler
             .trace_process(&lock.config, &paths, tag, process, duration_ms)
             .context("Failed to perform process trace.")
-            .map_err(err_to_binder_status)
+            .map_err(err_to_binder_status)?;
+        Ok(path.to_string_lossy().into_owned())
     }
     fn trace_app(
         &self,
@@ -85,17 +95,22 @@ impl IProfCollectd for ProfcollectdBinderService {
         app_package_name: &str,
         user_id: i32,
         duration_ms: i32,
-    ) -> BinderResult<()> {
+    ) -> BinderResult<String> {
         let Some(paths) = get_user_paths(user_id, "trace_app").map_err(err_to_binder_status)?
         else {
-            return Ok(());
+            return Err(Status::new_service_specific_error(
+                1,
+                Some(c"User storage is unavailable"),
+            ));
         };
 
         let lock = &mut *self.lock();
-        lock.scheduler
+        let path = lock
+            .scheduler
             .trace_app(&lock.config, &paths, tag, app_package_name, user_id, duration_ms)
             .context("Failed to perform app trace.")
-            .map_err(err_to_binder_status)
+            .map_err(err_to_binder_status)?;
+        Ok(path.to_string_lossy().into_owned())
     }
     fn process(&self, user_ids: &[i32]) -> BinderResult<()> {
         log::info!("Binder process() called for users {:?}", user_ids);

@@ -19,7 +19,7 @@
 use std::fs;
 use std::mem;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use crate::config::{Config, get_sampling_period};
 use crate::storage::{ProfcollectPaths, check_space_limit};
 use crate::trace_provider::{self, TraceProvider};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use atrace::{AtraceTag, begin_scoped_event};
 
 const PER_USER_RANGE: u32 = 100_000;
@@ -56,20 +56,20 @@ impl Scheduler {
         paths: &ProfcollectPaths,
         tag: &str,
         sampling_period: i32,
-    ) -> Result<()> {
+    ) -> Result<PathBuf> {
         let _guard = begin_scoped_event(AtraceTag::SystemServer, "profcollectd_trace_system");
+        if !check_space_limit(paths, config)? {
+            bail!("Trace storage exhausted");
+        }
         let trace_provider = self.trace_provider.clone();
         let duration = match sampling_period {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(paths, config)? {
-            trace_provider
-                .lock()
-                .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
-                .trace_system(&paths.trace_dir, tag, &duration, &config.binary_filter);
-        }
-        Ok(())
+        trace_provider
+            .lock()
+            .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
+            .trace_system(&paths.trace_dir, tag, &duration, &config.binary_filter)
     }
 
     pub fn trace_process(
@@ -79,20 +79,20 @@ impl Scheduler {
         tag: &str,
         processes: &str,
         sampling_period: i32,
-    ) -> Result<()> {
+    ) -> Result<PathBuf> {
         let _guard = begin_scoped_event(AtraceTag::SystemServer, "profcollectd_trace_process");
+        if !check_space_limit(paths, config)? {
+            bail!("Trace storage exhausted");
+        }
         let trace_provider = self.trace_provider.clone();
         let duration = match sampling_period {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(paths, config)? {
-            trace_provider
-                .lock()
-                .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
-                .trace_process(&paths.trace_dir, tag, &duration, processes);
-        }
-        Ok(())
+        trace_provider
+            .lock()
+            .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
+            .trace_process(&paths.trace_dir, tag, &duration, processes)
     }
 
     pub fn trace_app(
@@ -103,8 +103,11 @@ impl Scheduler {
         package_name: &str,
         user_id: i32,
         sampling_period: i32,
-    ) -> Result<()> {
+    ) -> Result<PathBuf> {
         let _guard = begin_scoped_event(AtraceTag::SystemServer, "profcollectd_trace_app");
+        if !check_space_limit(paths, config)? {
+            bail!("Trace storage exhausted");
+        }
         let app_info = simpleperf_profcollect::get_app_info(package_name)
             .ok_or_else(|| anyhow!("Package not found: {} (user {})", package_name, user_id))?;
 
@@ -124,13 +127,10 @@ impl Scheduler {
             0 => get_sampling_period(),
             _ => Duration::from_millis(sampling_period as u64),
         };
-        if check_space_limit(paths, config)? {
-            trace_provider
-                .lock()
-                .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
-                .trace_process(&paths.app_trace_dir, tag, &duration, &pids_str);
-        }
-        Ok(())
+        trace_provider
+            .lock()
+            .map_err(|e| anyhow!("Failed to lock trace provider: {e}"))?
+            .trace_process(&paths.app_trace_dir, tag, &duration, &pids_str)
     }
 
     pub fn process(&self, config: &Config, trace_dir: &Path, profile_dir: &Path) -> Result<()> {

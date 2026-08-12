@@ -41,14 +41,14 @@ pub trait TraceProvider {
         tag: &str,
         sampling_period: &Duration,
         binary_filter: &str,
-    );
+    ) -> Result<PathBuf>;
     fn trace_process(
         &self,
         trace_dir: &Path,
         tag: &str,
         sampling_period: &Duration,
         processes: &str,
-    );
+    ) -> Result<PathBuf>;
     fn process(&self, trace_dir: &Path, profile_dir: &Path, binary_filter: &str) -> Result<()>;
     fn set_log_file(&self, filename: &Path);
     fn reset_log_file(&self);
