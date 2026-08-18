@@ -74,6 +74,7 @@ class ETMRecorder {
                                                         const ETMRecordingOptions& options);
   AuxTraceInfoRecord CreateAuxTraceInfoRecord(const EventType& event_type);
   size_t GetAddrFilterPairs();
+  bool HasCcThresholdSupport() const;
   const std::set<int>& GetCPUsHavingTRBESink() const { return trbe_supported_cpus_; }
 
  private:

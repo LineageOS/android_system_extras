@@ -33,6 +33,8 @@ static void CreateMockEtmDir(const std::filesystem::path& pmu_dir, bool has_trbe
   std::filesystem::path format_dir = pmu_dir / "format";
   ASSERT_TRUE(std::filesystem::create_directories(format_dir));
   ASSERT_TRUE(android::base::WriteStringToFile("config:1\n", (format_dir / "contextid").string()));
+  ASSERT_TRUE(
+      android::base::WriteStringToFile("config3:0-11\n", (format_dir / "cc_threshold").string()));
 
   std::filesystem::path sinks_dir = pmu_dir / "sinks";
   ASSERT_TRUE(std::filesystem::create_directories(sinks_dir));
@@ -73,6 +75,7 @@ TEST(ETMRecorder, get_etm_event_name_with_configs) {
   auto recorder = ETMRecorder::CreateInstanceForTesting(pmu_dir);
   auto res1 = recorder->CheckEtmSupport();
   ASSERT_TRUE(res1.has_value()) << res1.error();
+  ASSERT_TRUE(recorder->HasCcThresholdSupport());
 
   // 1. Default options with TRBE sink present.
   ASSERT_EQ(recorder->GetEtmEventNameWithConfigs("cs-etm", {}), "cs-etm/contextid=1/");

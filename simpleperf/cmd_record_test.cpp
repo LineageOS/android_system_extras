@@ -1372,6 +1372,10 @@ TEST(record_cmd, cycle_threshold) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
+  if (!ETMRecorder::GetInstance().HasCcThresholdSupport()) {
+    GTEST_LOG_(INFO) << "Omit this test since cc_threshold isn't supported on this device";
+    return;
+  }
   ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--record-cycles", "--cycle-threshold", "8"}));
 }
 
