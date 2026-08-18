@@ -14,9 +14,14 @@
  * limitations under the License.
  */
 
-#include <time.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <optional>
 #include <set>
 #include <string>
@@ -25,120 +30,28 @@
 #include <vector>
 
 #include <android-base/file.h>
-#include <android-base/properties.h>
+#include <android-base/logging.h>
+#include <android-base/parseint.h>
 #include <android-base/strings.h>
+#include <android-base/unique_fd.h>
 #include <cmd.h>
-
+#include <packagelistparser/packagelistparser.h>
+#include <time.h>
 #include <wakelock/wakelock.h>
+
 #include <include/simpleperf_profcollect.hpp>
-#include "utils/app_utils.h"
 
-#include "ETMRecorder.h"
-#include "android-base/logging.h"
-#include "command.h"
-#include "event_attr.h"
-#include "event_fd.h"
-#include "event_selection_set.h"
-#include "event_type.h"
-#include "utils/cpu_thread_utils.h"
-
-using namespace simpleperf;
+extern char** environ;
 
 namespace {
 
-class CommandRegister {
- public:
-  CommandRegister() {
-    RegisterRecordCommand();
-    RegisterInjectCommand();
-  }
-};
-
-CommandRegister command_register;
-
-}  // namespace
-
-bool IsETMDriverAvailable() {
-  bool result = ETMRecorder::GetInstance().IsETMDriverAvailable();
-  LOG(INFO) << "HasDriverSupport result " << result;
-  return result;
-}
-
-bool IsETMDeviceAvailable() {
-  auto result = ETMRecorder::GetInstance().CheckEtmSupport(false);
-  if (!result.has_value()) {
-    LOG(INFO) << "HasDeviceSupport check failed: " << result.error();
-    return false;
-  }
-  const EventType* type = FindEventTypeByName("cs-etm", false);
-  if (type == nullptr) {
-    LOG(INFO) << "HasDeviceSupport check failed: no etm event";
-    return false;
-  }
-  bool ret = IsEventAttrSupported(CreateDefaultPerfEventAttr(*type), type->name);
-  LOG(INFO) << "HasDeviceSupport result " << ret;
-  return ret;
-}
-
-bool IsLBRAvailable() {
-  return IsBranchSamplingSupported();
-}
-
-static std::vector<std::string> ConvertArgs(const char** args, int arg_count) {
-  std::vector<std::string> cmd_args(arg_count);
-  for (int i = 0; i < arg_count; ++i) {
-    cmd_args[i] = args[i];
-  }
-  return cmd_args;
-}
-
-static std::optional<android::wakelock::WakeLock> GetWakeLock(bool system_wide) {
-  if (system_wide) {
-    return android::wakelock::WakeLock::tryGet("profcollectd");
-  }
-  return std::nullopt;
-}
-
-bool RunRecordCmd(const char** args, int arg_count) {
-  std::vector<std::string> cmd_args = ConvertArgs(args, arg_count);
-  // If TRBE is available, only record ETM data on cpus having TRBE.
-  auto check_etm_event = [](const std::string& s) { return s.find("cs-etm") != s.npos; };
-  if (std::find_if(cmd_args.begin(), cmd_args.end(), check_etm_event) != cmd_args.end()) {
-    const std::set<int>& cpus_having_trbe = ETMRecorder::GetInstance().GetCPUsHavingTRBESink();
-    if (!cpus_having_trbe.empty()) {
-      cmd_args.push_back("--cpu");
-      cmd_args.push_back(ToCpuString(cpus_having_trbe));
-    }
-  }
-
-  LOG(INFO) << "Record " << android::base::Join(cmd_args, " ");
-  // The kernel may panic when trying to hibernate or hotplug CPUs while collecting
-  // ETM data. So get wakelock to keep the CPUs on.
-  bool system_wide_recording = std::find(cmd_args.begin(), cmd_args.end(), "-a") != cmd_args.end();
-  auto wakelock = GetWakeLock(system_wide_recording);
-  if (system_wide_recording && !wakelock) {
-    LOG(ERROR) << "Record failed: Failed to request wakelock.";
-    return false;
-  }
-  bool result = CreateCommandInstance("record")->Run(cmd_args);
-  LOG(INFO) << "Record result " << result;
-  return result;
-}
-
-bool RunInjectCmd(const char** args, int arg_count) {
-  std::vector<std::string> cmd_args = ConvertArgs(args, arg_count);
-  LOG(INFO) << "Inject " << android::base::Join(cmd_args, " ");
-  bool result = CreateCommandInstance("inject")->Run(cmd_args);
-  LOG(INFO) << "Inject result " << result;
-  return result;
-}
-
-static android::base::unique_fd log_fd;
-static android::base::LogFunction saved_log_func;
+static constexpr const char* kSimpleperfPath = "/system/bin/simpleperf";
+static android::base::unique_fd g_log_fd;
+static android::base::LogFunction g_saved_log_func;
 
 static void FileLogger(android::base::LogId id, android::base::LogSeverity severity,
                        const char* tag, const char* file, unsigned int line, const char* message) {
-  if (log_fd.ok()) {
+  if (g_log_fd.ok()) {
     char severity_char = android::base::kSeverityChars[severity];
     struct tm now;
     time_t t = time(nullptr);
@@ -148,33 +61,222 @@ static void FileLogger(android::base::LogId id, android::base::LogSeverity sever
     std::string s = android::base::StrCat(tag ? tag : "", " ", std::string_view(&severity_char, 1),
                                           " ", timestamp, " ", file ? file : "", ":",
                                           std::to_string(line), "] ", message ? message : "", "\n");
-    WriteStringToFd(s, log_fd);
+    android::base::WriteStringToFd(s, g_log_fd);
   }
-  saved_log_func(id, severity, tag, file, line, message);
+  if (g_saved_log_func) {
+    g_saved_log_func(id, severity, tag, file, line, message);
+  }
+}
+
+static std::set<int> GetCPUsHavingTRBESink() {
+  std::set<int> cpus;
+  std::error_code ec;
+  std::filesystem::path sinks_path = "/sys/bus/event_source/devices/cs_etm/sinks";
+  if (!std::filesystem::is_directory(sinks_path, ec)) {
+    return cpus;
+  }
+  for (const auto& entry : std::filesystem::directory_iterator(sinks_path, ec)) {
+    std::string name = entry.path().filename().string();
+    if (name.starts_with("trbe")) {
+      int cpu;
+      if (android::base::ParseInt(&name[4], &cpu)) {
+        cpus.insert(cpu);
+      }
+    }
+  }
+  return cpus;
+}
+
+static std::string ToCpuString(const std::set<int>& cpus) {
+  std::vector<std::string> cpu_strs;
+  for (int cpu : cpus) {
+    cpu_strs.push_back(std::to_string(cpu));
+  }
+  return android::base::Join(cpu_strs, ",");
+}
+
+static std::optional<android::wakelock::WakeLock> GetWakeLock(bool system_wide) {
+  if (system_wide) {
+    return android::wakelock::WakeLock::tryGet("profcollectd");
+  }
+  return std::nullopt;
+}
+
+static bool RunSimpleperf(const std::vector<const char*>& args, std::string* output = nullptr) {
+  LOG(INFO) << "Run " << android::base::Join(args, " ");
+  std::vector<const char*> argv = {kSimpleperfPath};
+  argv.insert(argv.end(), args.begin(), args.end());
+  argv.push_back(nullptr);
+
+  int pipe_fd[2] = {-1, -1};
+  if (output != nullptr && pipe2(pipe_fd, O_CLOEXEC) != 0) {
+    PLOG(ERROR) << "pipe2 failed";
+    return false;
+  }
+
+  posix_spawn_file_actions_t actions;
+  int ret = posix_spawn_file_actions_init(&actions);
+  if (ret != 0) {
+    LOG(ERROR) << "posix_spawn_file_actions_init failed: " << strerror(ret);
+    if (pipe_fd[0] != -1) {
+      close(pipe_fd[0]);
+      close(pipe_fd[1]);
+    }
+    return false;
+  }
+
+  if (output != nullptr) {
+    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  } else if (g_log_fd.ok()) {
+    posix_spawn_file_actions_adddup2(&actions, g_log_fd.get(), STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, g_log_fd.get(), STDERR_FILENO);
+  }
+
+  pid_t pid;
+  ret = posix_spawn(&pid, kSimpleperfPath, &actions, nullptr, const_cast<char* const*>(argv.data()),
+                    environ);
+  posix_spawn_file_actions_destroy(&actions);
+
+  if (pipe_fd[1] != -1) {
+    close(pipe_fd[1]);
+  }
+
+  if (ret != 0) {
+    LOG(ERROR) << "posix_spawn failed for simpleperf " << android::base::Join(args, " ") << ": "
+               << strerror(ret);
+    if (pipe_fd[0] != -1) {
+      close(pipe_fd[0]);
+    }
+    return false;
+  }
+
+  if (output != nullptr) {
+    if (!android::base::ReadFdToString(pipe_fd[0], output)) {
+      LOG(ERROR) << "ReadFdToString failed for simpleperf " << android::base::Join(args, " ");
+    }
+    close(pipe_fd[0]);
+  }
+
+  int status;
+  while (waitpid(pid, &status, 0) == -1) {
+    if (errno != EINTR) {
+      PLOG(ERROR) << "waitpid failed for pid " << pid;
+      return false;
+    }
+  }
+
+  bool success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (!success) {
+    if (WIFEXITED(status)) {
+      LOG(ERROR) << "simpleperf " << (args.empty() ? "" : args[0]) << " exited with status "
+                 << WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+      LOG(ERROR) << "simpleperf " << (args.empty() ? "" : args[0]) << " killed by signal "
+                 << WTERMSIG(status);
+    }
+  }
+  LOG(INFO) << "Run simpleperf result " << success;
+  return success;
+}
+
+static bool HasFeature(const std::string& feature_name) {
+  std::string output;
+  if (!RunSimpleperf({"list", "--show-features"}, &output)) {
+    return false;
+  }
+  for (const auto& line : android::base::Split(output, "\n")) {
+    if (android::base::Trim(line) == feature_name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+struct AppInfoCallbackData {
+  const char* target_package;
+  ProfcollectAppInfo* out_info;
+  bool found;
+};
+
+}  // namespace
+
+bool IsETMDriverAvailable() {
+  std::error_code ec;
+  bool result = std::filesystem::is_directory("/sys/bus/event_source/devices/cs_etm", ec);
+  LOG(INFO) << "HasDriverSupport result " << result;
+  return result;
+}
+
+bool IsETMDeviceAvailable() {
+  return HasFeature("cs-etm");
+}
+
+bool IsLBRAvailable() {
+  return HasFeature("branch-sampling");
+}
+
+bool RunRecordCmd(const char** args, int arg_count) {
+  std::vector<const char*> cmd_args = {"record"};
+  cmd_args.insert(cmd_args.end(), args, args + arg_count);
+  std::string cpu_str;
+  auto check_etm_event = [](const char* s) {
+    return std::string_view(s).find("cs-etm") != std::string_view::npos;
+  };
+  auto check_cpu_arg = [](const char* s) { return strcmp(s, "--cpu") == 0; };
+  if (std::find_if(cmd_args.begin(), cmd_args.end(), check_etm_event) != cmd_args.end() &&
+      std::find_if(cmd_args.begin(), cmd_args.end(), check_cpu_arg) == cmd_args.end()) {
+    std::set<int> cpus_having_trbe = GetCPUsHavingTRBESink();
+    if (!cpus_having_trbe.empty()) {
+      cpu_str = ToCpuString(cpus_having_trbe);
+      cmd_args.emplace_back("--cpu");
+      cmd_args.emplace_back(cpu_str.c_str());
+    }
+  }
+
+  auto check_system_wide = [](const char* s) { return strcmp(s, "-a") == 0; };
+  bool system_wide_recording =
+      std::find_if(cmd_args.begin(), cmd_args.end(), check_system_wide) != cmd_args.end();
+  auto wakelock = GetWakeLock(system_wide_recording);
+  if (system_wide_recording && !wakelock) {
+    LOG(ERROR) << "Record failed: Failed to request wakelock.";
+    return false;
+  }
+  return RunSimpleperf(cmd_args);
+}
+
+bool RunInjectCmd(const char** args, int arg_count) {
+  std::vector<const char*> cmd_args = {"inject"};
+  cmd_args.insert(cmd_args.end(), args, args + arg_count);
+  return RunSimpleperf(cmd_args);
 }
 
 void SetLogFile(const char* filename) {
-  int fd = TEMP_FAILURE_RETRY(open(filename, O_APPEND | O_CREAT | O_WRONLY | O_CLOEXEC, 0600));
-  if (fd == -1) {
-    PLOG(ERROR) << "failed to open " << filename;
-    return;
+  if (filename != nullptr && filename[0] != '\0') {
+    int fd = TEMP_FAILURE_RETRY(open(filename, O_APPEND | O_CREAT | O_WRONLY | O_CLOEXEC, 0600));
+    if (fd == -1) {
+      PLOG(ERROR) << "failed to open " << filename;
+      return;
+    }
+    g_log_fd.reset(fd);
+    if (!g_saved_log_func) {
+      g_saved_log_func = android::base::SetLogger(FileLogger);
+    }
+  } else {
+    ResetLogFile();
   }
-  log_fd.reset(fd);
-  saved_log_func = SetLogger(FileLogger);
 }
 
 void ResetLogFile() {
-  log_fd.reset();
-  SetLogger(std::move(saved_log_func));
+  g_log_fd.reset();
+  if (g_saved_log_func) {
+    android::base::SetLogger(std::move(g_saved_log_func));
+    g_saved_log_func = nullptr;
+  }
 }
 
 const char* RunDeviceConfigCmd(const char** args, int arg_count) {
-  std::vector<std::string> cmd_args = ConvertArgs(args, arg_count);
-  std::vector<std::string_view> argv;
-  for (auto& arg : cmd_args) {
-    argv.push_back(arg);
-  }
-  // Use static allocation to keep string content.
+  std::vector<std::string_view> argv(args, args + arg_count);
   static std::string cmd_output;
   int stdin_pipe[2];
   int stdout_pipe[2];
@@ -197,10 +299,31 @@ const char* RunDeviceConfigCmd(const char** args, int arg_count) {
 }
 
 bool GetAppInfo(const char* package_name, ProfcollectAppInfo* info) {
-  if (auto cpp_info = simpleperf::GetAppInfo(package_name); cpp_info.has_value()) {
-    info->app_id = cpp_info->app_id;
-    info->profileable = cpp_info->profileable;
-    return true;
+  if (package_name == nullptr || info == nullptr) {
+    return false;
   }
-  return false;
+  AppInfoCallbackData data = {
+      .target_package = package_name,
+      .out_info = info,
+      .found = false,
+  };
+
+  auto callback = [](pkg_info* pkg, void* userdata) -> bool {
+    auto* d = static_cast<AppInfoCallbackData*>(userdata);
+    if (pkg->name != nullptr && strcmp(pkg->name, d->target_package) == 0) {
+      d->out_info->app_id = pkg->uid;
+      d->out_info->profileable =
+          (pkg->profileable == PKG_PROFILEABLE || pkg->profileable == PKG_PROFILEABLE_FROM_SHELL);
+      d->found = true;
+      packagelist_free(pkg);
+      return false;  // Stop parsing further.
+    }
+    packagelist_free(pkg);
+    return true;
+  };
+
+  if (!packagelist_parse_file("/data/system/packages.list", callback, &data)) {
+    LOG(ERROR) << "packagelist_parse_file failed";
+  }
+  return data.found;
 }

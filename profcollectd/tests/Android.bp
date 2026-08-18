@@ -37,5 +37,6 @@ python_test_host {
         "profcollectd",
         "profcollectctl",
         "ProfcollectdTestApp",
+        "simpleperf",
     ],
 }
