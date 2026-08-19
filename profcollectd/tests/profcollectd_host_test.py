@@ -616,21 +616,15 @@ class ProfileVerifier:
       with zipfile.ZipFile(local_path, "r") as zip_ref:
         namelist = zip_ref.namelist()
         nested_zips = [name for name in namelist if name.endswith(".zip")]
-
         if nested_zips:
-          all_files = []
-          for nested_zip_name in nested_zips:
-            zip_ref.extract(nested_zip_name, tmpdir)
-            nested_zip_path = os.path.join(tmpdir, nested_zip_name)
-            with zipfile.ZipFile(nested_zip_path, "r") as nested_zip_ref:
-              all_files.extend(nested_zip_ref.namelist())
-        else:
-          all_files = namelist
+          raise AssertionError(
+              f"Report contains nested ZIP files: {nested_zips}. Expected flat archive."
+          )
 
         for expected in expected_files:
-          if not any(expected in name for name in all_files):
+          if not any(expected in name for name in namelist):
             raise AssertionError(
-                f"Expected {expected} not found in report: {all_files}"
+                f"Expected {expected} not found in report: {namelist}"
             )
 
 
