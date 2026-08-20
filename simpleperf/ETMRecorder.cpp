@@ -380,4 +380,9 @@ size_t ETMRecorder::GetAddrFilterPairs() {
   return min_pairs;
 }
 
+bool ETMRecorder::HasCcThresholdSupport() const {
+  std::error_code ec;
+  return std::filesystem::exists(sysfs_path_ / "format/cc_threshold", ec);
+}
+
 }  // namespace simpleperf

@@ -1155,12 +1155,11 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     return false;
   }
 
-  if (size_t cyc_threshold = 0; options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
-    get_etm_options().cycle_threshold = cyc_threshold;
+  if (auto value = options.PullValue("--cycle-threshold"); value) {
+    get_etm_options().cycle_threshold = value->uint_value;
   }
-
-  if (size_t ts_interval = 1; options.PullUintValue("--timestamp-interval", &ts_interval, 0, 15)) {
-    get_etm_options().timestamp_interval = ts_interval;
+  if (auto value = options.PullValue("--timestamp-interval"); value && value->uint_value < 16) {
+    get_etm_options().timestamp_interval = value->uint_value;
   }
 
   if (etm_options.has_value()) {
