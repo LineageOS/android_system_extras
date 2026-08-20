@@ -34,3 +34,12 @@ android_test_helper_app {
     sdk_version: "current",
     test_suites: ["general-tests"],
 }
+
+android_test_helper_app {
+    name: "ProfcollectdUnprofileableApp",
+    manifest: "UnprofileableAndroidManifest.xml",
+    srcs: ["src/**/*.java"],
+    jni_libs: ["libprofcollectd_test_jni"],
+    sdk_version: "current",
+    test_suites: ["general-tests"],
+}
