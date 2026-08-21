@@ -168,21 +168,9 @@ class DeviceHelper:
           f" {remount_result.stderr.strip()}"
       )
 
-    binaries = [
-        ("system/bin/profcollectd", "/system/bin/profcollectd"),
-        ("system/bin/profcollectctl", "/system/bin/profcollectctl"),
-        (
-            "system/lib64/liblibprofcollectd.dylib.so",
-            "/system/lib64/liblibprofcollectd.dylib.so",
-        ),
-        (
-            "system/lib64/libsimpleperf_profcollect.so",
-            "/system/lib64/libsimpleperf_profcollect.so",
-        ),
-        ("system/lib64/libsimpleperf.so", "/system/lib64/libsimpleperf.so"),
-    ]
-    for local, remote in binaries:
-      self.run_adb(["push", str(Path(self.product_out) / local), remote])
+    for binary in ('profcollectd', 'profcollectctl', 'simpleperf'):
+      self.run_adb(["push", f"{self.product_out}/system/bin/{binary}", "/system/bin"])
+    self.run_adb(["push", f"{self.product_out}/system/lib64", "/system"])
 
   def get_test_app_path(self) -> Path:
     # 1. Local workstation build tree (via atest / lunch)
@@ -400,9 +388,10 @@ class DeviceHelper:
     self.run_adb([
         "shell",
         "device_config",
-        "delete",
+        "put",
         "profcollect_native_boot",
         "max_trace_limit_mb",
+        "768",
     ])
     self.restart_daemon()
 

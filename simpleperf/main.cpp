@@ -31,7 +31,7 @@ using namespace simpleperf;
 #if defined(__ANDROID__)
 
 bool AndroidSecurityCheck() {
-  if (IsRoot()) {
+  if (IsRoot() || IsProfcollectd()) {
     return true;
   }
   // Simpleperf can be executed by the shell, or by apps themselves. To avoid malicious apps

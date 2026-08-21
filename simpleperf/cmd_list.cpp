@@ -391,10 +391,19 @@ class ListCommand : public Command {
 "--show-features    Show features supported on the device, including:\n"
 "                     dwarf-based-call-graph\n"
 "                     trace-offcpu\n"
+"                     set-clockid\n"
+"                     branch-sampling\n"
+"                     cs-etm\n"
                 // clang-format on
         ) {}
 
   bool Run(const std::vector<std::string>& args) override {
+    for (const auto& arg : args) {
+      if (arg == "--show-features") {
+        ShowFeatures();
+        return true;
+      }
+    }
     if (!CheckPerfEventLimit()) {
       return false;
     }
@@ -434,9 +443,6 @@ class ListCommand : public Command {
       for (auto& arg : args) {
         if (type_map.find(arg) != type_map.end()) {
           names.push_back(arg);
-        } else if (arg == "--show-features") {
-          ShowFeatures();
-          return true;
         } else {
           LOG(ERROR) << "unknown event type category: " << arg << ", try using \"help list\"";
           return false;
@@ -461,6 +467,13 @@ class ListCommand : public Command {
     }
     if (IsSettingClockIdSupported()) {
       std::print("set-clockid\n");
+    }
+    if (IsBranchSamplingSupported()) {
+      std::print("branch-sampling\n");
+    }
+    if (ETMRecorder::GetInstance().IsETMDriverAvailable() &&
+        ETMRecorder::GetInstance().CheckEtmSupport(false).has_value()) {
+      std::print("cs-etm\n");
     }
   }
 };
