@@ -23,8 +23,8 @@ struct ProfcollectAppInfo {
   bool profileable;
 };
 
-bool IsETMDriverAvailable();
-bool IsETMDeviceAvailable();
+bool IsETMAvailable(bool require_trbe);
+bool IsETMReady();
 bool IsLBRAvailable();
 bool RunRecordCmd(const char** args, int arg_count);
 bool RunInjectCmd(const char** args, int arg_count);

@@ -33,7 +33,7 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
     }
 
     fn is_ready(&self) -> bool {
-        simpleperf_profcollect::is_etm_device_available()
+        simpleperf_profcollect::is_etm_ready()
     }
 
     fn trace_system(
@@ -94,6 +94,6 @@ impl TraceProvider for SimpleperfEtmTraceProvider {
 
 impl SimpleperfEtmTraceProvider {
     pub fn supported() -> bool {
-        simpleperf_profcollect::is_etm_driver_available()
+        simpleperf_profcollect::is_etm_available(!crate::config::is_debuggable())
     }
 }
