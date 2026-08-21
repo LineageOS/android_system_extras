@@ -32,5 +32,5 @@ on property:sys.boot_completed=1
     # properties on some devices due to a race condition.
     start profcollectctl_set_property
 
-on property:persist.profcollectd.enabled=true
+on property:sys.boot_completed=1 && property:persist.profcollectd.enabled=true
     start profcollectd
