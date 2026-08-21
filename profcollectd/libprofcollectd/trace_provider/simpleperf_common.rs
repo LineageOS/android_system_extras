@@ -148,6 +148,7 @@ pub fn record(
         "--no-dump-symbols",
         "--no-dump-kernel-symbols",
         "--no-dump-build-id",
+        "--record-app-uid",
         "--user-buffer-size",
         &user_buffer_size_str,
         // Simpleperf ignores --aux-buffer-size when AUX trace events (like ETM) are not sampled.
@@ -197,6 +198,10 @@ pub fn process_trace_files(
             binary_filter,
             "--add-version-code",
         ];
+        // On user builds, only collect profiles from profileable apps.
+        if !config::is_debuggable() {
+            args.push("--only-profileable-app");
+        }
         args.extend_from_slice(extra_inject_args);
         simpleperf_profcollect::run_inject_cmd(&args);
         remove_file(&trace_file)?;
