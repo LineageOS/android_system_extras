@@ -16,8 +16,9 @@
 
 //! Pack profiles into reports.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use macaddr::MacAddr6;
+use std::collections::HashSet;
 use std::fs::{self, File, Permissions};
 use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -28,8 +29,8 @@ use std::time::SystemTime;
 use uuid::Uuid;
 use uuid::v1::{Context, Timestamp};
 use zip::CompressionMethod::Deflated;
-use zip::ZipWriter;
 use zip::write::FileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 use crate::config::Config;
 use crate::storage::ProfcollectPaths;
@@ -220,38 +221,50 @@ impl<W: Write + Seek> Seek for CountingWriter<W> {
     }
 }
 
+fn copy_report_entries<W: Write + Seek>(
+    path: &Path,
+    zip: &mut ZipWriter<W>,
+    added_files: &mut HashSet<String>,
+) -> Result<()> {
+    let mut archive = ZipArchive::new(File::open(path)?)?;
+    for i in 0..archive.len() {
+        let zip_entry = archive.by_index(i)?;
+        // Avoid duplicate entries (e.g. config.json, usage_setting.txt) from multiple CE reports.
+        if zip_entry.is_file() && added_files.insert(zip_entry.name().to_string()) {
+            zip.raw_copy_file(zip_entry)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn pack_merged_report(
     report_paths: &[PathBuf],
     output_dir: &Path,
     config: &Config,
-    usage_setting: i32,
 ) -> Result<String> {
-    let mut report = PathBuf::from(output_dir);
     let report_filename = get_report_filename(&config.node_id, None)?;
-    report.push(&report_filename);
-    report.set_extension("zip");
+    let report = output_dir.join(format!("{report_filename}.zip"));
 
     fs::remove_file(&report).ok();
     let report_file = fs::OpenOptions::new().create_new(true).write(true).open(&report)?;
     // Set report file ACL bits to 644, so that this can be shared to uploaders.
     fs::set_permissions(&report, Permissions::from_mode(0o644))?;
 
-    let options = FileOptions::default().compression_method(Deflated);
     let mut zip = ZipWriter::new(report_file);
+    let mut added_files = HashSet::new();
 
     for path in report_paths {
-        let filename = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .ok_or_else(|| anyhow!("Malformed report path: {}", path.display()))?;
-        zip_file(&mut zip, path, filename, options)?;
+        if let Err(e) = copy_report_entries(path, &mut zip, &mut added_files) {
+            log::error!("Failed to merge CE report {}: {:?}", path.display(), e);
+        }
     }
 
-    if usage_setting != NO_USAGE_SETTING {
-        zip.start_file("usage_setting.txt", options)?;
-        zip.write_all(usage_setting.to_string().as_bytes())?;
-        zip.write_all(b"\n")?;
+    if added_files.is_empty() {
+        drop(zip);
+        fs::remove_file(&report).ok();
+        bail!("No valid entries found in CE reports to merge");
     }
+
     zip.finish()?;
 
     Ok(report_filename)
@@ -384,5 +397,175 @@ mod tests {
 
         assert!(!env.file1_path.exists());
         assert!(!env.file2_path.exists());
+    }
+
+    #[test]
+    fn test_pack_merged_report() {
+        let temp_dir = std::env::temp_dir().join("profcollect_test_merged");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let ce0_dir = temp_dir.join("ce0");
+        let ce10_dir = temp_dir.join("ce10");
+        let merged_report_dir = temp_dir.join("merged_report");
+        fs::create_dir_all(&ce0_dir).unwrap();
+        fs::create_dir_all(&ce10_dir).unwrap();
+        fs::create_dir_all(&merged_report_dir).unwrap();
+
+        let config = Config {
+            version: 1,
+            node_id: MacAddr6::nil(),
+            build_fingerprint: "test_fingerprint".to_string(),
+            collection_interval: Duration::from_secs(600),
+            binary_filter: "".to_string(),
+            max_trace_limit_mb: 10,
+            max_report_size_mb: 0,
+            kernel_release: "".to_string(),
+        };
+
+        // Create mock CE reports.
+        let create_mock_ce_report = |dir: &Path, user_id: u32, trace_name: &str| -> PathBuf {
+            let report_path = dir.join(format!("report_{user_id}.zip"));
+            let file = File::create(&report_path).unwrap();
+            let options = FileOptions::default().compression_method(Deflated);
+            let mut zip = ZipWriter::new(file);
+
+            zip.start_file(trace_name, options).unwrap();
+            zip.write_all(b"trace data").unwrap();
+
+            zip.start_file("config.json", options).unwrap();
+            zip.write_all(b"{\"version\":1}").unwrap();
+
+            zip.start_file("trace.log", options).unwrap();
+            zip.write_all(b"log data").unwrap();
+
+            zip.start_file("usage_setting.txt", options).unwrap();
+            zip.write_all(b"1\n").unwrap();
+
+            zip.finish().unwrap();
+            report_path
+        };
+
+        let ce_report0 = create_mock_ce_report(&ce0_dir, 0, "trace_user0.data");
+        let ce_report10 = create_mock_ce_report(&ce10_dir, 10, "trace_user10.data");
+
+        let report_paths = vec![ce_report0, ce_report10];
+        let merged_filename =
+            pack_merged_report(&report_paths, &merged_report_dir, &config).unwrap();
+        let merged_file_path = merged_report_dir.join(format!("{merged_filename}.zip"));
+        assert!(merged_file_path.exists());
+
+        // Verify merged report content.
+        let file = File::open(&merged_file_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let mut entry_names = Vec::new();
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i).unwrap();
+            entry_names.push(entry.name().to_string());
+        }
+
+        // Verify all entries are directly at root and no nested .zip files.
+        assert!(!entry_names.iter().any(|name| name.ends_with(".zip")));
+        assert!(entry_names.contains(&"trace_user0.data".to_string()));
+        assert!(entry_names.contains(&"trace_user10.data".to_string()));
+        assert!(entry_names.contains(&"config.json".to_string()));
+        assert!(entry_names.contains(&"trace.log".to_string()));
+        assert!(entry_names.contains(&"usage_setting.txt".to_string()));
+
+        // Verify deduplication: config.json, trace.log, usage_setting.txt appear only once.
+        assert_eq!(entry_names.iter().filter(|&n| n == "config.json").count(), 1);
+        assert_eq!(entry_names.iter().filter(|&n| n == "trace.log").count(), 1);
+        assert_eq!(entry_names.iter().filter(|&n| n == "usage_setting.txt").count(), 1);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_pack_merged_report_corrupted_ce_report() {
+        let temp_dir = std::env::temp_dir().join("profcollect_test_merged_corrupted");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let ce0_dir = temp_dir.join("ce0");
+        let ce10_dir = temp_dir.join("ce10");
+        let merged_report_dir = temp_dir.join("merged_report");
+        fs::create_dir_all(&ce0_dir).unwrap();
+        fs::create_dir_all(&ce10_dir).unwrap();
+        fs::create_dir_all(&merged_report_dir).unwrap();
+
+        let config = Config {
+            version: 1,
+            node_id: MacAddr6::nil(),
+            build_fingerprint: "test_fingerprint".to_string(),
+            collection_interval: Duration::from_secs(600),
+            binary_filter: "".to_string(),
+            max_trace_limit_mb: 10,
+            max_report_size_mb: 0,
+            kernel_release: "".to_string(),
+        };
+
+        // Create a valid CE report for user 0.
+        let ce_report0 = ce0_dir.join("report_0.zip");
+        let file = File::create(&ce_report0).unwrap();
+        let options = FileOptions::default().compression_method(Deflated);
+        let mut zip = ZipWriter::new(file);
+        zip.start_file("trace_user0.data", options).unwrap();
+        zip.write_all(b"trace data").unwrap();
+        zip.start_file("config.json", options).unwrap();
+        zip.write_all(b"{\"version\":1}").unwrap();
+        zip.finish().unwrap();
+
+        // Create a corrupted CE report for user 10.
+        let ce_report10 = ce10_dir.join("report_10.zip");
+        fs::write(&ce_report10, b"corrupted non-zip content").unwrap();
+
+        // Merging should succeed by extracting valid entries from user 0 and ignoring user 10.
+        let report_paths = vec![ce_report0, ce_report10];
+        let merged_filename =
+            pack_merged_report(&report_paths, &merged_report_dir, &config).unwrap();
+        let merged_file_path = merged_report_dir.join(format!("{merged_filename}.zip"));
+        assert!(merged_file_path.exists());
+
+        let file = File::open(&merged_file_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        assert_eq!(archive.len(), 2);
+        assert!(archive.by_name("trace_user0.data").is_ok());
+        assert!(archive.by_name("config.json").is_ok());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_pack_merged_report_empty() {
+        let temp_dir = std::env::temp_dir().join("profcollect_test_merged_empty");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let merged_report_dir = temp_dir.join("merged_report");
+        fs::create_dir_all(&merged_report_dir).unwrap();
+
+        let config = Config {
+            version: 1,
+            node_id: MacAddr6::nil(),
+            build_fingerprint: "test_fingerprint".to_string(),
+            collection_interval: Duration::from_secs(600),
+            binary_filter: "".to_string(),
+            max_trace_limit_mb: 10,
+            max_report_size_mb: 0,
+            kernel_release: "".to_string(),
+        };
+
+        // Corrupted file only.
+        let corrupted_report = temp_dir.join("corrupted.zip");
+        fs::write(&corrupted_report, b"invalid zip").unwrap();
+
+        let result = pack_merged_report(&[corrupted_report], &merged_report_dir, &config);
+        assert!(result.is_err());
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "No valid entries found in CE reports to merge"
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

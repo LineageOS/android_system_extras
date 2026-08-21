@@ -193,10 +193,9 @@ impl IProfCollectd for ProfcollectdBinderService {
         let legacy_paths = ProfcollectPaths::legacy();
         cleanup_old_user_data(&legacy_paths);
 
-        let filename =
-            pack_merged_report(&ce_reports, &legacy_paths.report_dir, &lock.config, usage_setting)
-                .context("Failed to pack legacy report.")
-                .map_err(err_to_binder_status)?;
+        let filename = pack_merged_report(&ce_reports, &legacy_paths.report_dir, &lock.config)
+            .context("Failed to pack legacy report.")
+            .map_err(err_to_binder_status)?;
 
         // Delete CE reports after merging
         for path in ce_reports {
