@@ -21,7 +21,7 @@ package {
         "//cts/tests/tests/simpleperf",
         "//platform_testing",
         "//system/core/shell_and_utilities",
-        "//system/extras/profcollectd/libprofcollectd",
+        "//system/extras/profcollectd:__subpackages__",
         "//system/extras/simpleperf:__subpackages__",
     ],
 }
@@ -392,6 +392,7 @@ cc_library {
     ldflags: ["-Wl,--exclude-libs=ALL"],
     static_libs: [
         "libcmd",
+        "libpackagelistparser",
     ],
     shared_libs: [
         "libbase",
@@ -399,7 +400,6 @@ cc_library {
         "liblog",
         "libpower",
         "libselinux",
-        "libsimpleperf",
         "libutils",
     ],
 }

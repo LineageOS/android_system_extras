@@ -168,39 +168,27 @@ class DeviceHelper:
           f" {remount_result.stderr.strip()}"
       )
 
-    binaries = [
-        ("system/bin/profcollectd", "/system/bin/profcollectd"),
-        ("system/bin/profcollectctl", "/system/bin/profcollectctl"),
-        (
-            "system/lib64/liblibprofcollectd.dylib.so",
-            "/system/lib64/liblibprofcollectd.dylib.so",
-        ),
-        (
-            "system/lib64/libsimpleperf_profcollect.so",
-            "/system/lib64/libsimpleperf_profcollect.so",
-        ),
-        ("system/lib64/libsimpleperf.so", "/system/lib64/libsimpleperf.so"),
-    ]
-    for local, remote in binaries:
-      self.run_adb(["push", str(Path(self.product_out) / local), remote])
+    for binary in ('profcollectd', 'profcollectctl', 'simpleperf'):
+      self.run_adb(["push", f"{self.product_out}/system/bin/{binary}", "/system/bin"])
+    self.run_adb(["push", f"{self.product_out}/system/lib64", "/system"])
 
-  def get_test_app_path(self) -> Path:
+  def get_test_app_path(self, app_name: str = "ProfcollectdTestApp") -> Path:
     # 1. Local workstation build tree (via atest / lunch)
     if self.product_out:
       out_path = (
           Path(self.product_out)
-          / "data/app/ProfcollectdTestApp/ProfcollectdTestApp.apk"
+          / f"data/app/{app_name}/{app_name}.apk"
       )
       if out_path.exists():
         return out_path
       test_app_candidates = list(
           Path(self.product_out).glob(
-              "testcases/ProfcollectdTestApp/**/ProfcollectdTestApp.apk"
+              f"testcases/{app_name}/**/{app_name}.apk"
           )
       )
       if not test_app_candidates:
         test_app_candidates = list(
-            Path(self.product_out).glob("**/ProfcollectdTestApp.apk")
+            Path(self.product_out).glob(f"**/{app_name}.apk")
         )
       test_apps = [
           p
@@ -221,26 +209,33 @@ class DeviceHelper:
         Path(__file__).resolve().parent,
         Path(__file__).resolve().parent.parent,
     ]:
-      apk_path = parent / "ProfcollectdTestApp.apk"
+      apk_path = parent / f"{app_name}.apk"
       if apk_path.exists():
-        print(f"Found ProfcollectdTestApp.apk at: {apk_path}")
+        print(f"Found {app_name}.apk at: {apk_path}")
         return apk_path
 
+    candidate_paths = [
+        p / f"{app_name}.apk"
+        for p in [Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent]
+    ]
     raise RuntimeError(
-        "Could not locate ProfcollectdTestApp.apk. Searched in ANDROID_PRODUCT_OUT "
-        f"and {[p / 'ProfcollectdTestApp.apk' for p in [Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent]]}"
+        f"Could not locate {app_name}.apk. Searched in ANDROID_PRODUCT_OUT "
+        f"and {candidate_paths}"
     )
 
-  def install_test_app(self) -> None:
-    app_path = self.get_test_app_path()
-    print(f"Installing test app from {app_path}...")
-    self.run_adb(["install", "-r", "-g", str(app_path)], check=True)
+  def install_test_apps(self) -> None:
+    for app_name in ["ProfcollectdTestApp", "ProfcollectdUnprofileableApp"]:
+      app_path = self.get_test_app_path(app_name)
+      print(f"Installing {app_name} from {app_path}...")
+      self.run_adb(["install", "-r", "-g", str(app_path)], check=True)
 
-  def uninstall_test_app(self) -> None:
-    print("Uninstalling com.android.profcollectd.testapp...")
-    self.run_adb(
-        ["uninstall", "com.android.profcollectd.testapp"], check=False
-    )
+  def uninstall_test_apps(self) -> None:
+    for pkg in [
+        "com.android.profcollectd.testapp",
+        "com.android.profcollectd.unprofileabletestapp",
+    ]:
+      print(f"Uninstalling {pkg}...")
+      self.run_adb(["uninstall", pkg], check=False)
 
   def create_file(
       self,
@@ -331,6 +326,15 @@ class DeviceHelper:
     ])
     self.using_logging_trace_provider = False
 
+  def set_test_non_debuggable(self, enabled: bool | None) -> None:
+    val = '""' if enabled is None else ("1" if enabled else "0")
+    self.run_adb([
+        "shell",
+        "setprop",
+        "debug.profcollectd.test_non_debuggable",
+        val,
+    ])
+
   def clear_data(self) -> None:
     print(f"Clearing old data for user {self.user_id}...")
     report_target = self.report_dir or REPORT_DIR
@@ -400,9 +404,10 @@ class DeviceHelper:
     self.run_adb([
         "shell",
         "device_config",
-        "delete",
+        "put",
         "profcollect_native_boot",
         "max_trace_limit_mb",
+        "768",
     ])
     self.restart_daemon()
 
@@ -604,6 +609,21 @@ class ProfileVerifier:
     )
     return dump_res.stdout
 
+  def get_meta_info(self, file_path: str) -> str:
+    print(f"Dumping meta info for {file_path}...")
+    dump_res = self.device.run_adb(
+        [
+            "shell",
+            "simpleperf",
+            "dump",
+            "-i",
+            file_path,
+            "--dump-feature",
+            "meta_info",
+        ]
+    )
+    return dump_res.stdout
+
   def verify_report_files(
       self, report_filename: str, expected_files: Sequence[str]
   ) -> None:
@@ -639,7 +659,7 @@ class ProfcollectdHostTest(unittest.TestCase):
     cls.device = DeviceHelper(TEST_USER_ID)
     cls.device.ensure_adb_root()
     cls.device.sync_binaries()
-    cls.device.install_test_app()
+    cls.device.install_test_apps()
     cls.device.switch_to_test_user()
     cls.device.wake_and_unlock()
     if not cls.device.has_hardware_trace_support():
@@ -653,7 +673,7 @@ class ProfcollectdHostTest(unittest.TestCase):
 
   @classmethod
   def tearDownClass(cls) -> None:
-    cls.device.uninstall_test_app()
+    cls.device.uninstall_test_apps()
     if cls.device.using_logging_trace_provider:
       cls.device.disable_logging_trace_provider()
     cls.device.restore_initial_user()
@@ -671,6 +691,7 @@ class ProfcollectdHostTest(unittest.TestCase):
 
   def tearDown(self) -> None:
     self.workload.stop_background_workloads()
+    self.device.set_test_non_debuggable(None)
     self.device.check_logcat_avc()
 
   def get_expired_report_filename(self) -> str:
@@ -702,6 +723,13 @@ class ProfcollectdHostTest(unittest.TestCase):
         pkg_name, ["-n", f"{pkg_name}/.MainActivity"]
     ):
       self.device.trace_app(pkg_name, "app_trace", duration_ms=5000)
+      if not self.device.using_logging_trace_provider:
+        trace_file = self.verifier.assert_file_exists(
+            APP_TRACE_DIR,
+            [f"_app_trace{ext}" for ext in TRACE_EXTENSIONS],
+        )
+        meta_info = self.verifier.get_meta_info(f"{APP_TRACE_DIR}/{trace_file}")
+        self.assertIn("app_uid_map", meta_info)
       profile_file = self.verifier.verify_trace_and_profile(
           "app_trace", trace_dir=APP_TRACE_DIR, profile_dir=APP_PROFILE_DIR
       )
@@ -710,6 +738,89 @@ class ProfcollectdHostTest(unittest.TestCase):
         self.assertIn("com.android.profcollectd.testapp", binary_info)
         self.assertIn("app_version_code: 1000", binary_info)
         self.assertIn("libprofcollectd_test_jni.so", binary_info)
+
+  def test_profileable_app_filtering(self) -> None:
+    if self.device.using_logging_trace_provider:
+      self.skipTest(
+          "Hardware trace not available; skipping profileable app filtering"
+          " test."
+      )
+
+    unprofileable_pkg = "com.android.profcollectd.unprofileabletestapp"
+    profileable_pkg = "com.android.profcollectd.testapp"
+    main_activity = "com.android.profcollectd.testapp.MainActivity"
+
+    # 1. Verify trace-app rejects non-profileable apps
+    trace_app_res = self.device.trace_app(
+        unprofileable_pkg, "blocked_app_trace", duration_ms=1000, check=False
+    )
+    self.assertNotEqual(
+        trace_app_res.returncode,
+        0,
+        "trace-app should fail for non-profileable apps",
+    )
+
+    # 2. Record system trace while running both profileable and unprofileable apps
+    with self.workload.app_workload(
+        profileable_pkg, ["-n", f"{profileable_pkg}/{main_activity}"]
+    ), self.workload.app_workload(
+        unprofileable_pkg, ["-n", f"{unprofileable_pkg}/{main_activity}"]
+    ):
+      self.device.trace_system("profileable_filtering_trace", duration_ms=5000)
+
+    trace_file = self.verifier.assert_file_exists(
+        TRACE_DIR,
+        [f"_profileable_filtering_trace{ext}" for ext in TRACE_EXTENSIONS],
+    )
+    trace_path = f"{TRACE_DIR}/{trace_file}"
+
+    # 3. Verify --record-app-uid recorded app_uid_map in trace meta info
+    meta_info = self.verifier.get_meta_info(trace_path)
+    self.assertIn("app_uid_map", meta_info)
+
+    # 4. Save trace file to backup, and test processing for both debuggable and user builds
+    backup_trace_path = f"/data/local/tmp/{trace_file}.bak"
+    self.device.run_adb(["shell", "cp", trace_path, backup_trace_path])
+
+    expected_profile = trace_file
+    for ext in TRACE_EXTENSIONS:
+      expected_profile = expected_profile.replace(ext, ".data")
+    profile_path = f"{PROFILE_DIR}/{expected_profile}"
+
+    try:
+      for enable_filtering in (True, False):
+        self.device.run_adb(["shell", "cp", backup_trace_path, trace_path])
+        self.device.run_adb(["shell", "chmod", "666", trace_path])
+        self.device.set_test_non_debuggable(True if enable_filtering else None)
+        self.device.restart_daemon()
+        self.device.process()
+
+        # Verify trace file was consumed and profile was generated
+        self.verifier.assert_file_not_exists(
+            TRACE_DIR,
+            trace_file,
+            "Trace file was not deleted after processing",
+        )
+        self.verifier.assert_file_exists(
+            PROFILE_DIR,
+            expected_profile,
+            f"Expected profile {expected_profile} not found in {PROFILE_DIR}",
+        )
+        binary_info = self.verifier.get_binary_info(profile_path)
+        self.assertIn("libprofcollectd_test_jni.so", binary_info)
+        self.assertIn("com.android.profcollectd.testapp", binary_info)
+        if enable_filtering:
+          self.assertNotIn(
+              "com.android.profcollectd.unprofileabletestapp", binary_info
+          )
+        else:
+          self.assertIn(
+              "com.android.profcollectd.unprofileabletestapp", binary_info
+          )
+        self.device.delete_files(profile_path)
+    finally:
+      self.device.delete_files(backup_trace_path)
+      self.device.set_test_non_debuggable(None)
 
   def test_process_and_report(self) -> None:
     print("Recording first trace...")

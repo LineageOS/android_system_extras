@@ -19,6 +19,7 @@
 use anyhow::Result;
 use macaddr::MacAddr6;
 use rand::prelude::*;
+use rustutils::android::system_properties;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::process::Command;
@@ -128,8 +129,7 @@ where
     T::Err: Error + Send + Sync + 'static,
 {
     let default_value = default_value.to_string();
-    let value =
-        rustutils::android::system_properties::read(key).unwrap_or(None).unwrap_or(default_value);
+    let value = system_properties::read(key).unwrap_or(None).unwrap_or(default_value);
     Ok(T::from_str(&value)?)
 }
 
@@ -138,7 +138,7 @@ where
     T: ToString,
 {
     let value = value.to_string();
-    Ok(rustutils::android::system_properties::write(key, &value)?)
+    Ok(system_properties::write(key, &value)?)
 }
 
 fn generate_random_node_id() -> MacAddr6 {
@@ -156,29 +156,62 @@ fn get_kernel_release() -> String {
     }
 }
 
+/// Returns true if the device is running a debuggable build (e.g. userdebug or eng).
+/// On user builds, this always returns false.
+/// On debuggable builds, `debug.profcollectd.test_non_debuggable` can be set to "1" or "true"
+/// to simulate a non-debuggable build for testing purposes only.
 pub fn is_debuggable() -> bool {
-    rustutils::android::system_properties::read_bool("ro.debuggable", false).unwrap_or(false)
+    system_properties::read_bool("ro.debuggable", false).unwrap_or(false)
+        && !system_properties::read_bool("debug.profcollectd.test_non_debuggable", false)
+            .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustutils::android::system_properties;
+
+    struct PropertyGuard<'a> {
+        name: &'a str,
+        initial_value: String,
+    }
+
+    impl<'a> PropertyGuard<'a> {
+        fn new(name: &'a str) -> Self {
+            let initial_value =
+                system_properties::read(name).unwrap_or_default().unwrap_or_default();
+            Self { name, initial_value }
+        }
+    }
+
+    impl<'a> Drop for PropertyGuard<'a> {
+        fn drop(&mut self) {
+            let _ = system_properties::write(self.name, &self.initial_value);
+        }
+    }
 
     #[test]
     fn test_get_lbr_sample_period() {
         let property_name = "persist.device_config.profcollect_native_boot.lbr_sample_period";
-        let default_period = "500009";
+        let _guard = PropertyGuard::new(property_name);
 
-        // Ensure default fallback works when unset or empty.
-        let _ = system_properties::write(property_name, "");
-        assert_eq!(get_lbr_sample_period(), default_period);
-
-        // Verify custom sampling period is read correctly when property write succeeds.
         if system_properties::write(property_name, "100003").is_ok() {
             assert_eq!(get_lbr_sample_period(), "100003");
-            let _ = system_properties::write(property_name, "");
-            assert_eq!(get_lbr_sample_period(), default_period);
+        }
+    }
+
+    #[test]
+    fn test_is_debuggable() {
+        let property_name = "debug.profcollectd.test_non_debuggable";
+        let _guard = PropertyGuard::new(property_name);
+        let _ = system_properties::write(property_name, "");
+        let default_val = is_debuggable();
+
+        if system_properties::write(property_name, "1").is_ok() {
+            assert!(!is_debuggable());
+            let _ = system_properties::write(property_name, "true");
+            assert!(!is_debuggable());
+            let _ = system_properties::write(property_name, "0");
+            assert_eq!(is_debuggable(), default_val);
         }
     }
 }

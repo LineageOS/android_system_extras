@@ -25,6 +25,7 @@ python_test_host {
     main: "profcollectd_host_test.py",
     device_common_data: [
         ":ProfcollectdTestApp",
+        ":ProfcollectdUnprofileableApp",
     ],
     test_suites: [
         "general-tests",
@@ -37,5 +38,7 @@ python_test_host {
         "profcollectd",
         "profcollectctl",
         "ProfcollectdTestApp",
+        "ProfcollectdUnprofileableApp",
+        "simpleperf",
     ],
 }
