@@ -219,6 +219,14 @@ impl IProfCollectd for ProfcollectdBinderService {
             }
             return Ok(());
         }
+        if !is_debuggable() {
+            // On user builds, ETM trace provider using TRBE is ready immediately at boot.
+            // On debuggable builds, we may need to wait for ETM trace provider using ETR.
+            return Err(Status::new_service_specific_error(
+                1,
+                Some(c"Trace provider cannot become ready on user build"),
+            ));
+        }
 
         let cb_binder: SpIBinder = cb.as_binder();
         self.lock().scheduler.register_provider_ready_callback(Box::new(move || {

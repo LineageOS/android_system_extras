@@ -24,18 +24,16 @@ fn path_to_cstr(path: &Path) -> CString {
     CString::new(path.to_str().unwrap()).unwrap()
 }
 
-/// Returns whether the system has etm driver. ETM driver should be available immediately
-/// after boot.
-pub fn is_etm_driver_available() -> bool {
+/// Returns whether the system supports ETM tracing.
+pub fn is_etm_available(require_trbe: bool) -> bool {
     // SAFETY: This is always safe to call.
-    unsafe { simpleperf_profcollect_bindgen::IsETMDriverAvailable() }
+    unsafe { simpleperf_profcollect_bindgen::IsETMAvailable(require_trbe) }
 }
 
-/// Returns whether the system has etm device. ETM device may not be available immediately
-/// after boot.
-pub fn is_etm_device_available() -> bool {
+/// Returns whether the ETM device is ready to trace.
+pub fn is_etm_ready() -> bool {
     // SAFETY: This is always safe to call.
-    unsafe { simpleperf_profcollect_bindgen::IsETMDeviceAvailable() }
+    unsafe { simpleperf_profcollect_bindgen::IsETMReady() }
 }
 
 /// Returns whether the system support LBR recording.

@@ -68,23 +68,38 @@ static void FileLogger(android::base::LogId id, android::base::LogSeverity sever
   }
 }
 
-static std::set<int> GetCPUsHavingTRBESink() {
-  std::set<int> cpus;
-  std::error_code ec;
-  std::filesystem::path sinks_path = "/sys/bus/event_source/devices/cs_etm/sinks";
-  if (!std::filesystem::is_directory(sinks_path, ec)) {
-    return cpus;
-  }
-  for (const auto& entry : std::filesystem::directory_iterator(sinks_path, ec)) {
-    std::string name = entry.path().filename().string();
-    if (name.starts_with("trbe")) {
-      int cpu;
-      if (android::base::ParseInt(&name[4], &cpu)) {
-        cpus.insert(cpu);
-      }
+struct ETMSinks {
+  bool has_etr = false;
+  std::set<int> trbe_cpus;
+};
+
+static const ETMSinks& GetETMSinks() {
+  static const ETMSinks sinks = []() {
+    ETMSinks sinks;
+    std::error_code ec;
+    std::filesystem::path sinks_path = "/sys/bus/event_source/devices/cs_etm/sinks";
+    if (!std::filesystem::is_directory(sinks_path, ec)) {
+      return sinks;
     }
-  }
-  return cpus;
+    std::filesystem::directory_iterator iter(sinks_path, ec);
+    std::filesystem::directory_iterator end;
+    while (!ec && iter != end) {
+      std::string name = iter->path().filename().string();
+      // TRBE sinks are named like "trbe0", "trbe1" for each CPU.
+      if (name.starts_with("trbe")) {
+        int cpu;
+        if (android::base::ParseInt(&name[4], &cpu)) {
+          sinks.trbe_cpus.insert(cpu);
+        }
+        // ETR sinks are named like "tmc_etr0", "tmc_etr".
+      } else if (name.find("etr") != std::string::npos) {
+        sinks.has_etr = true;
+      }
+      iter.increment(ec);
+    }
+    return sinks;
+  }();
+  return sinks;
 }
 
 static std::string ToCpuString(const std::set<int>& cpus) {
@@ -201,14 +216,19 @@ struct AppInfoCallbackData {
 
 }  // namespace
 
-bool IsETMDriverAvailable() {
-  std::error_code ec;
-  bool result = std::filesystem::is_directory("/sys/bus/event_source/devices/cs_etm", ec);
-  LOG(INFO) << "HasDriverSupport result " << result;
+bool IsETMAvailable(bool require_trbe) {
+  const auto& etm_sinks = GetETMSinks();
+  bool result = !etm_sinks.trbe_cpus.empty();
+  if (!require_trbe && etm_sinks.has_etr) {
+    result = true;
+  }
+  LOG(INFO) << "IsETMAvailable(require_trbe=" << require_trbe << ") result " << result
+            << " (has_etr=" << etm_sinks.has_etr
+            << ", trbe_cpus=" << ToCpuString(etm_sinks.trbe_cpus) << ")";
   return result;
 }
 
-bool IsETMDeviceAvailable() {
+bool IsETMReady() {
   return HasFeature("cs-etm");
 }
 
@@ -226,7 +246,7 @@ bool RunRecordCmd(const char** args, int arg_count) {
   auto check_cpu_arg = [](const char* s) { return strcmp(s, "--cpu") == 0; };
   if (std::find_if(cmd_args.begin(), cmd_args.end(), check_etm_event) != cmd_args.end() &&
       std::find_if(cmd_args.begin(), cmd_args.end(), check_cpu_arg) == cmd_args.end()) {
-    std::set<int> cpus_having_trbe = GetCPUsHavingTRBESink();
+    const std::set<int>& cpus_having_trbe = GetETMSinks().trbe_cpus;
     if (!cpus_having_trbe.empty()) {
       cpu_str = ToCpuString(cpus_having_trbe);
       cmd_args.emplace_back("--cpu");
