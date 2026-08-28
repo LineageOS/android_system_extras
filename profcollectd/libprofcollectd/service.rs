@@ -141,7 +141,17 @@ impl IProfCollectd for ProfcollectdBinderService {
         Ok(())
     }
     fn report(&self, usage_setting: i32, user_ids: &[i32]) -> BinderResult<String> {
-        log::info!("Binder report() called for users {:?}", user_ids);
+        log::info!(
+            "Binder report() called with usage_setting {usage_setting} for users {user_ids:?}"
+        );
+
+        if !is_debuggable() && usage_setting != 1 {
+            return Err(Status::new_service_specific_error(
+                1,
+                Some(c"Usage and diagnostics consent not granted"),
+            ));
+        }
+
         self.process(user_ids)?;
 
         let lock = &mut *self.lock();
