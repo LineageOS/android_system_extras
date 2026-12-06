@@ -18,9 +18,11 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <print>
 #include <string>
 #include <thread>
 
@@ -30,12 +32,12 @@
 #include "BranchListFile.h"
 #include "ETMDecoder.h"
 #include "RegEx.h"
-#include "ZstdUtil.h"
+#include "cmd_inject_impl.h"
 #include "command.h"
 #include "record_file.h"
-#include "system/extras/simpleperf/branch_list.pb.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 
@@ -99,8 +101,8 @@ struct AutoFDOBinaryInfo {
     OverflowSafeAdd(range_count_map[std::make_pair(begin, end)], 1);
   }
 
-  void AddBranch(uint64_t from, uint64_t to) {
-    OverflowSafeAdd(branch_count_map[std::make_pair(from, to)], 1);
+  void AddBranch(uint64_t from, uint64_t to, uint64_t count = 1) {
+    OverflowSafeAdd(branch_count_map[std::make_pair(from, to)], count);
   }
 
   void AddInstrRange(const ETMInstrRange& instr_range) {
@@ -146,8 +148,8 @@ struct AutoFDOBinaryInfo {
 };
 
 using AutoFDOBinaryCallback = std::function<void(const BinaryKey&, AutoFDOBinaryInfo&)>;
-using ETMBinaryCallback = std::function<void(const BinaryKey&, ETMBinary&)>;
-using LBRDataCallback = std::function<void(LBRData&)>;
+using ETMBinaryCallback = std::function<void(const BinaryKey&, ETMBinary&, AddrType)>;
+using LBRDataCallback = std::function<void(LBRData&, AddrType)>;
 
 // Base class for reading perf.data and generating AutoFDO or branch list data.
 class PerfDataReader {
@@ -167,35 +169,66 @@ class PerfDataReader {
     return "unknown";
   }
 
-  PerfDataReader(std::unique_ptr<RecordFileReader> reader, bool exclude_perf,
-                 const RegEx* binary_name_regex)
+  PerfDataReader(std::unique_ptr<RecordFileReader> reader, const RegEx* binary_name_regex)
       : reader_(std::move(reader)),
-        exclude_perf_(exclude_perf),
-        binary_filter_(binary_name_regex) {}
+        binary_filter_(binary_name_regex),
+        process_filter_(thread_tree_) {}
   virtual ~PerfDataReader() {}
 
   std::string GetDataType() const { return GetDataType(*reader_); }
 
+  bool SetProcessFilter(bool exclude_perf,
+                        const std::vector<std::unique_ptr<RegEx>>& exclude_process_names,
+                        bool only_profileable_app) {
+    const auto& info_map = reader_->GetMetaInfoFeature();
+    if (exclude_perf) {
+      auto it = info_map.find("recording_process");
+      if (it == info_map.end()) {
+        LOG(ERROR) << reader_->FileName() << " doesn't support --exclude-perf";
+        return false;
+      }
+      int pid;
+      if (!android::base::ParseInt(it->second, &pid, 0)) {
+        LOG(ERROR) << "invalid recording_process " << it->second << " in " << reader_->FileName();
+        return false;
+      }
+      process_filter_.ExcludeProcess({pid});
+    }
+
+    if (!exclude_process_names.empty()) {
+      process_filter_.ExcludeProcessNames(exclude_process_names);
+    }
+
+    if (only_profileable_app) {
+      if (auto it = info_map.find("app_uid_map"); it != info_map.end()) {
+        for (const std::string& entry : android::base::Split(it->second, ";")) {
+          auto pos = entry.find(':');
+          if (pos == std::string::npos) {
+            continue;
+          }
+          uint32_t uid;
+          if (!android::base::ParseUint(entry.substr(0, pos), &uid)) {
+            continue;
+          }
+          if (!binary_key_builder_.IsProfileableAppUid(uid)) {
+            if (auto pids = GetTidsFromString(entry.substr(pos + 1), false); pids.has_value()) {
+              process_filter_.ExcludeProcess(pids.value());
+            }
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   void AddCallback(const AutoFDOBinaryCallback& callback) { autofdo_callback_ = callback; }
   void AddCallback(const ETMBinaryCallback& callback) { etm_binary_callback_ = callback; }
   void AddCallback(const LBRDataCallback& callback) { lbr_data_callback_ = callback; }
+  void SetReadVersionCode(bool read_version_code) {
+    binary_key_builder_.SetReadVersionCode(read_version_code);
+  }
 
   virtual bool Read() {
-    if (exclude_perf_) {
-      const auto& info_map = reader_->GetMetaInfoFeature();
-      if (auto it = info_map.find("recording_process"); it == info_map.end()) {
-        LOG(ERROR) << reader_->FileName() << " doesn't support --exclude-perf";
-        return false;
-      } else {
-        int pid;
-        if (!android::base::ParseInt(it->second, &pid, 0)) {
-          LOG(ERROR) << "invalid recording_process " << it->second << " in " << reader_->FileName();
-          return false;
-        }
-        exclude_pid_ = pid;
-      }
-    }
-
     if (!reader_->LoadBuildIdAndFileFeatures(thread_tree_)) {
       return false;
     }
@@ -215,21 +248,22 @@ class PerfDataReader {
   virtual bool PostProcess() = 0;
 
   void ProcessAutoFDOBinaryInfo() {
+    binary_key_builder_.SetRequireBuildId(true);
     for (auto& p : autofdo_binary_map_) {
       Dso* dso = p.first;
       AutoFDOBinaryInfo& binary = p.second;
       binary.GetExecutableSegments(dso);
-      autofdo_callback_(BinaryKey(dso, 0), binary);
+      autofdo_callback_(binary_key_builder_.Build(dso), binary);
     }
   }
 
   const std::string data_type_;
   std::unique_ptr<RecordFileReader> reader_;
-  bool exclude_perf_;
   BinaryFilter binary_filter_;
+  BinaryKeyBuilder binary_key_builder_;
 
-  std::optional<int> exclude_pid_;
   ThreadTree thread_tree_;
+  ProcessFilter process_filter_;
   AutoFDOBinaryCallback autofdo_callback_;
   ETMBinaryCallback etm_binary_callback_;
   LBRDataCallback lbr_data_callback_;
@@ -239,17 +273,14 @@ class PerfDataReader {
 
 class ETMThreadTreeWithFilter : public ETMThreadTree {
  public:
-  ETMThreadTreeWithFilter(ThreadTree& thread_tree, std::optional<int>& exclude_pid,
-                          const std::vector<std::unique_ptr<RegEx>>& exclude_process_names)
-      : thread_tree_(thread_tree),
-        exclude_pid_(exclude_pid),
-        exclude_process_names_(exclude_process_names) {}
+  ETMThreadTreeWithFilter(ThreadTree& thread_tree, const ProcessFilter& process_filter)
+      : thread_tree_(thread_tree), process_filter_(process_filter) {}
 
   void DisableThreadExitRecords() override { thread_tree_.DisableThreadExitRecords(); }
 
   const ThreadEntry* FindThread(int tid) override {
     const ThreadEntry* thread = thread_tree_.FindThread(tid);
-    if (thread != nullptr && ShouldExcludePid(thread->pid)) {
+    if (thread != nullptr && process_filter_.ShouldExcludePid(thread->pid)) {
       return nullptr;
     }
     return thread;
@@ -258,37 +289,192 @@ class ETMThreadTreeWithFilter : public ETMThreadTree {
   const MapSet& GetKernelMaps() override { return thread_tree_.GetKernelMaps(); }
 
  private:
-  bool ShouldExcludePid(int pid) {
-    if (exclude_pid_ && pid == exclude_pid_) {
-      return true;
+  ThreadTree& thread_tree_;
+  const ProcessFilter& process_filter_;
+};
+
+// Convert ETMBinary or LBRData into AutoFDOBinaryInfo.
+class BranchListToAutoFDOConverter {
+ public:
+  static std::unique_ptr<Dso> CreateDso(const BinaryKey& key, DsoType dso_type) {
+    BuildId build_id = key.build_id;
+    std::unique_ptr<Dso> dso;
+    if (dso_type == DSO_KERNEL_MODULE) {
+      const auto& module_info = key.kernel_module_info;
+      auto module_dso = std::make_unique<KernelModuleDso>(key.path, module_info.memory_start,
+                                                          module_info.memory_end, nullptr);
+      module_dso->SetFirstSymbolInMemory(Symbol(module_info.memory_symbol_name,
+                                                module_info.memory_symbol_addr,
+                                                module_info.memory_symbol_len));
+      module_dso->FindDebugFilePath(build_id);
+      dso.reset(module_dso.release());
+
+    } else {
+      dso = Dso::CreateDsoWithBuildId(dso_type, key.path, build_id);
     }
-    if (!exclude_process_names_.empty()) {
-      const ThreadEntry* process = thread_tree_.FindThread(pid);
-      if (process != nullptr) {
-        for (const auto& regex : exclude_process_names_) {
-          if (regex->Search(process->comm)) {
-            return true;
+    if (dso && CheckBuildId(dso.get(), key.build_id)) {
+      return dso;
+    }
+    // Log at DEBUG level to avoid flooding the host log.
+    // Using LOG(INFO) can overwhelm the output with expected "not found" messages.
+    LOG(DEBUG) << "Not found debug binary for " << key.path << " with build id " << key.build_id;
+    return nullptr;
+  }
+
+  std::unique_ptr<AutoFDOBinaryInfo> Convert(const BinaryKey& key, ETMBinary& binary,
+                                             AddrType addr_type) {
+    std::unique_ptr<Dso> dso = CreateDso(key, binary.dso_type);
+    if (!dso) {
+      return nullptr;
+    }
+    std::unique_ptr<AutoFDOBinaryInfo> autofdo_binary(new AutoFDOBinaryInfo);
+    autofdo_binary->GetExecutableSegments(dso.get());
+
+    if (dso->type() == DSO_KERNEL) {
+      CHECK_EQ(key.kernel_info.kernel_start_addr, 0u);
+    }
+
+    auto process_instr_range = [&](const ETMInstrRange& range) {
+      autofdo_binary->AddInstrRange(range);
+    };
+
+    auto result =
+        ConvertETMBranchMapToInstrRanges(dso.get(), binary.GetOrderedBranchMap(),
+                                         addr_type == AddrType::FILE_OFFSET, process_instr_range);
+    if (!result.has_value()) {
+      LOG(WARNING) << "failed to build instr ranges for binary " << dso->Path() << ": "
+                   << result.error();
+      return nullptr;
+    }
+    return autofdo_binary;
+  }
+
+  std::optional<std::vector<AutoFDOBinaryInfo>> Convert(const LBRData& lbr_data,
+                                                        const std::vector<Dso*>& dsos,
+                                                        AddrType addr_type) {
+    std::vector<AutoFDOBinaryInfo> binaries(lbr_data.binaries.size());
+
+    for (const LBRSample& sample : lbr_data.samples) {
+      if (sample.binary_id != 0) {
+        if (sample.binary_id > binaries.size()) {
+          LOG(ERROR) << "binary_id out of range";
+          return std::nullopt;
+        }
+        std::optional<uint64_t> addr =
+            TranslateAddr(sample.binary_id, sample.addr_in_file, dsos, addr_type);
+        if (addr) {
+          binaries[sample.binary_id - 1].AddAddress(addr.value());
+        }
+      }
+
+      auto seq_opt = BuildAddrSequence(sample, dsos, addr_type, binaries.size());
+      if (!seq_opt) {
+        return std::nullopt;
+      }
+      const auto& seq = seq_opt.value();
+
+      for (size_t i = 1; i < seq.size(); ++i) {
+        const LBRAddrInfo& curr = seq[i];
+        const LBRAddrInfo& prev = seq[i - 1];
+
+        if (curr.relation == AddrRelation::JUMPED_FROM) {
+          if (prev.IsValid() && curr.IsValid() && prev.binary_id == curr.binary_id) {
+            binaries[prev.binary_id - 1].AddBranch(prev.vaddr.value(), curr.vaddr.value());
+          }
+        } else if (curr.relation == AddrRelation::EXECUTED_FROM) {
+          if (prev.IsValid() && curr.IsValid() && prev.binary_id == curr.binary_id) {
+            uint64_t begin = prev.vaddr.value();
+            uint64_t end = curr.vaddr.value();
+            // Skip bogus LBR data using the same limit (1MB) as the AutoFDO tool.
+            if (end >= begin && end - begin <= (1 << 20)) {
+              binaries[prev.binary_id - 1].AddRange(begin, end);
+            }
           }
         }
       }
     }
-    return false;
+    return binaries;
   }
 
-  ThreadTree& thread_tree_;
-  std::optional<int>& exclude_pid_;
-  const std::vector<std::unique_ptr<RegEx>>& exclude_process_names_;
+ private:
+  enum class AddrRelation {
+    NONE,
+    EXECUTED_FROM,
+    JUMPED_FROM,
+  };
+
+  struct LBRAddrInfo {
+    uint32_t binary_id = 0;
+    std::optional<uint64_t> vaddr;
+    AddrRelation relation = AddrRelation::NONE;
+
+    bool IsValid() const { return binary_id != 0 && vaddr.has_value(); }
+  };
+
+  static std::optional<uint64_t> TranslateAddr(uint32_t binary_id, uint64_t addr,
+                                               const std::vector<Dso*>& dsos, AddrType addr_type) {
+    if (addr == 0) {
+      return std::nullopt;
+    }
+    if (addr_type == AddrType::FILE_OFFSET) {
+      if (binary_id != 0 && binary_id <= dsos.size()) {
+        Dso* dso = dsos[binary_id - 1];
+        if (dso != nullptr) {
+          return dso->FileOffsetToVaddrInFile(addr);
+        }
+      }
+      return std::nullopt;
+    }
+    return addr;
+  }
+
+  std::optional<std::vector<LBRAddrInfo>> BuildAddrSequence(const LBRSample& sample,
+                                                            const std::vector<Dso*>& dsos,
+                                                            AddrType addr_type,
+                                                            size_t num_binaries) {
+    std::vector<LBRAddrInfo> seq;
+    for (int i = static_cast<int>(sample.branches.size()) - 1; i >= 0; --i) {
+      const LBRBranch& branch = sample.branches[i];
+
+      if (branch.from_binary_id > num_binaries || branch.to_binary_id > num_binaries) {
+        LOG(ERROR) << "binary_id out of range";
+        return std::nullopt;
+      }
+
+      LBRAddrInfo from_info;
+      from_info.binary_id = branch.from_binary_id;
+      from_info.vaddr =
+          TranslateAddr(branch.from_binary_id, branch.from_addr_in_file, dsos, addr_type);
+      from_info.relation = seq.empty() ? AddrRelation::NONE : AddrRelation::EXECUTED_FROM;
+      seq.push_back(from_info);
+
+      LBRAddrInfo to_info;
+      to_info.binary_id = branch.to_binary_id;
+      to_info.vaddr = TranslateAddr(branch.to_binary_id, branch.to_addr_in_file, dsos, addr_type);
+      to_info.relation = AddrRelation::JUMPED_FROM;
+      seq.push_back(to_info);
+    }
+    return seq;
+  }
+
+  static bool CheckBuildId(Dso* dso, const BuildId& expected_build_id) {
+    if (expected_build_id.IsEmpty()) {
+      return true;
+    }
+    BuildId build_id;
+    return GetBuildIdFromDsoPath(dso->GetDebugFilePath(), &build_id) &&
+           build_id == expected_build_id;
+  }
 };
 
 // Read perf.data with ETM data and generate AutoFDO or branch list data.
 class ETMPerfDataReader : public PerfDataReader {
  public:
-  ETMPerfDataReader(std::unique_ptr<RecordFileReader> reader, bool exclude_perf,
-                    const std::vector<std::unique_ptr<RegEx>>& exclude_process_names,
-                    const RegEx* binary_name_regex, ETMDumpOption etm_dump_option)
-      : PerfDataReader(std::move(reader), exclude_perf, binary_name_regex),
+  ETMPerfDataReader(std::unique_ptr<RecordFileReader> reader, const RegEx* binary_name_regex,
+                    ETMDumpOption etm_dump_option)
+      : PerfDataReader(std::move(reader), binary_name_regex),
         etm_dump_option_(etm_dump_option),
-        etm_thread_tree_(thread_tree_, exclude_pid_, exclude_process_names) {}
+        etm_thread_tree_(thread_tree_, process_filter_) {}
 
   bool Read() override {
     if (reader_->HasFeature(PerfFileFormat::FEAT_ETM_BRANCH_LIST)) {
@@ -355,9 +541,6 @@ class ETMPerfDataReader : public PerfDataReader {
   }
 
   bool ProcessETMBranchListFeature() {
-    if (exclude_perf_) {
-      LOG(WARNING) << "--exclude-perf has no effect on perf.data with etm branch list";
-    }
     if (autofdo_callback_) {
       LOG(ERROR) << "convert to autofdo format isn't support on perf.data with etm branch list";
       return false;
@@ -367,15 +550,15 @@ class ETMPerfDataReader : public PerfDataReader {
     if (!reader_->ReadFeatureSection(PerfFileFormat::FEAT_ETM_BRANCH_LIST, &s)) {
       return false;
     }
-    ETMBinaryMap binary_map;
-    if (!StringToETMBinaryMap(s, binary_map)) {
+    NativeBranchProfile profile;
+    if (!StringToNativeBranchProfile(s, profile)) {
       return false;
     }
-    for (auto& [key, binary] : binary_map) {
+    for (auto& [key, binary] : profile.etm_data) {
       if (!binary_filter_.Filter(key.path)) {
         continue;
       }
-      etm_binary_callback_(key, binary);
+      etm_binary_callback_(key, binary, profile.addr_type);
     }
     return true;
   }
@@ -403,20 +586,13 @@ class ETMPerfDataReader : public PerfDataReader {
       Dso* dso = p.first;
       ETMBinary& binary = p.second;
       binary.dso_type = dso->type();
-      BinaryKey key(dso, 0);
-      if (binary.dso_type == DSO_KERNEL) {
-        if (kernel_map_start_addr_ == 0) {
-          LOG(WARNING) << "Can't convert kernel ip addresses without kernel start addr. So remove "
-                          "branches for the kernel.";
-          continue;
-        }
-        if (dso->GetDebugFilePath() == dso->Path()) {
-          // vmlinux isn't available. We still use kernel ip addr. Put kernel start addr in proto
-          // for address conversion later.
-          key.kernel_start_addr = kernel_map_start_addr_;
-        }
+      if (binary.dso_type == DSO_KERNEL && dso->GetDebugFilePath() == dso->Path()) {
+        // vmlinux isn't available. We still use kernel ip addr. Put kernel start addr in proto
+        // for address conversion later.
+        binary_key_builder_.SetKernelStartAddr(kernel_map_start_addr_);
       }
-      etm_binary_callback_(key, binary);
+      BinaryKey key = binary_key_builder_.Build(dso);
+      etm_binary_callback_(key, binary, AddrType::FILE_OFFSET);
     }
   }
 
@@ -429,49 +605,10 @@ class ETMPerfDataReader : public PerfDataReader {
   std::unordered_map<Dso*, ETMBinary> etm_binary_map_;
 };
 
-static std::optional<std::vector<AutoFDOBinaryInfo>> ConvertLBRDataToAutoFDO(
-    const LBRData& lbr_data) {
-  std::vector<AutoFDOBinaryInfo> binaries(lbr_data.binaries.size());
-  for (const LBRSample& sample : lbr_data.samples) {
-    if (sample.binary_id != 0) {
-      if (sample.binary_id > binaries.size()) {
-        LOG(ERROR) << "binary_id out of range";
-        return std::nullopt;
-      }
-      binaries[sample.binary_id - 1].AddAddress(sample.vaddr_in_file);
-    }
-    for (size_t i = 0; i < sample.branches.size(); ++i) {
-      const LBRBranch& branch = sample.branches[i];
-      if (branch.from_binary_id == 0) {
-        continue;
-      }
-      if (branch.from_binary_id > binaries.size()) {
-        LOG(ERROR) << "binary_id out of range";
-        return std::nullopt;
-      }
-      if (branch.from_binary_id == branch.to_binary_id) {
-        binaries[branch.from_binary_id - 1].AddBranch(branch.from_vaddr_in_file,
-                                                      branch.to_vaddr_in_file);
-      }
-      if (i > 0 && branch.from_binary_id == sample.branches[i - 1].to_binary_id) {
-        uint64_t begin = sample.branches[i - 1].to_vaddr_in_file;
-        uint64_t end = branch.from_vaddr_in_file;
-        // Use the same logic to skip bogus LBR data as AutoFDO.
-        if (end < begin || end - begin > (1 << 20)) {
-          continue;
-        }
-        binaries[branch.from_binary_id - 1].AddRange(begin, end);
-      }
-    }
-  }
-  return binaries;
-}
-
 class LBRPerfDataReader : public PerfDataReader {
  public:
-  LBRPerfDataReader(std::unique_ptr<RecordFileReader> reader, bool exclude_perf,
-                    const RegEx* binary_name_regex)
-      : PerfDataReader(std::move(reader), exclude_perf, binary_name_regex) {}
+  LBRPerfDataReader(std::unique_ptr<RecordFileReader> reader, const RegEx* binary_name_regex)
+      : PerfDataReader(std::move(reader), binary_name_regex) {}
 
  private:
   bool ProcessRecord(Record& r) override {
@@ -479,7 +616,7 @@ class LBRPerfDataReader : public PerfDataReader {
     if (r.type() == PERF_RECORD_SAMPLE) {
       auto& sr = static_cast<SampleRecord&>(r);
       ThreadEntry* thread = thread_tree_.FindThread(sr.tid_data.tid);
-      if (thread == nullptr) {
+      if (thread == nullptr || process_filter_.ShouldExcludePid(thread->pid)) {
         return true;
       }
       auto& stack = sr.branch_stack_data;
@@ -488,7 +625,7 @@ class LBRPerfDataReader : public PerfDataReader {
       std::pair<uint32_t, uint64_t> binary_addr = IpToBinaryAddr(*thread, sr.ip_data.ip);
       sample.binary_id = binary_addr.first;
       bool has_valid_binary_id = sample.binary_id != 0;
-      sample.vaddr_in_file = binary_addr.second;
+      sample.addr_in_file = binary_addr.second;
       sample.branches.resize(stack.stack_nr);
       for (size_t i = 0; i < stack.stack_nr; ++i) {
         uint64_t from_ip = stack.stack[i].from;
@@ -496,10 +633,10 @@ class LBRPerfDataReader : public PerfDataReader {
         LBRBranch& branch = sample.branches[i];
         binary_addr = IpToBinaryAddr(*thread, from_ip);
         branch.from_binary_id = binary_addr.first;
-        branch.from_vaddr_in_file = binary_addr.second;
+        branch.from_addr_in_file = binary_addr.second;
         binary_addr = IpToBinaryAddr(*thread, to_ip);
         branch.to_binary_id = binary_addr.first;
-        branch.to_vaddr_in_file = binary_addr.second;
+        branch.to_addr_in_file = binary_addr.second;
         if (branch.from_binary_id != 0 || branch.to_binary_id != 0) {
           has_valid_binary_id = true;
         }
@@ -513,7 +650,13 @@ class LBRPerfDataReader : public PerfDataReader {
 
   bool PostProcess() override {
     if (autofdo_callback_) {
-      std::optional<std::vector<AutoFDOBinaryInfo>> binaries = ConvertLBRDataToAutoFDO(lbr_data_);
+      std::vector<Dso*> dsos(lbr_data_.binaries.size(), nullptr);
+      for (const auto& [dso, binary_id] : dso_map_) {
+        dsos[binary_id - 1] = dso;
+      }
+      BranchListToAutoFDOConverter converter;
+      std::optional<std::vector<AutoFDOBinaryInfo>> binaries =
+          converter.Convert(lbr_data_, dsos, AddrType::FILE_OFFSET);
       if (!binaries) {
         return false;
       }
@@ -522,7 +665,7 @@ class LBRPerfDataReader : public PerfDataReader {
       }
       ProcessAutoFDOBinaryInfo();
     } else if (lbr_data_callback_) {
-      lbr_data_callback_(lbr_data_);
+      lbr_data_callback_(lbr_data_, AddrType::FILE_OFFSET);
     }
     return true;
   }
@@ -534,15 +677,26 @@ class LBRPerfDataReader : public PerfDataReader {
       return std::make_pair(0, 0);
     }
     uint32_t binary_id = GetBinaryId(dso);
-    uint64_t vaddr_in_file = dso->IpToVaddrInFile(ip, map->start_addr, map->pgoff);
-    return std::make_pair(binary_id, vaddr_in_file);
+    uint64_t addr;
+    auto offset = dso->IpToFileOffset(ip, map->start_addr, map->pgoff);
+    if (offset) {
+      addr = offset.value();
+    } else if (dso->type() == DSO_KERNEL || dso->type() == DSO_KERNEL_MODULE) {
+      // If we can't convert kernel/module IP to file offset (e.g. because vmlinux or kernel
+      // module files are not available at this moment), we use raw IP address. They will be
+      // converted during injection when vmlinux and kernel module files are available.
+      addr = ip;
+    } else {
+      addr = 0;
+    }
+    return std::make_pair(binary_id, addr);
   }
 
   uint32_t GetBinaryId(Dso* dso) {
     if (auto it = dso_map_.find(dso); it != dso_map_.end()) {
       return it->second;
     }
-    lbr_data_.binaries.emplace_back(dso, 0);
+    lbr_data_.binaries.push_back(binary_key_builder_.Build(dso));
     uint32_t binary_id = static_cast<uint32_t>(lbr_data_.binaries.size());
     dso_map_[dso] = binary_id;
     return binary_id;
@@ -567,31 +721,30 @@ class BranchListReader {
     if (!reader) {
       return false;
     }
-    ETMBinaryMap etm_data;
-    LBRData lbr_data;
-    if (!reader->Read(etm_data, lbr_data)) {
+    NativeBranchProfile profile;
+    if (!reader->Read(profile)) {
       return false;
     }
-    if (etm_binary_callback_ && !etm_data.empty()) {
-      ProcessETMData(etm_data);
+    if (etm_binary_callback_ && !profile.etm_data.empty()) {
+      ProcessETMData(profile.etm_data, profile.addr_type);
     }
-    if (lbr_data_callback_ && !lbr_data.samples.empty()) {
-      ProcessLBRData(lbr_data);
+    if (lbr_data_callback_ && !profile.lbr_data.samples.empty()) {
+      ProcessLBRData(profile.lbr_data, profile.addr_type);
     }
     return true;
   }
 
  private:
-  void ProcessETMData(ETMBinaryMap& etm_data) {
+  void ProcessETMData(ETMBinaryMap& etm_data, AddrType addr_type) {
     for (auto& [key, binary] : etm_data) {
       if (!binary_filter_.Filter(key.path)) {
         continue;
       }
-      etm_binary_callback_(key, binary);
+      etm_binary_callback_(key, binary, addr_type);
     }
   }
 
-  void ProcessLBRData(LBRData& lbr_data) {
+  void ProcessLBRData(LBRData& lbr_data, AddrType addr_type) {
     // 1. Check if we need to remove binaries.
     std::vector<uint32_t> new_ids(lbr_data.binaries.size());
     uint32_t next_id = 1;
@@ -637,70 +790,13 @@ class BranchListReader {
       }
       lbr_data.samples = std::move(new_samples);
     }
-    lbr_data_callback_(lbr_data);
+    lbr_data_callback_(lbr_data, addr_type);
   }
 
   const std::string filename_;
   BinaryFilter binary_filter_;
   ETMBinaryCallback etm_binary_callback_;
   LBRDataCallback lbr_data_callback_;
-};
-
-// Convert ETMBinary into AutoFDOBinaryInfo.
-class ETMBranchListToAutoFDOConverter {
- public:
-  std::unique_ptr<AutoFDOBinaryInfo> Convert(const BinaryKey& key, ETMBinary& binary) {
-    BuildId build_id = key.build_id;
-    std::unique_ptr<Dso> dso;
-    if (binary.dso_type == DSO_KERNEL_MODULE) {
-      const auto& module_info = key.kernel_module_info;
-      auto module_dso = std::make_unique<KernelModuleDso>(key.path, module_info.memory_start,
-                                                          module_info.memory_end, nullptr);
-      module_dso->SetFirstSymbolInMemory(Symbol(module_info.memory_symbol_name,
-                                                module_info.memory_symbol_addr,
-                                                module_info.memory_symbol_len));
-      module_dso->FindDebugFilePath(build_id);
-      dso.reset(module_dso.release());
-
-    } else {
-      dso = Dso::CreateDsoWithBuildId(binary.dso_type, key.path, build_id);
-    }
-    if (!dso || !CheckBuildId(dso.get(), key.build_id)) {
-      // Log at DEBUG level to avoid flooding the host log.
-      // Using LOG(INFO) can overwhelm the output with expected "not found" messages.
-      LOG(DEBUG) << "Not found debug binary for " << key.path << " with build id " << key.build_id;
-      return nullptr;
-    }
-    std::unique_ptr<AutoFDOBinaryInfo> autofdo_binary(new AutoFDOBinaryInfo);
-    autofdo_binary->GetExecutableSegments(dso.get());
-
-    if (dso->type() == DSO_KERNEL) {
-      CHECK_EQ(key.kernel_start_addr, 0);
-    }
-
-    auto process_instr_range = [&](const ETMInstrRange& range) {
-      autofdo_binary->AddInstrRange(range);
-    };
-
-    auto result = ConvertETMBranchMapToInstrRanges(dso.get(), binary.GetOrderedBranchMap(),
-                                                   process_instr_range);
-    if (!result.ok()) {
-      LOG(WARNING) << "failed to build instr ranges for binary " << dso->Path() << ": "
-                   << result.error();
-      return nullptr;
-    }
-    return autofdo_binary;
-  }
-
- private:
-  bool CheckBuildId(Dso* dso, const BuildId& expected_build_id) {
-    if (expected_build_id.IsEmpty()) {
-      return true;
-    }
-    BuildId build_id;
-    return GetBuildIdFromDsoPath(dso->GetDebugFilePath(), &build_id) &&
-           build_id == expected_build_id;
-  }
 };
 
 // Write instruction ranges to a file in AutoFDO text format.
@@ -732,8 +828,8 @@ class AutoFDOWriter {
     std::sort(keys.begin(), keys.end(),
               [](const BinaryKey& key1, const BinaryKey& key2) { return key1.path < key2.path; });
     if (keys.size() > 1) {
-      fprintf(output_fp.get(),
-              "// Please split this file. AutoFDO only accepts profile for one binary.\n");
+      std::println(output_fp.get(),
+                   "// Please split this file. AutoFDO only accepts profile for one binary.");
     }
     for (const auto& key : keys) {
       const AutoFDOBinaryInfo& binary = binary_map_[key];
@@ -752,10 +848,9 @@ class AutoFDOWriter {
         }
       }
       std::sort(range_counts.begin(), range_counts.end());
-      fprintf(output_fp.get(), "%zu\n", range_counts.size());
+      std::println(output_fp.get(), "{}", range_counts.size());
       for (const auto& p : range_counts) {
-        fprintf(output_fp.get(), "%" PRIx64 "-%" PRIx64 ":%" PRIu64 "\n", p.first.first,
-                p.first.second, p.second);
+        std::println(output_fp.get(), "{:x}-{:x}:{}", p.first.first, p.first.second, p.second);
       }
 
       // Write addr_count_map. Sort the output by addrs.
@@ -768,9 +863,9 @@ class AutoFDOWriter {
         }
       }
       std::sort(address_counts.begin(), address_counts.end());
-      fprintf(output_fp.get(), "%zu\n", address_counts.size());
+      std::println(output_fp.get(), "{}", address_counts.size());
       for (const auto& p : address_counts) {
-        fprintf(output_fp.get(), "%" PRIx64 ":%" PRIu64 "\n", p.first, p.second);
+        std::println(output_fp.get(), "{:x}:{}", p.first, p.second);
       }
 
       // Write branch_count_map. Sort the output by addrs.
@@ -785,15 +880,14 @@ class AutoFDOWriter {
         }
       }
       std::sort(branch_counts.begin(), branch_counts.end());
-      fprintf(output_fp.get(), "%zu\n", branch_counts.size());
+      std::println(output_fp.get(), "{}", branch_counts.size());
       for (const auto& p : branch_counts) {
-        fprintf(output_fp.get(), "%" PRIx64 "->%" PRIx64 ":%" PRIu64 "\n", p.first.first,
-                p.first.second, p.second);
+        std::println(output_fp.get(), "{:x}->{:x}:{}", p.first.first, p.first.second, p.second);
       }
 
       // Write the binary path in comment.
-      fprintf(output_fp.get(), "// build_id: %s\n", key.build_id.ToString().c_str());
-      fprintf(output_fp.get(), "// %s\n\n", key.path.c_str());
+      std::println(output_fp.get(), "// build_id: {}", key.build_id.ToString());
+      std::println(output_fp.get(), "// {}\n", key.path);
     }
     return true;
   }
@@ -817,8 +911,8 @@ class AutoFDOWriter {
     std::sort(keys.begin(), keys.end(),
               [](const BinaryKey& key1, const BinaryKey& key2) { return key1.path < key2.path; });
     if (keys.size() > 1) {
-      fprintf(output_fp.get(),
-              "// Please split this file. BOLT only accepts profile for one binary.\n");
+      std::println(output_fp.get(),
+                   "// Please split this file. BOLT only accepts profile for one binary.");
     }
 
     for (const auto& key : keys) {
@@ -830,8 +924,7 @@ class AutoFDOWriter {
       }
       std::sort(range_counts.begin(), range_counts.end());
       for (const auto& p : range_counts) {
-        fprintf(output_fp.get(), "F %" PRIx64 " %" PRIx64 " %" PRIu64 "\n", p.first.first,
-                p.first.second, p.second);
+        std::println(output_fp.get(), "F {:x} {:x} {}", p.first.first, p.first.second, p.second);
       }
 
       // Write branch_count_map. Sort the output by addrs.
@@ -841,13 +934,12 @@ class AutoFDOWriter {
       }
       std::sort(branch_counts.begin(), branch_counts.end());
       for (const auto& p : branch_counts) {
-        fprintf(output_fp.get(), "B %" PRIx64 " %" PRIx64 " %" PRIu64 " 0\n", p.first.first,
-                p.first.second, p.second);
+        std::println(output_fp.get(), "B {:x} {:x} {} 0", p.first.first, p.first.second, p.second);
       }
 
       // Write the binary path in comment.
-      fprintf(output_fp.get(), "// build_id: %s\n", key.build_id.ToString().c_str());
-      fprintf(output_fp.get(), "// %s\n", key.path.c_str());
+      std::println(output_fp.get(), "// build_id: {}", key.build_id.ToString());
+      std::println(output_fp.get(), "// {}", key.path);
     }
     return true;
   }
@@ -857,16 +949,26 @@ class AutoFDOWriter {
 };
 
 // Merge branch list data.
-struct BranchListMerger {
-  void AddETMBinary(const BinaryKey& key, ETMBinary& binary) {
+class BranchListMerger {
+ public:
+  BranchListMerger() : file_count_(0) {}
+
+  bool AddETMBinary(const BinaryKey& key, ETMBinary& binary, AddrType addr_type) {
+    if (!UpdateAddrType(addr_type)) {
+      return false;
+    }
     if (auto it = etm_data_.find(key); it != etm_data_.end()) {
       it->second.Merge(binary);
     } else {
       etm_data_[key] = std::move(binary);
     }
+    return true;
   }
 
-  void AddLBRData(LBRData& lbr_data) {
+  bool AddLBRData(LBRData& lbr_data, AddrType addr_type) {
+    if (!UpdateAddrType(addr_type)) {
+      return false;
+    }
     // 1. Merge binaries.
     std::vector<uint32_t> new_ids(lbr_data.binaries.size());
     for (size_t i = 0; i < lbr_data.binaries.size(); i++) {
@@ -896,25 +998,55 @@ struct BranchListMerger {
       }
       lbr_data_.samples.emplace_back(std::move(sample));
     }
+    return true;
   }
 
-  void Merge(BranchListMerger& other) {
-    for (auto& p : other.GetETMData()) {
-      AddETMBinary(p.first, p.second);
+  bool Merge(BranchListMerger& other) {
+    if (other.addr_type_.has_value()) {
+      if (!other.GetETMData().empty()) {
+        for (auto& p : other.GetETMData()) {
+          if (!AddETMBinary(p.first, p.second, other.addr_type_.value())) {
+            return false;
+          }
+        }
+      }
+      if (!other.GetLBRData().samples.empty()) {
+        if (!AddLBRData(other.GetLBRData(), other.addr_type_.value())) {
+          return false;
+        }
+      }
     }
-    AddLBRData(other.GetLBRData());
+    file_count_ += other.file_count_;
+    return true;
   }
 
   ETMBinaryMap& GetETMData() { return etm_data_; }
-
   LBRData& GetLBRData() { return lbr_data_; }
+  std::optional<AddrType> GetAddrType() const { return addr_type_; }
+
+  void IncrementFileCount(size_t count) { file_count_ += count; }
+  size_t GetFileCount() const { return file_count_; }
 
  private:
+  bool UpdateAddrType(AddrType addr_type) {
+    if (!addr_type_.has_value()) {
+      addr_type_ = addr_type;
+    } else if (addr_type_.value() != addr_type) {
+      LOG(ERROR) << "Merging data with different address types: "
+                 << static_cast<int>(addr_type_.value()) << " vs " << static_cast<int>(addr_type);
+      return false;
+    }
+    return true;
+  }
+
+  std::optional<AddrType> addr_type_;
   ETMBinaryMap etm_data_;
   LBRData lbr_data_;
   std::unordered_map<BinaryKey, uint32_t, BinaryKeyHash> lbr_binary_id_map_;
+  size_t file_count_;
 };
 
+// Read multiple branch list files and merge them using BranchListMerger.
 // Read multiple branch list files and merge them using BranchListMerger.
 class BranchListMergedReader {
  public:
@@ -922,7 +1054,9 @@ class BranchListMergedReader {
                          size_t jobs)
       : allow_mismatched_build_id_(allow_mismatched_build_id),
         binary_name_regex_(binary_name_regex),
-        jobs_(jobs) {}
+        jobs_(jobs),
+        failed_to_read_count_(0),
+        failed_to_merge_count_(0) {}
 
   std::unique_ptr<BranchListMerger> Read(const std::vector<std::string>& input_filenames) {
     std::mutex input_file_mutex;
@@ -939,24 +1073,38 @@ class BranchListMergedReader {
       return input_filenames[input_file_index++];
     };
 
-    std::atomic_size_t failed_to_read_count = 0;
+    failed_to_read_count_ = 0;
+    failed_to_merge_count_ = 0;
     size_t thread_count = std::min(jobs_, input_filenames.size()) - 1;
     std::vector<BranchListMerger> thread_mergers(thread_count);
     std::vector<std::unique_ptr<std::thread>> threads;
 
     for (size_t i = 0; i < thread_count; i++) {
-      threads.emplace_back(new std::thread([&, i]() {
-        ReadInThreadFunction(get_input_file, thread_mergers[i], failed_to_read_count);
-      }));
+      threads.emplace_back(
+          new std::thread([&, i]() { ReadInThreadFunction(get_input_file, thread_mergers[i]); }));
     }
     auto merger = std::make_unique<BranchListMerger>();
-    ReadInThreadFunction(get_input_file, *merger, failed_to_read_count);
+    ReadInThreadFunction(get_input_file, *merger);
     for (size_t i = 0; i < thread_count; i++) {
       threads[i]->join();
-      merger->Merge(thread_mergers[i]);
+      if (!merger->Merge(thread_mergers[i])) {
+        failed_to_merge_count_ += thread_mergers[i].GetFileCount();
+      }
     }
-    if (failed_to_read_count == input_filenames.size()) {
-      LOG(ERROR) << "No valid input file";
+
+    size_t total_files = input_filenames.size();
+    size_t failed_read = failed_to_read_count_.load();
+    size_t failed_merge = failed_to_merge_count_.load();
+    size_t success_count = merger->GetFileCount();
+
+    if (failed_read > 0 || failed_merge > 0) {
+      LOG(WARNING) << "Branch list merge summary: total " << total_files << ", successfully merged "
+                   << success_count << ", failed to read " << failed_read << ", failed to merge "
+                   << failed_merge;
+    }
+
+    if (success_count == 0) {
+      LOG(ERROR) << "No successfully merged files";
       return nullptr;
     }
     return merger;
@@ -964,41 +1112,60 @@ class BranchListMergedReader {
 
  private:
   void ReadInThreadFunction(const std::function<std::string_view()>& get_input_file,
-                            BranchListMerger& merger, std::atomic_size_t& failed_to_read_count) {
-    auto etm_callback = [&](const BinaryKey& key, ETMBinary& binary) {
-      BinaryKey new_key = key;
-      if (allow_mismatched_build_id_) {
-        new_key.build_id = BuildId();
-      }
-      if (binary.dso_type == DsoType::DSO_KERNEL) {
-        ModifyBranchMapForKernel(new_key, binary);
-      }
-      merger.AddETMBinary(new_key, binary);
-    };
-    auto lbr_callback = [&](LBRData& lbr_data) {
-      if (allow_mismatched_build_id_) {
-        for (BinaryKey& key : lbr_data.binaries) {
-          key.build_id = BuildId();
-        }
-      }
-      merger.AddLBRData(lbr_data);
-    };
+                            BranchListMerger& merger) {
     while (true) {
       std::string_view input_file = get_input_file();
       if (input_file.empty()) {
         break;
       }
+      bool merge_success = true;
+
+      auto etm_callback = [&](const BinaryKey& key, ETMBinary& binary, AddrType addr_type) {
+        if (!merge_success) {
+          return;
+        }
+        BinaryKey new_key = key;
+        if (allow_mismatched_build_id_) {
+          new_key.build_id = BuildId();
+        }
+        if (binary.dso_type == DsoType::DSO_KERNEL) {
+          ModifyBranchMapForKernel(new_key, binary, addr_type);
+        }
+        if (!merger.AddETMBinary(new_key, binary, addr_type)) {
+          merge_success = false;
+        }
+      };
+      auto lbr_callback = [&](LBRData& lbr_data, AddrType addr_type) {
+        if (!merge_success) {
+          return;
+        }
+        if (allow_mismatched_build_id_) {
+          for (BinaryKey& key : lbr_data.binaries) {
+            key.build_id = BuildId();
+          }
+        }
+        if (!merger.AddLBRData(lbr_data, addr_type)) {
+          merge_success = false;
+        }
+      };
+
       BranchListReader reader(input_file, binary_name_regex_);
       reader.AddCallback(etm_callback);
       reader.AddCallback(lbr_callback);
       if (!reader.Read()) {
-        failed_to_read_count++;
+        failed_to_read_count_++;
+        continue;
+      }
+      if (merge_success) {
+        merger.IncrementFileCount(1);
+      } else {
+        failed_to_merge_count_++;
       }
     }
   }
 
-  void ModifyBranchMapForKernel(BinaryKey& key, ETMBinary& binary) {
-    if (key.kernel_start_addr == 0) {
+  void ModifyBranchMapForKernel(BinaryKey& key, ETMBinary& binary, AddrType addr_type) {
+    if (key.type != BinaryType::KERNEL || key.kernel_info.kernel_start_addr == 0) {
       // vmlinux has been provided when generating branch lists. Addresses in branch lists are
       // already vaddrs in vmlinux.
       return;
@@ -1012,17 +1179,24 @@ class BranchListMergedReader {
           return;
         }
         // Call IpToVaddrInFile once to initialize kernel start addr from vmlinux.
-        kernel_dso_->IpToVaddrInFile(0, key.kernel_start_addr, 0);
+        kernel_dso_->IpToVaddrInFile(0, key.kernel_info.kernel_start_addr, 0);
       }
     }
     // Addresses are still kernel ip addrs in memory. Need to convert them to vaddrs in vmlinux.
     UnorderedETMBranchMap new_branch_map;
     for (auto& p : binary.branch_map) {
-      uint64_t vaddr_in_file = kernel_dso_->IpToVaddrInFile(p.first, key.kernel_start_addr, 0);
-      new_branch_map[vaddr_in_file] = std::move(p.second);
+      uint64_t converted_addr;
+      if (addr_type == AddrType::FILE_OFFSET) {
+        auto offset = kernel_dso_->IpToFileOffset(p.first, key.kernel_info.kernel_start_addr, 0);
+        converted_addr = offset.value_or(p.first);
+      } else {
+        converted_addr =
+            kernel_dso_->IpToVaddrInFile(p.first, key.kernel_info.kernel_start_addr, 0);
+      }
+      new_branch_map[converted_addr] = std::move(p.second);
     }
     binary.branch_map = std::move(new_branch_map);
-    key.kernel_start_addr = 0;
+    key.kernel_info.kernel_start_addr = 0;
   }
 
   const bool allow_mismatched_build_id_;
@@ -1030,20 +1204,22 @@ class BranchListMergedReader {
   size_t jobs_;
   std::unique_ptr<Dso> kernel_dso_;
   std::mutex kernel_dso_mutex_;
+  std::atomic_size_t failed_to_read_count_;
+  std::atomic_size_t failed_to_merge_count_;
 };
 
 // Write branch lists to a protobuf file specified by branch_list.proto.
-static bool WriteBranchListFile(const std::string& output_filename, const ETMBinaryMap& etm_data,
-                                const LBRData& lbr_data, bool compress) {
+static bool WriteBranchListFile(const std::string& output_filename, ETMBinaryMap&& etm_data,
+                                LBRData&& lbr_data, AddrType addr_type, bool compress) {
   auto writer = BranchListProtoWriter::CreateForFile(output_filename, compress);
   if (!writer) {
     return false;
   }
   if (!etm_data.empty()) {
-    return writer->Write(etm_data);
+    return writer->Write(NativeBranchProfile::FromETMBinaryMap(std::move(etm_data), addr_type));
   }
   if (!lbr_data.samples.empty()) {
-    return writer->Write(lbr_data);
+    return writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_data), addr_type));
   }
   // Don't produce empty output file.
   LOG(INFO) << "Skip empty output file.";
@@ -1073,11 +1249,14 @@ class InjectCommand : public Command {
 "--exclude-perf               Exclude trace data for the recording process.\n"
 "--exclude-process-name process_name_regex      Exclude data for processes with name containing\n"
 "                                               the regular expression.\n"
+#if defined(__ANDROID__)
+"--only-profileable-app       Exclude trace data and binaries for non-profileable apps.\n"
+#endif
 "--symdir <dir>               Look for binaries in a directory recursively.\n"
+"--add-version-code           Add version code in branch-list output.\n"
 "--allow-mismatched-build-id  Allow mismatched build ids when searching for debug binaries.\n"
 "-j <jobs>                    Use multiple threads to process branch list files.\n"
 "-z                           Compress branch-list output\n"
-"--dump <file>                Dump a branch list file.\n"
 "\n"
 "Examples:\n"
 "1. Generate autofdo text output.\n"
@@ -1087,15 +1266,12 @@ class InjectCommand : public Command {
 "$ simpleperf inject -i perf.data -o branch_list.data --output branch-list\n"
 "$ simpleperf inject -i branch_list.data -o autofdo.txt --output autofdo\n"
                 // clang-format on
-        ) {}
+        ) {
+  }
 
   bool Run(const std::vector<std::string>& args) override {
-    GOOGLE_PROTOBUF_VERIFY_VERSION;
     if (!ParseOptions(args)) {
       return false;
-    }
-    if (!dump_branch_list_file_.empty()) {
-      return DumpBranchListFile(dump_branch_list_file_);
     }
 
     CHECK(!input_filenames_.empty());
@@ -1123,15 +1299,18 @@ class InjectCommand : public Command {
  private:
   bool ParseOptions(const std::vector<std::string>& args) {
     const OptionFormatMap option_formats = {
+        {"--add-version-code", {OptionValueType::NONE, OptionType::SINGLE}},
         {"--allow-mismatched-build-id", {OptionValueType::NONE, OptionType::SINGLE}},
         {"--binary", {OptionValueType::STRING, OptionType::SINGLE}},
-        {"--dump", {OptionValueType::STRING, OptionType::SINGLE}},
         {"--dump-etm", {OptionValueType::STRING, OptionType::SINGLE}},
         {"--exclude-perf", {OptionValueType::NONE, OptionType::SINGLE}},
         {"--exclude-process-name", {OptionValueType::STRING, OptionType::MULTIPLE}},
         {"-i", {OptionValueType::STRING, OptionType::MULTIPLE}},
         {"-j", {OptionValueType::UINT, OptionType::SINGLE}},
         {"-o", {OptionValueType::STRING, OptionType::SINGLE}},
+#if defined(__ANDROID__)
+        {"--only-profileable-app", {OptionValueType::NONE, OptionType::SINGLE}},
+#endif
         {"--output", {OptionValueType::STRING, OptionType::SINGLE}},
         {"--symdir", {OptionValueType::STRING, OptionType::MULTIPLE}},
         {"-z", {OptionValueType::NONE, OptionType::SINGLE}},
@@ -1142,6 +1321,7 @@ class InjectCommand : public Command {
       return false;
     }
 
+    add_version_code_ = options.PullBoolValue("--add-version-code");
     if (options.PullBoolValue("--allow-mismatched-build-id")) {
       allow_mismatched_build_id_ = true;
       Dso::AllowMismatchedBuildId();
@@ -1152,7 +1332,6 @@ class InjectCommand : public Command {
         return false;
       }
     }
-    options.PullStringValue("--dump", &dump_branch_list_file_);
     if (auto value = options.PullValue("--dump-etm"); value) {
       if (!ParseEtmDumpOption(value->str_value, &etm_dump_option_)) {
         return false;
@@ -1186,6 +1365,9 @@ class InjectCommand : public Command {
       return false;
     }
     options.PullStringValue("-o", &output_filename_);
+#if defined(__ANDROID__)
+    only_profileable_app_ = options.PullBoolValue("--only-profileable-app");
+#endif
     if (auto value = options.PullValue("--output"); value) {
       const std::string& output = value->str_value;
       if (output == "autofdo") {
@@ -1246,14 +1428,15 @@ class InjectCommand : public Command {
       }
       std::unique_ptr<PerfDataReader> reader;
       if (data_type == "etm") {
-        reader.reset(new ETMPerfDataReader(std::move(file_reader), exclude_perf_,
-                                           exclude_process_names_, binary_name_regex_.get(),
+        reader.reset(new ETMPerfDataReader(std::move(file_reader), binary_name_regex_.get(),
                                            etm_dump_option_));
       } else if (data_type == "lbr") {
-        reader.reset(
-            new LBRPerfDataReader(std::move(file_reader), exclude_perf_, binary_name_regex_.get()));
+        reader.reset(new LBRPerfDataReader(std::move(file_reader), binary_name_regex_.get()));
       } else {
         LOG(ERROR) << "unsupported data type " << data_type << " in " << filename;
+        return false;
+      }
+      if (!reader->SetProcessFilter(exclude_perf_, exclude_process_names_, only_profileable_app_)) {
         return false;
       }
       reader_callback(*reader);
@@ -1282,23 +1465,35 @@ class InjectCommand : public Command {
 
   bool ConvertPerfDataToBranchList() {
     BranchListMerger merger;
-    auto etm_callback = [&](const BinaryKey& key, ETMBinary& binary) {
-      merger.AddETMBinary(key, binary);
+    bool success = true;
+    auto etm_callback = [&](const BinaryKey& key, ETMBinary& binary, AddrType addr_type) {
+      if (!merger.AddETMBinary(key, binary, addr_type)) {
+        success = false;
+      }
     };
-    auto lbr_callback = [&](LBRData& lbr_data) { merger.AddLBRData(lbr_data); };
+    auto lbr_callback = [&](LBRData& lbr_data, AddrType addr_type) {
+      if (!merger.AddLBRData(lbr_data, addr_type)) {
+        success = false;
+      }
+    };
 
     auto reader_callback = [&](PerfDataReader& reader) {
+      if (add_version_code_) {
+        reader.SetReadVersionCode(true);
+      }
       reader.AddCallback(etm_callback);
       reader.AddCallback(lbr_callback);
     };
-    if (!ReadPerfDataFiles(reader_callback)) {
+    if (!ReadPerfDataFiles(reader_callback) || !success) {
       return false;
     }
-    return WriteBranchListFile(output_filename_, merger.GetETMData(), merger.GetLBRData(),
-                               compress_);
+    AddrType addr_type = merger.GetAddrType().value_or(AddrType::FILE_OFFSET);
+    return WriteBranchListFile(output_filename_, std::move(merger.GetETMData()),
+                               std::move(merger.GetLBRData()), addr_type, compress_);
   }
 
   bool ConvertBranchListToAutoFDO() {
+    Dso::AllowMissingExpectedBuildId();
     // Step1 : Merge branch lists from all input files.
     BranchListMergedReader reader(allow_mismatched_build_id_, binary_name_regex_.get(), jobs_);
     std::unique_ptr<BranchListMerger> merger = reader.Read(input_filenames_);
@@ -1308,31 +1503,49 @@ class InjectCommand : public Command {
 
     // Step2: Convert ETMBinary and LBRData to AutoFDOBinaryInfo.
     AutoFDOWriter autofdo_writer;
-    ETMBranchListToAutoFDOConverter converter;
+    BranchListToAutoFDOConverter converter;
     for (auto& p : merger->GetETMData()) {
       const BinaryKey& key = p.first;
       ETMBinary& binary = p.second;
-      std::unique_ptr<AutoFDOBinaryInfo> autofdo_binary = converter.Convert(key, binary);
+      std::unique_ptr<AutoFDOBinaryInfo> autofdo_binary =
+          converter.Convert(key, binary, merger->GetAddrType().value_or(AddrType::FILE_OFFSET));
       if (autofdo_binary) {
         // Create new BinaryKey with kernel_start_addr = 0. Because AutoFDO output doesn't care
         // kernel_start_addr.
-        autofdo_writer.AddAutoFDOBinary(BinaryKey(key.path, key.build_id), *autofdo_binary);
+        BinaryKey afdo_key = key;
+        if (afdo_key.type == BinaryType::KERNEL) {
+          afdo_key.kernel_info.kernel_start_addr = 0;
+        }
+        autofdo_writer.AddAutoFDOBinary(afdo_key, *autofdo_binary);
       }
     }
     if (!merger->GetLBRData().samples.empty()) {
       LBRData& lbr_data = merger->GetLBRData();
-      std::optional<std::vector<AutoFDOBinaryInfo>> binaries = ConvertLBRDataToAutoFDO(lbr_data);
+      AddrType addr_type = merger->GetAddrType().value_or(AddrType::FILE_OFFSET);
+
+      std::vector<Dso*> dsos(lbr_data.binaries.size(), nullptr);
+      std::vector<std::unique_ptr<Dso>> dso_holders(lbr_data.binaries.size());
+      for (size_t i = 0; i < lbr_data.binaries.size(); ++i) {
+        dso_holders[i] = BranchListToAutoFDOConverter::CreateDso(lbr_data.binaries[i],
+                                                                 lbr_data.binaries[i].GetDsoType());
+        if (dso_holders[i]) {
+          dsos[i] = dso_holders[i].get();
+        }
+      }
+
+      std::optional<std::vector<AutoFDOBinaryInfo>> binaries =
+          converter.Convert(lbr_data, dsos, addr_type);
       if (!binaries) {
         return false;
       }
       for (size_t i = 0; i < binaries.value().size(); ++i) {
         BinaryKey& key = lbr_data.binaries[i];
         AutoFDOBinaryInfo& binary = binaries.value()[i];
-        std::unique_ptr<Dso> dso = Dso::CreateDsoWithBuildId(DSO_ELF_FILE, key.path, key.build_id);
+        Dso* dso = dsos[i];
         if (!dso) {
           continue;
         }
-        binary.GetExecutableSegments(dso.get());
+        binary.GetExecutableSegments(dso);
         autofdo_writer.AddAutoFDOBinary(key, binary);
       }
     }
@@ -1353,21 +1566,23 @@ class InjectCommand : public Command {
       return false;
     }
     // Step2: Write ETMBinary.
-    return WriteBranchListFile(output_filename_, merger->GetETMData(), merger->GetLBRData(),
-                               compress_);
+    AddrType addr_type = merger->GetAddrType().value_or(AddrType::FILE_OFFSET);
+    return WriteBranchListFile(output_filename_, std::move(merger->GetETMData()),
+                               std::move(merger->GetLBRData()), addr_type, compress_);
   }
 
   std::unique_ptr<RegEx> binary_name_regex_;
   bool exclude_perf_ = false;
   std::vector<std::unique_ptr<RegEx>> exclude_process_names_;
+  bool only_profileable_app_ = false;
   std::vector<std::string> input_filenames_;
   std::string output_filename_ = "perf_inject.data";
   OutputFormat output_format_ = OutputFormat::AutoFDO;
   ETMDumpOption etm_dump_option_;
   bool compress_ = false;
   bool allow_mismatched_build_id_ = false;
+  bool add_version_code_ = false;
   size_t jobs_ = 1;
-  std::string dump_branch_list_file_;
 
   std::unique_ptr<Dso> placeholder_dso_;
 };
@@ -1375,7 +1590,7 @@ class InjectCommand : public Command {
 }  // namespace
 
 void RegisterInjectCommand() {
-  return RegisterCommand("inject", [] { return std::unique_ptr<Command>(new InjectCommand); });
+  RegisterCommand("inject", [] { return std::unique_ptr<Command>(new InjectCommand); });
 }
 
 }  // namespace simpleperf

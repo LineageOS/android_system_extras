@@ -25,18 +25,24 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <utils/Trace.h>
+
+#include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 
 #include "environment.h"
 #include "event_attr.h"
 #include "event_type.h"
 #include "perf_event.h"
-#include "utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 
@@ -88,6 +94,22 @@ std::unique_ptr<EventFd> EventFd::OpenEventFile(const perf_event_attr& attr, pid
   return std::unique_ptr<EventFd>(new EventFd(real_attr, perf_event_fd, event_name, tid, cpu));
 }
 
+EventFd::EventFd(const perf_event_attr& attr, int perf_event_fd, const std::string& event_name,
+                 pid_t tid, int cpu)
+    : attr_(attr),
+      perf_event_fd_(perf_event_fd),
+      id_(0),
+      event_name_(event_name),
+      tid_(tid),
+      cpu_(cpu),
+      mmap_addr_(nullptr),
+      mmap_len_(0),
+      mmap_metadata_page_(nullptr),
+      mmap_data_buffer_(nullptr),
+      mmap_data_buffer_size_(0),
+      ioevent_ref_(nullptr),
+      last_counter_value_(0) {}
+
 EventFd::~EventFd() {
   DestroyMappedBuffer();
   DestroyAuxBuffer();
@@ -95,8 +117,9 @@ EventFd::~EventFd() {
 }
 
 std::string EventFd::Name() const {
-  return android::base::StringPrintf("perf_event_file(event %s, tid %d, cpu %d)",
-                                     event_name_.c_str(), tid_, cpu_);
+  return android::base::StrCat("perf_event_file(event ", event_name_, ", tid ",
+                               std::to_string(tid_), ", cpu ",
+                               std::to_string(cpu_), ")");
 }
 
 uint64_t EventFd::Id() const {
@@ -104,7 +127,7 @@ uint64_t EventFd::Id() const {
     if (ioctl(perf_event_fd_, PERF_EVENT_IOC_ID, &id_) != 0) {
       // PERF_EVENT_IOC_ID isn't available in kernel <= 3.10. Fallback to read() in this case.
       PerfCounter counter;
-      if (InnerReadCounter(&counter)) {
+      if (ReadCounter(counter)) {
         id_ = counter.id;
       } else {
         PLOG(WARNING) << "failed to get id of event_fd";
@@ -131,29 +154,37 @@ bool EventFd::SetFilter(const std::string& filter) {
   return success;
 }
 
-bool EventFd::InnerReadCounter(PerfCounter* counter) const {
-  CHECK(counter != nullptr);
-  if (!android::base::ReadFully(perf_event_fd_, counter, sizeof(*counter))) {
+bool EventFd::ReadCounter(PerfCounter& counter) const {
+  if (!android::base::ReadFully(perf_event_fd_, &counter, sizeof(counter))) {
     PLOG(ERROR) << "ReadCounter from " << Name() << " failed";
     return false;
   }
   return true;
 }
 
-bool EventFd::ReadCounter(PerfCounter* counter) {
-  if (!InnerReadCounter(counter)) {
+void EventFd::TraceCounter(uint64_t value) {
+  if (!trace_name_.has_value()) {
+    trace_name_ =
+        (tid_ >= 0)
+            ? android::base::StrCat(event_name_, "_tid", std::to_string(tid_), "_cpu",
+                                    std::to_string(cpu_))
+            : android::base::StrCat(event_name_, "_cpu", std::to_string(cpu_));
+  }
+  ATRACE_INT64(trace_name_->c_str(), value - last_counter_value_);
+  last_counter_value_ = value;
+}
+
+bool EventFd::ReadGroupCounter(std::vector<uint64_t>& buffer, size_t event_count) {
+  // The data format is defined in "struct read_format" in
+  // https://github.com/torvalds/linux/blob/master/include/uapi/linux/perf_event.h.
+  // Based on configurations in CreateDefaultPerfEventAttr(), the format for reading a perf event
+  // group is: { u64 nr; u64 time_enabled; u64 time_running; [ { u64 value; u64 id; } * nr ] }.
+  size_t u64_count = 3 + event_count * 2;
+  buffer.resize(u64_count);
+  if (!android::base::ReadFully(perf_event_fd_, buffer.data(), u64_count * sizeof(uint64_t))) {
+    PLOG(ERROR) << "ReadGroupCounter from " << Name() << " failed";
     return false;
   }
-  // Trace is always available to systrace if enabled
-  if (tid_ > 0) {
-    ATRACE_INT64(
-        android::base::StringPrintf("%s_tid%d_cpu%d", event_name_.c_str(), tid_, cpu_).c_str(),
-        counter->value - last_counter_value_);
-  } else {
-    ATRACE_INT64(android::base::StringPrintf("%s_cpu%d", event_name_.c_str(), cpu_).c_str(),
-                 counter->value - last_counter_value_);
-  }
-  last_counter_value_ = counter->value;
   return true;
 }
 
@@ -323,6 +354,40 @@ bool EventFd::StartPolling(IOEventLoop& loop, const std::function<bool()>& callb
 
 bool EventFd::StopPolling() {
   return IOEventLoop::DelEvent(ioevent_ref_);
+}
+
+std::optional<TimeConv> EventFd::GetTimeConv() {
+  CHECK(HasMappedBuffer());
+
+  // If cap_user_time_zero is not set, it is not possible to convert
+  // time.
+  if (!mmap_metadata_page_->cap_user_time_zero) return std::nullopt;
+
+  // Try reading out the values while observing the sequence lock.
+
+  // We have to cast away the volatile as libc++ does not support it:
+  // https://github.com/llvm/llvm-project/issues/118378
+  std::atomic_ref<uint32_t> lock{const_cast<uint32_t&>(mmap_metadata_page_->lock)};
+  for (int limit = 10000; limit > 0; --limit) {
+    uint32_t lock_value = lock.load(std::memory_order_seq_cst);
+
+    TimeConv result;
+    result.time_shift = mmap_metadata_page_->time_shift;
+    result.time_mult = mmap_metadata_page_->time_mult;
+    result.time_zero = mmap_metadata_page_->time_zero;
+    result.time_cycles = mmap_metadata_page_->time_cycles;
+    result.time_mask = mmap_metadata_page_->time_mask;
+    result.cap_user_time_zero = mmap_metadata_page_->cap_user_time_zero;
+    result.cap_user_time_short = mmap_metadata_page_->cap_user_time_short;
+
+    // If lock was odd, there was an update in place. We only check for it here, hoping that the
+    // loads above gave the writer some time to finish before we try again.
+    if (lock_value % 2 == 1) continue;
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (lock_value == lock.load(std::memory_order_relaxed)) return result;
+  }
+  return std::nullopt;
 }
 
 bool IsEventAttrSupported(const perf_event_attr& attr, const std::string& event_name) {

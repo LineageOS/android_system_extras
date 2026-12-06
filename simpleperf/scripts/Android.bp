@@ -21,6 +21,14 @@ package {
     // to get the below license kinds:
     //   SPDX-license-identifier-Apache-2.0
     default_applicable_licenses: ["system_extras_simpleperf_license"],
+    default_visibility: [
+        "//art/tools",
+        "//frameworks/base/tests:__subpackages__",
+        "//system/extras/perf2cfg",
+        "//system/extras/simpleperf:__subpackages__",
+        "//system/extras/tools/smaps",
+        "//vendor:__subpackages__",
+    ],
 }
 
 cc_genrule {
@@ -87,6 +95,17 @@ python_library_host {
     },
 }
 
+python_library_host {
+    name: "simpleperf_pprof_proto_generator_lib",
+    srcs: [
+        "pprof_proto_generator.py",
+    ],
+    libs: [
+        "profile_py_pb2",
+        "simpleperf_report_lib",
+    ],
+}
+
 python_binary_host {
     name: "pprof_proto_generator",
     srcs: [
@@ -107,4 +126,44 @@ python_binary_host {
         "profile_py_pb2",
         "simpleperf_report_lib",
     ],
+}
+
+python_test_host {
+    name: "simpleperf_test_scripts",
+    pkg_path: "scripts",
+    main: "test/run_test_scripts.py",
+    srcs: [
+        "*.py",
+        "test/*_test.py",
+        "test/__init__.py",
+        "test/run_test_scripts.py",
+        "test/test_utils.py",
+    ],
+    exclude_srcs: [
+        "test/do_test.py",
+        "test/test.py",
+    ],
+    target: {
+        linux: {
+            data: [
+                ":simpleperf_linux_x86_64_binutils",
+            ],
+        },
+    },
+    data: [
+        ":simpleperf_ndk",
+        ":simpleperf_testdata",
+        "bin/linux/x86_64/libsimpleperf_report.so",
+        "test/script_testdata/**/*",
+    ],
+    libs: [
+        "profile_py_pb2",
+        "simpleperf_report_lib",
+    ],
+    test_suites: [
+        "general-tests",
+    ],
+    test_options: {
+        unit_test: false,
+    },
 }

@@ -15,6 +15,14 @@
  */
 
 #include "SPEDecoder.h"
+
+#include <format>
+#include <print>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <android-base/logging.h>
 #include <android-base/memory.h>
 #include <cstring>
 
@@ -111,7 +119,7 @@ size_t get_payload_size(uint8_t hdr) {
 }
 
 // Used for Address and Counter type packets.
-uint8_t get_index_bits(uint8_t* buf, bool extended_hdr) {
+uint8_t get_index_bits(const uint8_t* buf, bool extended_hdr) {
   uint8_t index = 0;
   if (extended_hdr) {
     index = ((buf[0] & 0x3) << 3) | (buf[1] & 0x7);
@@ -121,7 +129,7 @@ uint8_t get_index_bits(uint8_t* buf, bool extended_hdr) {
   return index;
 }
 
-static size_t get_payload(uint8_t* buf, uint64_t* payload, size_t* size, bool* extended_hdr) {
+static size_t get_payload(const uint8_t* buf, uint64_t* payload, size_t* size, bool* extended_hdr) {
   uint8_t hdr = *buf;
   if ((hdr & hdr_encoding_extended_hdr_msk) == hdr_encoding_extended_hdr) {
     *extended_hdr = true;
@@ -210,8 +218,8 @@ spe_perf_event_attr_with_name ReplicateSpeEventAttr(const perf_event_attr& attr)
   for (int i = 0; i < ARM_SPE_EVENT_MAX; i++) {
     if (arm_spe_event_names[i] != arm_spe_event_unused) {
       spe_attr.attr.emplace_back(attr);
-      std::string new_name = kSPEEventName + " - ";
-      spe_attr.attr_name.emplace_back(new_name.append(arm_spe_event_names[i]));
+      spe_attr.attr_name.emplace_back(
+          std::format("{} - {}", kSPEEventName, arm_spe_event_names[i]));
     }
   }
   return spe_attr;
@@ -230,7 +238,7 @@ std::unique_ptr<SPEDecoder> SPEDecoder::Create() {
   return std::make_unique<SPEDecoder>();
 }
 
-size_t SPEDecoder::decode_packet(uint8_t* buf, size_t* size) {
+size_t SPEDecoder::decode_packet(const uint8_t* buf, size_t* size) {
   uint8_t hdr = buf[0];
   bool extended_hdr = false;
   spe_packet spe_pkt = {};
@@ -299,7 +307,7 @@ void CreateAndStoreSamplePerEvent(const perf_event_attr& attr, uint64_t spe_even
   }
 }
 
-std::vector<SpeSampleRecord> SPEDecoder::ProcessData(uint8_t* data, size_t size,
+std::vector<SpeSampleRecord> SPEDecoder::ProcessData(const uint8_t* data, size_t size,
                                                      const SampleId* sample_id,
                                                      const perf_event_attr& attr) {
   bool new_sample = true;
@@ -396,6 +404,117 @@ std::vector<SpeSampleRecord> SPEDecoder::ProcessData(uint8_t* data, size_t size,
   }
   spe_pkt_.clear();
   return samples;
+}
+
+bool SPEDecoder::DumpData(const uint8_t* data, size_t size, uint32_t cpu) {
+  std::print("SPE data for cpu {}:\n", cpu);
+  size_t remaining_size = size;
+  while (remaining_size > 0) {
+    size_t old_size = remaining_size;
+    size_t consumed = decode_packet(data, &remaining_size);
+    if (consumed == 0) {
+      LOG(ERROR) << "Failed to decode SPE packet at offset " << (size - old_size);
+      return false;
+    }
+    CHECK(!spe_pkt_.empty());
+    DumpPacket(data, consumed, spe_pkt_.back());
+    spe_pkt_.pop_back();
+    data += consumed;
+  }
+  spe_pkt_.clear();
+  return true;
+}
+
+void SPEDecoder::DumpPacket(const uint8_t* raw_buf, size_t packet_size, const spe_packet& pkt) {
+  std::print("  [");
+  for (size_t i = 0; i < packet_size; ++i) {
+    if (i > 0) {
+      std::print(" ");
+    }
+    std::print("{:02x}", raw_buf[i]);
+  }
+  std::print("] ");
+
+  switch (pkt.type) {
+    case ARM_SPE_PKT_TYPE_PAD:
+      std::println("PAD (size {} bytes)", packet_size);
+      break;
+    case ARM_SPE_PKT_TYPE_END:
+      std::println("END");
+      break;
+    case ARM_SPE_PKT_TYPE_TIMESTAMP:
+      std::println("TIMESTAMP: {}", pkt.payload);
+      break;
+    case ARM_SPE_PKT_TYPE_EVENTS: {
+      std::print("EVENTS: 0x{:x}", pkt.payload);
+      for (size_t i = 0; i < ARM_SPE_EVENT_MAX; ++i) {
+        if ((pkt.payload & (1ull << i)) != 0 && arm_spe_event_names[i] != arm_spe_event_unused) {
+          std::print(" ({})", arm_spe_event_names[i]);
+        }
+      }
+      std::println("");
+      break;
+    }
+    case ARM_SPE_PKT_TYPE_DATA_SOURCE:
+      std::println("DATA_SOURCE: 0x{:x}", pkt.payload);
+      break;
+    case ARM_SPE_PKT_TYPE_CONTEXT:
+      std::println("CONTEXT: index {} payload 0x{:x}", pkt.misc, pkt.payload);
+      break;
+    case ARM_SPE_PKT_TYPE_OP_TYPE:
+      std::println("OP_TYPE: index {} payload 0x{:x}", pkt.misc, pkt.payload);
+      break;
+    case ARM_SPE_PKT_TYPE_ADDRESS: {
+      const char* name = "Unknown";
+      switch (pkt.misc) {
+        case addr_pkt_type_instr_virt_addr:
+          name = "PC";
+          break;
+        case addr_pkt_type_br_target_addr:
+          name = "TGT";
+          break;
+        case addr_pkt_type_data_virt_addr:
+          name = "VA";
+          break;
+        case addr_pkt_type_data_phys_addr:
+          name = "PA";
+          break;
+        case addr_pkt_type_prev_br_targ_addr:
+          name = "PBT";
+          break;
+      }
+      uint64_t addr = pkt.payload & addr_pkt_payload_addr_msk;
+      if (pkt.misc == addr_pkt_type_instr_virt_addr) {
+        uint64_t misc = pkt.payload >> addr_pkt_payload_addr_byte7_shift;
+        bool ns = (misc & addr_pkt_type_instr_virt_addr_misc_ns_msk) != 0;
+        uint64_t el = (misc & addr_pkt_type_instr_virt_addr_misc_el_msk) >> 5;
+        std::println("ADDRESS: {} 0x{:x} (EL{}, NS={})", name, addr, el, ns ? 1 : 0);
+      } else {
+        std::println("ADDRESS: {} 0x{:x}", name, addr);
+      }
+      break;
+    }
+    case ARM_SPE_PKT_TYPE_COUNTER: {
+      const char* name = "Unknown";
+      switch (pkt.misc) {
+        case cnt_pkt_type_total_latency:
+          name = "Total latency";
+          break;
+        case cnt_pkt_type_issue_latency:
+          name = "Issue latency";
+          break;
+        case cnt_pkt_type_translation_latency:
+          name = "Translation latency";
+          break;
+      }
+      std::println("COUNTER: {} {}", name, pkt.payload);
+      break;
+    }
+    case ARM_SPE_PKT_TYPE_BAD:
+    default:
+      std::println("BAD/UNSUPPORTED PACKET");
+      break;
+  }
 }
 
 }  // namespace simpleperf

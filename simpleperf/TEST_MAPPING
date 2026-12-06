@@ -2,6 +2,10 @@
   "presubmit": [
     {
       "name": "CtsSimpleperfTestCases"
+    },
+    {
+      "name": "simpleperf_test_scripts",
+      "host": true
     }
   ]
 }

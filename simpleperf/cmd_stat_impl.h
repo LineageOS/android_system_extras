@@ -25,13 +25,15 @@
 #include <unordered_map>
 #include <vector>
 
-#include <android-base/stringprintf.h>
-
 #include "SampleComparator.h"
 #include "command.h"
 #include "event_selection_set.h"
 
 namespace simpleperf {
+
+constexpr uint64_t GetCounterKey(int cpu, pid_t tid) {
+  return (static_cast<uint64_t>(cpu) << 32) | static_cast<uint32_t>(tid);
+}
 
 struct CounterSum {
   uint64_t value = 0;
@@ -310,7 +312,7 @@ inline const OptionFormatMap& GetStatCmdOptionFormats() {
       {"--cpu", {OptionValueType::STRING, OptionType::ORDERED, AppRunnerType::ALLOWED}},
       {"--csv", {OptionValueType::NONE, OptionType::SINGLE, AppRunnerType::ALLOWED}},
       {"--duration", {OptionValueType::DOUBLE, OptionType::SINGLE, AppRunnerType::ALLOWED}},
-      {"--interval", {OptionValueType::DOUBLE, OptionType::SINGLE, AppRunnerType::ALLOWED}},
+      {"--interval", {OptionValueType::STRING, OptionType::SINGLE, AppRunnerType::ALLOWED}},
       {"--interval-only-values",
        {OptionValueType::NONE, OptionType::SINGLE, AppRunnerType::ALLOWED}},
       {"-e", {OptionValueType::STRING, OptionType::ORDERED, AppRunnerType::ALLOWED}},

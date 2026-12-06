@@ -24,9 +24,13 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <ios>
+#include <memory>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
@@ -39,12 +43,15 @@
 #include "read_apk.h"
 #include "read_dex_file.h"
 #include "read_elf.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/math_utils.h"
+#include "utils/time_utils.h"
 
 namespace simpleperf {
 
 using namespace JITDebugReader_impl;
 using android::base::StartsWith;
+using android::base::StrCat;
 using android::base::StringPrintf;
 
 // If the size of a symfile is larger than EXPECTED_MAX_SYMFILE_SIZE, we don't want to read it
@@ -651,7 +658,8 @@ bool JITDebugReader::ReadJITCodeDebugInfo(Process& process,
       }
       // Pass out the location of the symfile for unwinding and symbolization.
       std::string location_in_file =
-          StringPrintf(":%" PRIu64 "-%" PRIu64, file_offset, file_offset + jit_entry.symfile_size);
+          StrCat(":", std::to_string(file_offset), "-",
+                 std::to_string(file_offset + jit_entry.symfile_size));
       debug_info->emplace_back(process.pid, jit_entry.timestamp, symbol.vaddr, symbol.len,
                                symfile->GetPath() + location_in_file, file_offset);
 

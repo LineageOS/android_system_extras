@@ -1,0 +1,139 @@
+{
+  "extensions": [
+    {
+      "scope": "perfetto.protos.TrackEvent",
+      "range": [2000, 2999],
+      "allocations": [
+        {
+          "name": "frameworks_base",
+          "ranges": [
+            [2004, 2006],
+            [2008, 2099]
+          ],
+          "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+        },
+        {
+          "name": "frameworks_native",
+          "ranges": [
+            [2000, 2003],
+            [2007, 2007],
+            [2100, 2199]
+          ],
+          "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
+        },
+        {
+          "name": "unallocated",
+          "comment": [
+            "The next allocation goes here. Shrink and take from here."
+          ],
+          "range": [2200, 2999]
+        }
+      ]
+    },
+    {
+      "scope": "perfetto.protos.TracePacket",
+      "ranges": [
+        [56, 56],
+        [76, 76],
+        [88, 88],
+        [92, 92],
+        [93, 94],
+        [96, 97],
+        [104, 105],
+        [112, 112],
+        [114, 114],
+        [116, 116],
+        [121, 121],
+        [1000, 1999]
+      ],
+      "allocations": [
+        {
+          "name": "art_heap_graph",
+          "ranges": [[56, 56]],
+          "registry": "art/perfetto_hprof/proto/heap_graph_tracing_protos.json"
+        },
+        {
+          "name": "bluetooth",
+          "ranges": [[114, 114]],
+          "registry": "packages/modules/Bluetooth/system/gd/proto/bluetooth/tracing/bluetooth_tracing_protos.json"
+        },
+        {
+          "name": "connectivity_network",
+          "ranges": [
+            [88, 88],
+            [92, 92]
+          ],
+          "registry": "packages/modules/Connectivity/service-t/native/libs/libnetworkstats/proto/netdbpf/network_trace_tracing_protos.json"
+        },
+        {
+          "name": "frameworks_base",
+          "ranges": [
+            [96, 97],
+            [116, 116],
+            [1000, 1099]
+          ],
+          "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+        },
+        {
+          "name": "frameworks_native",
+          "ranges": [
+            [76, 76],
+            [93, 94],
+            [104, 105],
+            [112, 112],
+            [121, 121],
+            [1100, 1199]
+          ],
+          "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
+        },
+        {
+          "name": "unallocated",
+          "comment": [
+            "The next allocation goes here. Shrink and take from here."
+          ],
+          "range": [1200, 1999]
+        }
+      ]
+    },
+    {
+      "scope": "perfetto.protos.InternedData",
+      "ranges": [
+        [30, 30],
+        [36, 42],
+        [44, 46],
+        [1100, 1999]
+      ],
+      "allocations": [
+        {
+          "name": "connectivity_network_interned",
+          "ranges": [[30, 30]],
+          "registry": "packages/modules/Connectivity/service-t/native/libs/libnetworkstats/proto/netdbpf/network_trace_tracing_protos.json"
+        },
+        {
+          "name": "frameworks_base",
+          "ranges": [
+            [38, 42],
+            [44, 46],
+            [1100, 1199]
+          ],
+          "registry": "frameworks/base/proto/tracing/frameworks_base_tracing_protos.json"
+        },
+        {
+          "name": "frameworks_native",
+          "ranges": [
+            [36, 37],
+            [1200, 1299]
+          ],
+          "registry": "frameworks/native/tracing/frameworks_native_tracing_protos.json"
+        },
+        {
+          "name": "unallocated",
+          "comment": [
+            "The next allocation goes here. Shrink and take from here."
+          ],
+          "range": [1300, 1999]
+        }
+      ]
+    }
+  ]
+}

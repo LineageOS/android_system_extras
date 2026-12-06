@@ -19,6 +19,11 @@
 #include <inttypes.h>
 
 #include <limits>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
@@ -27,7 +32,8 @@
 #include "perf_event.h"
 #include "record.h"
 #include "record_file.h"
-#include "utils.h"
+#include "utils/math_utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 namespace {
@@ -36,7 +42,7 @@ namespace {
 // For example, app can create files only in its data directory.
 // Use normalized name inherited from pid instead.
 std::string GetSymbolMapDsoName(int pid) {
-  return android::base::StringPrintf("perf-%d.map", pid);
+  return android::base::StrCat("perf-", std::to_string(pid), ".map");
 }
 
 }  // namespace

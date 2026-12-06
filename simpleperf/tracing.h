@@ -24,7 +24,8 @@
 #include <android-base/logging.h>
 
 #include "event_type.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 

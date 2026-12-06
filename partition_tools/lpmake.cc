@@ -283,7 +283,7 @@ int main(int argc, char* argv[]) {
                 }
                 break;
             case Option::kPartition:
-                if (auto res = PartitionInfo::Parse(optarg); !res.ok()) {
+                if (auto res = PartitionInfo::Parse(optarg); !res.has_value()) {
                     fprintf(stderr, "%s\n", res.error().message().c_str());
                     return EX_USAGE;
                 } else {

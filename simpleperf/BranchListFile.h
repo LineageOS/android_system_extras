@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <optional>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -23,9 +25,46 @@
 #include "RegEx.h"
 #include "dso.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/app_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
+
+enum class BinaryType {
+  APP,
+  SYSTEM,
+  KERNEL,
+  KERNEL_MODULE,
+};
+
+struct AppBinaryInfo {
+  std::string package_name;
+  uint64_t version_code = 0;
+  std::string abi;
+
+  bool operator==(const AppBinaryInfo& other) const = default;
+};
+
+struct ApexInfo {
+  std::string module_name;
+  uint64_t version_code = 0;
+
+  bool operator==(const ApexInfo& other) const = default;
+};
+
+struct SystemBinaryInfo {
+  ApexInfo apex_info;
+  std::string system_fingerprint;
+  std::string vendor_fingerprint;
+
+  bool operator==(const SystemBinaryInfo& other) const = default;
+};
+
+struct KernelBinaryInfo {
+  uint64_t kernel_start_addr = 0;
+
+  bool operator==(const KernelBinaryInfo& other) const = default;
+};
 
 struct KernelModuleInfo {
   uint64_t memory_start = 0;
@@ -33,6 +72,8 @@ struct KernelModuleInfo {
   std::string memory_symbol_name;
   uint64_t memory_symbol_addr = 0;
   uint64_t memory_symbol_len = 0;
+
+  bool operator==(const KernelModuleInfo& other) const = default;
 };
 
 // When processing binary info in an input file, the binaries are identified by their path.
@@ -44,41 +85,49 @@ struct KernelModuleInfo {
 struct BinaryKey {
   std::string path;
   BuildId build_id;
-  uint64_t kernel_start_addr = 0;
+  BinaryType type = BinaryType::SYSTEM;
+  AppBinaryInfo app_info;
+  SystemBinaryInfo system_info;
+  KernelBinaryInfo kernel_info;
   KernelModuleInfo kernel_module_info;
+  static constexpr const char* kAppPathPrefix = "/data/app/";
+  static constexpr const char* kApexPathPrefix = "/apex/";
 
-  BinaryKey() {}
+  static bool IsAppBinary(std::string_view path) { return path.starts_with(kAppPathPrefix); }
 
-  BinaryKey(const std::string& path, BuildId build_id) : path(path), build_id(build_id) {}
+  static bool IsApexBinary(std::string_view path) { return path.starts_with(kApexPathPrefix); }
 
-  BinaryKey(Dso* dso, uint64_t kernel_start_addr) : path(dso->Path()) {
-    build_id = Dso::FindExpectedBuildIdForPath(dso->Path());
-    if (build_id.IsEmpty()) {
-      GetBuildId(*dso, build_id);
-    }
-    if (dso->type() == DSO_KERNEL) {
-      this->kernel_start_addr = kernel_start_addr;
-    } else if (dso->type() == DSO_KERNEL_MODULE) {
-      KernelModuleDso* module_dso = static_cast<KernelModuleDso*>(dso);
-      kernel_module_info.memory_start = module_dso->GetMemoryStart();
-      kernel_module_info.memory_end = module_dso->GetMemoryEnd();
-      const Symbol* symbol = module_dso->FindFirstSymbolInMemory();
-      if (symbol != nullptr) {
-        kernel_module_info.memory_symbol_name = symbol->Name();
-        kernel_module_info.memory_symbol_addr = symbol->addr;
-        kernel_module_info.memory_symbol_len = symbol->len;
-      }
+  DsoType GetDsoType() const {
+    switch (type) {
+      case BinaryType::KERNEL:
+        return DSO_KERNEL;
+      case BinaryType::KERNEL_MODULE:
+        return DSO_KERNEL_MODULE;
+      default:
+        return DSO_ELF_FILE;
     }
   }
 
+  BinaryKey() {}
+
+  BinaryKey(const std::string& path, BuildId build_id, BinaryType type = BinaryType::SYSTEM)
+      : path(path), build_id(build_id), type(type) {}
+
   bool operator==(const BinaryKey& other) const {
-    return path == other.path && build_id == other.build_id &&
-           kernel_start_addr == other.kernel_start_addr &&
-           kernel_module_info.memory_start == other.kernel_module_info.memory_start &&
-           kernel_module_info.memory_end == other.kernel_module_info.memory_end &&
-           kernel_module_info.memory_symbol_name == other.kernel_module_info.memory_symbol_name &&
-           kernel_module_info.memory_symbol_addr == other.kernel_module_info.memory_symbol_addr &&
-           kernel_module_info.memory_symbol_len == other.kernel_module_info.memory_symbol_len;
+    if (path != other.path || build_id != other.build_id || type != other.type) {
+      return false;
+    }
+    switch (type) {
+      case BinaryType::APP:
+        return app_info == other.app_info;
+      case BinaryType::SYSTEM:
+        return system_info == other.system_info;
+      case BinaryType::KERNEL:
+        return kernel_info == other.kernel_info;
+      case BinaryType::KERNEL_MODULE:
+        return kernel_module_info == other.kernel_module_info;
+    }
+    return true;
   }
 };
 
@@ -87,14 +136,80 @@ struct BinaryKeyHash {
     size_t seed = 0;
     HashCombine(seed, key.path);
     HashCombine(seed, key.build_id);
-    if (key.kernel_start_addr != 0) {
-      HashCombine(seed, key.kernel_start_addr);
-    } else if (key.kernel_module_info.memory_start != 0) {
-      HashCombine(seed, key.kernel_module_info.memory_start);
-      HashCombine(seed, key.kernel_module_info.memory_end);
+    HashCombine(seed, static_cast<int>(key.type));
+    switch (key.type) {
+      case BinaryType::APP:
+        HashCombine(seed, key.app_info.package_name);
+        HashCombine(seed, key.app_info.version_code);
+        HashCombine(seed, key.app_info.abi);
+        break;
+      case BinaryType::SYSTEM:
+        HashCombine(seed, key.system_info.apex_info.module_name);
+        HashCombine(seed, key.system_info.apex_info.version_code);
+        if (!key.system_info.system_fingerprint.empty()) {
+          HashCombine(seed, key.system_info.system_fingerprint);
+        }
+        if (!key.system_info.vendor_fingerprint.empty()) {
+          HashCombine(seed, key.system_info.vendor_fingerprint);
+        }
+        break;
+      case BinaryType::KERNEL:
+        if (key.kernel_info.kernel_start_addr != 0) {
+          HashCombine(seed, key.kernel_info.kernel_start_addr);
+        }
+        break;
+      case BinaryType::KERNEL_MODULE:
+        if (key.kernel_module_info.memory_start != 0) {
+          HashCombine(seed, key.kernel_module_info.memory_start);
+          HashCombine(seed, key.kernel_module_info.memory_end);
+        }
+        break;
     }
     return seed;
   }
+};
+
+class BinaryKeyBuilder {
+ public:
+  virtual ~BinaryKeyBuilder() = default;
+  void SetKernelStartAddr(uint64_t kernel_start_addr) { kernel_start_addr_ = kernel_start_addr; }
+  void SetRequireBuildId(bool require_build_id) { require_build_id_ = require_build_id; }
+  void SetReadVersionCode(bool read_version_code) { read_version_code_ = read_version_code; }
+  virtual bool IsProfileableAppUid(uint32_t uid) const;
+  BinaryKey Build(Dso* dso) const;
+
+  // Parses APEX module name from APEX binary path (e.g., /apex/com.android.runtime/bin/linker64).
+  static std::string GetApexModuleNameFromApexPath(std::string_view path);
+  // Parses package name from app binary path (e.g.,
+  // /data/app/~~hash/com.example.app-hash/base.apk).
+  static std::string GetPackageNameFromAppPath(std::string_view path);
+  // Parses ABI from app binary path (e.g.,
+  // /data/app/~~hash/com.example.app-hash/base.apk!/lib/arm64-v8a/libfoo.so -> "arm64-v8a").
+  static std::string GetAbiFromAppPath(std::string_view path);
+
+ protected:
+  virtual std::string GetSystemProperty(const std::string& key) const;
+  virtual void ReadBuildIdFromFile(const Dso& dso, BuildId& build_id) const;
+  virtual uint64_t GetApexVersionCode(const std::string& module_name) const;
+  virtual uint64_t GetAppVersionCode(const std::string& package_name) const;
+  const std::unordered_map<std::string, AppInfo>& GetCachedAppInfoMap() const;
+
+  mutable std::optional<std::unordered_map<std::string, AppInfo>> app_info_map_;
+
+ private:
+  BinaryKey CreateKey(const Dso& dso, BinaryType type, bool read_build_id = true) const;
+  BinaryKey BuildKernelKey(Dso* dso) const;
+  BinaryKey BuildKernelModuleKey(Dso* dso) const;
+  BinaryKey BuildAppKey(Dso* dso) const;
+  BinaryKey BuildSystemKey(Dso* dso) const;
+
+  uint64_t kernel_start_addr_ = 0;
+  bool require_build_id_ = false;
+  bool read_version_code_ = false;
+  mutable std::optional<std::string> system_fingerprint_;
+  mutable std::optional<std::string> vendor_fingerprint_;
+  mutable std::optional<std::unordered_map<std::string, uint64_t>> apex_version_map_;
+  mutable std::optional<std::unordered_set<uint32_t>> profileable_app_ids_;
 };
 
 class BinaryFilter {
@@ -139,9 +254,18 @@ using UnorderedETMBranchMap = std::unordered_map<
     uint64_t, std::unordered_map<const ETMBranch*, uint64_t, ETMBranchHash, ETMBranchEqual>>;
 
 struct ETMBinary {
-  DsoType dso_type;
+  DsoType dso_type = DSO_UNKNOWN_FILE;
   UnorderedETMBranchMap branch_map;
   std::unordered_set<ETMBranch> branch_pool;
+
+  ETMBinary() = default;
+  ~ETMBinary() = default;
+
+  ETMBinary(const ETMBinary& other) = delete;
+  ETMBinary& operator=(const ETMBinary& other) = delete;
+
+  ETMBinary(ETMBinary&&) = default;
+  ETMBinary& operator=(ETMBinary&&) = default;
 
   const ETMBranch* GetBranch(const ETMBranch& branch) {
     return &(*branch_pool.insert(branch).first);
@@ -172,9 +296,21 @@ struct ETMBinary {
   }
 };
 
+enum class TraceSource {
+  UNKNOWN = 0,
+  ARM_ETE = 1,
+  ARM_BRBE = 2,
+  ARM_SPE = 3,
+  LBR = 4,
+};
+
+enum class AddrType {
+  FILE_VADDR = 0,
+  FILE_OFFSET = 1,
+};
+
 using ETMBinaryMap = std::unordered_map<BinaryKey, ETMBinary, BinaryKeyHash>;
-bool ETMBinaryMapToString(const ETMBinaryMap& binary_map, std::string& s);
-bool StringToETMBinaryMap(const std::string& s, ETMBinaryMap& binary_map);
+bool ETMBinaryMapToString(ETMBinaryMap&& binary_map, std::string& s, AddrType addr_type);
 
 // Convert ETM data into branch lists while recording.
 class ETMBranchListGenerator {
@@ -194,14 +330,14 @@ struct LBRBranch {
   uint32_t from_binary_id = 0;
   // If to_binary_id >= 1, it refers to LBRData.binaries[to_binary_id - 1]. Otherwise, it's invalid.
   uint32_t to_binary_id = 0;
-  uint64_t from_vaddr_in_file = 0;
-  uint64_t to_vaddr_in_file = 0;
+  uint64_t from_addr_in_file = 0;
+  uint64_t to_addr_in_file = 0;
 };
 
 struct LBRSample {
   // If binary_id >= 1, it refers to LBRData.binaries[binary_id - 1]. Otherwise, it's invalid.
   uint32_t binary_id = 0;
-  uint64_t vaddr_in_file = 0;
+  uint64_t addr_in_file = 0;
   std::vector<LBRBranch> branches;
 };
 
@@ -210,12 +346,23 @@ struct LBRData {
   std::vector<BinaryKey> binaries;
 };
 
-bool LBRDataToString(const LBRData& data, std::string& s);
+struct NativeBranchProfile {
+  TraceSource source = TraceSource::UNKNOWN;
+  AddrType addr_type = AddrType::FILE_VADDR;
+  ETMBinaryMap etm_data;
+  LBRData lbr_data;
+
+  static NativeBranchProfile FromETMBinaryMap(ETMBinaryMap&& etm_data, AddrType addr_type);
+  static NativeBranchProfile FromLBRData(LBRData&& lbr_data, AddrType addr_type);
+};
+
+bool StringToNativeBranchProfile(const std::string& s, NativeBranchProfile& profile);
 
 namespace proto {
 class BranchList;
 class ETMBinary;
 class LBRData;
+class NativeBranchProfile;
 }  // namespace proto
 
 class BranchListProtoWriter {
@@ -231,8 +378,7 @@ class BranchListProtoWriter {
       std::string* output_str, bool compress,
       size_t max_branches_per_message = kMaxBranchesPerMessage);
 
-  bool Write(const ETMBinaryMap& etm_data);
-  bool Write(const LBRData& lbr_data);
+  bool Write(const NativeBranchProfile& profile);
 
  private:
   BranchListProtoWriter(const std::string& output_filename, std::string* output_str, bool compress,
@@ -244,8 +390,13 @@ class BranchListProtoWriter {
         output_str_(output_str) {}
 
   bool WriteHeader();
-  bool WriteProtoBranchList(proto::BranchList& branch_list);
+  bool WriteProtoProfile(proto::NativeBranchProfile& profile);
   bool WriteData(const void* data, size_t size);
+  void InitProfile(proto::NativeBranchProfile& profile, TraceSource source);
+  bool WriteETM(const ETMBinaryMap& etm_data);
+  bool WriteLBR(const LBRData& lbr_data);
+  uint32_t GetBinaryIdx(proto::NativeBranchProfile& profile, const BinaryKey& key);
+  uint32_t AddBinaryToProfile(proto::NativeBranchProfile& profile, const BinaryKey& key);
 
   const std::string output_filename_;
   const bool compress_;
@@ -253,13 +404,15 @@ class BranchListProtoWriter {
   std::unique_ptr<FILE, decltype(&fclose)> output_fp_;
   std::string* output_str_;
   bool is_header_written_ = false;
+  std::unordered_map<BinaryKey, uint32_t, BinaryKeyHash> binary_to_idx_;
+  AddrType addr_type_ = AddrType::FILE_VADDR;
 };
 
 class BranchListProtoReader {
  public:
   static std::unique_ptr<BranchListProtoReader> CreateForFile(const std::string& input_filename);
   static std::unique_ptr<BranchListProtoReader> CreateForString(const std::string& input_str);
-  bool Read(ETMBinaryMap& etm_data, LBRData& lbr_data);
+  bool Read(NativeBranchProfile& profile);
 
   // only for testing
   void CalculateMaxBranchesPerMessage() { calculate_max_branches_per_message_ = true; }
@@ -271,9 +424,13 @@ class BranchListProtoReader {
   bool ReadProtoBranchList(uint32_t size, proto::BranchList& proto_branch_list);
   bool AddETMBinary(const proto::ETMBinary& proto_binary, ETMBinaryMap& etm_data);
   void AddLBRData(const proto::LBRData& proto_lbr_data, LBRData& lbr_data);
+  bool ReadProtoBranchListMessages(ETMBinaryMap& etm_data, LBRData& lbr_data);
+  bool ReadProtoProfileMessages(NativeBranchProfile& profile);
+  bool ReadProtoProfile(uint32_t size, proto::NativeBranchProfile& profile);
+  bool AddNativeBranchProfile(const proto::NativeBranchProfile& profile, ETMBinaryMap& etm_data,
+                              LBRData& lbr_data);
   void Rewind();
   bool ReadData(void* data, size_t size);
-  bool ReadOldFileFormat(ETMBinaryMap& etm_data, LBRData& lbr_data);
   std::optional<uint64_t> GetCurrentOffset();
   uint64_t GetTotalSize();
 
@@ -286,7 +443,10 @@ class BranchListProtoReader {
   size_t max_branches_per_message_ = 0;
 };
 
-bool DumpBranchListFile(std::string filename);
+bool IsNativeBranchProfile(const std::string& filename);
+bool DumpBranchListFile(const std::string& filename, bool binary_info_only = false);
+void PrintNativeBranchProfile(const NativeBranchProfile& profile, size_t base_indent,
+                              bool binary_info_only = false);
 
 // for testing
 std::string ETMBranchToProtoString(const std::vector<bool>& branch);

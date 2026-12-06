@@ -18,7 +18,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <print>
 
+#include <iostream>
 #include <map>
 #include <optional>
 #include <string>
@@ -27,13 +29,14 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 
 #include "RegEx.h"
 #include "environment.h"
 #include "perf_event.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/string_utils.h"
+#include "utils/system_utils.h"
 
 using android::base::Split;
 using android::base::StartsWith;
@@ -248,12 +251,12 @@ void TracingFile::Dump(size_t indent) const {
   PrintIndented(indent, "tracing data:\n");
   PrintIndented(indent + 1, "magic: ");
   for (size_t i = 0; i < 3u; ++i) {
-    printf("0x%x ", magic[i]);
+    std::print("0x{:x} ", magic[i]);
   }
   for (size_t i = 3; i < sizeof(magic); ++i) {
-    printf("%c", magic[i]);
+    std::print("{}", magic[i]);
   }
-  printf("\n");
+  std::println("");
   PrintIndented(indent + 1, "version: {}\n", version);
   PrintIndented(indent + 1, "endian: {}\n", endian);
   PrintIndented(indent + 1, "header_page:\n{}\n\n", header_page_file);
@@ -413,7 +416,7 @@ std::string Tracing::GetTracingEventNameHavingId(uint64_t trace_event_id) {
   }
   for (const auto& format : tracing_formats_) {
     if (format.id == trace_event_id) {
-      return android::base::StringPrintf("%s:%s", format.system_name.c_str(), format.name.c_str());
+      return android::base::StrCat(format.system_name, ":", format.name);
     }
   }
   return "";

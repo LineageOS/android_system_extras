@@ -80,7 +80,7 @@ class ETMV4IDecodeTree {
     packet_decoder->setProtocolConfig(config);
     packet_decoder->getErrorLogAttachPt()->replace_first(&error_logger_);
     frame_decoder_.getIDStreamAttachPt(trace_id)->attach(packet_decoder.get());
-    auto result = packet_decoders_.emplace(trace_id, packet_decoder.release());
+    auto result = packet_decoders_.emplace(trace_id, std::move(packet_decoder));
     if (!result.second) {
       LOG(ERROR) << "trace id " << trace_id << " has been used";
     }
@@ -643,7 +643,18 @@ class BranchListParser : public PacketCallback {
         return;
       }
       data.branch.dso = map->dso;
-      data.branch.addr = map->GetVaddrInFile(data.addr);
+      auto offset = map->GetFileOffset(data.addr);
+      if (offset.has_value()) {
+        data.branch.addr = offset.value();
+      } else if (map->dso->type() == DSO_KERNEL || map->dso->type() == DSO_KERNEL_MODULE) {
+        // If we can't convert kernel/module IP to file offset (e.g. because vmlinux or kernel
+        // module files are not available at this moment), we use raw IP address. They will be
+        // converted during injection when vmlinux and kernel module files are available.
+        data.branch.addr = data.addr;
+      } else {
+        data.invalid_branch = true;
+        return;
+      }
       if (data.isa == 1) {  // thumb instruction, mark it in bit 0.
         data.branch.addr |= 1;
       }
@@ -688,12 +699,13 @@ class ETMDecoderImpl : public ETMDecoder {
     thread_tree.DisableThreadExitRecords();
   }
 
-  void CreateDecodeTree(const AuxTraceInfoRecord& auxtrace_info) {
+  bool CreateDecodeTree(const AuxTraceInfoRecord& auxtrace_info) {
     uint8_t trace_id = 0;
     uint64_t* info = auxtrace_info.data->info;
-    for (int i = 0; i < auxtrace_info.data->nr_cpu; i++) {
+    uint32_t nr_cpu = auxtrace_info.data->nr_cpu;
+    while (nr_cpu > 0) {
       if (info[0] == AuxTraceInfoRecord::MAGIC_ETM4) {
-        auto& etm4 = *reinterpret_cast<AuxTraceInfoRecord::ETM4Info*>(info);
+        auto& etm4 = *reinterpret_cast<AuxTraceInfoRecord::ETM4Info<0>*>(info);
         ocsd_etmv4_cfg cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.reg_idr0 = etm4.trcidr0;
@@ -706,11 +718,10 @@ class ETMDecoderImpl : public ETMDecoder {
         cfg.core_prof = profile_CortexA;
         trace_id = cfg.reg_traceidr & 0x7f;
         trace_ids_.emplace(etm4.cpu, trace_id);
-        configs_.emplace(trace_id, new EtmV4Config(&cfg));
+        configs_.emplace(trace_id, std::make_unique<EtmV4Config>(&cfg));
         info += etm4.nrtrcparams + 3;
-      } else {
-        CHECK_EQ(info[0], AuxTraceInfoRecord::MAGIC_ETE);
-        auto& ete = *reinterpret_cast<AuxTraceInfoRecord::ETEInfo*>(info);
+      } else if (info[0] == AuxTraceInfoRecord::MAGIC_ETE) {
+        auto& ete = *reinterpret_cast<AuxTraceInfoRecord::ETEInfo<0>*>(info);
         ocsd_ete_cfg cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.reg_idr0 = ete.trcidr0;
@@ -724,14 +735,24 @@ class ETMDecoderImpl : public ETMDecoder {
         cfg.core_prof = profile_CortexA;
         trace_id = cfg.reg_traceidr & 0x7f;
         trace_ids_.emplace(ete.cpu, trace_id);
-        configs_.emplace(trace_id, new ETEConfig(&cfg));
+        configs_.emplace(trace_id, std::make_unique<ETEConfig>(&cfg));
         info += ete.nrtrcparams + 3;
+      } else {
+        LOG(ERROR) << "unexpected magic in auxtrace info: " << info[0];
+        return false;
       }
-      decode_tree_.CreateDecoder(configs_[trace_id].get());
+      if (!decode_tree_.CreateDecoder(configs_[trace_id].get())) {
+        return false;
+      }
       auto result = packet_sinks_.emplace(trace_id, trace_id);
-      CHECK(result.second);
+      if (!result.second) {
+        LOG(ERROR) << "duplicate trace id " << static_cast<int>(trace_id);
+        return false;
+      }
       decode_tree_.AttachPacketSink(trace_id, result.first->second);
+      nr_cpu--;
     }
+    return true;
   }
 
   void EnableDump(const ETMDumpOption& option) override {
@@ -895,7 +916,9 @@ bool ParseEtmDumpOption(const std::string& s, ETMDumpOption* option) {
 std::unique_ptr<ETMDecoder> ETMDecoder::Create(const AuxTraceInfoRecord& auxtrace_info,
                                                ETMThreadTree& thread_tree) {
   auto decoder = std::make_unique<ETMDecoderImpl>(thread_tree);
-  decoder->CreateDecodeTree(auxtrace_info);
+  if (!decoder->CreateDecodeTree(auxtrace_info)) {
+    return nullptr;
+  }
   return std::unique_ptr<ETMDecoder>(decoder.release());
 }
 
@@ -981,7 +1004,7 @@ class BranchDecoder {
   InstructionDecoder instruction_decoder_;
 };
 
-static uint64_t ConvertToVaddrInFile(Dso* dso, uint64_t addr) {
+static std::optional<uint64_t> ConvertToVaddrInFile(Dso* dso, uint64_t addr, bool is_file_offset) {
   if (dso->type() == DSO_KERNEL_MODULE) {
     // For a kernel module, we may or may not have converted ip addresses to vaddr in file, based on
     // whether the kernel module file is accessible on device. So we need to handle both cases.
@@ -990,13 +1013,17 @@ static uint64_t ConvertToVaddrInFile(Dso* dso, uint64_t addr) {
       return module_dso->IpToVaddrInFile(addr, module_dso->GetMemoryStart(), 0);
     }
   }
+  if (is_file_offset) {
+    return dso->FileOffsetToVaddrInFile(addr);
+  }
   return addr;
 }
 
 android::base::expected<void, std::string> ConvertETMBranchMapToInstrRanges(
-    Dso* dso, const ETMBranchMap& branch_map, const ETMDecoder::InstrRangeCallbackFn& callback) {
+    Dso* dso, const ETMBranchMap& branch_map, bool is_file_offset,
+    const ETMDecoder::InstrRangeCallbackFn& callback) {
   BranchDecoder decoder;
-  if (auto result = decoder.Init(dso); !result.ok()) {
+  if (auto result = decoder.Init(dso); !result.has_value()) {
     return result;
   }
 
@@ -1013,7 +1040,11 @@ android::base::expected<void, std::string> ConvertETMBranchMapToInstrRanges(
   std::unordered_map<uint64_t, MapEntry> cache;
 
   for (const auto& addr_p : branch_map) {
-    const uint64_t init_start_addr = ConvertToVaddrInFile(dso, addr_p.first & ~1ULL);
+    auto init_start_addr_opt = ConvertToVaddrInFile(dso, addr_p.first & ~1ULL, is_file_offset);
+    if (!init_start_addr_opt) {
+      continue;
+    }
+    const uint64_t init_start_addr = init_start_addr_opt.value();
 
     for (const auto& branch_p : addr_p.second) {
       const std::vector<bool>& branch = branch_p.first;

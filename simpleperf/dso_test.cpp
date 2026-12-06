@@ -16,16 +16,22 @@
 
 #include "dso.h"
 
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 #include <android-base/file.h>
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 #include <android-base/test_utils.h>
 
 #include "get_test_data.h"
 #include "read_apk.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 using namespace simpleperf;
 using namespace simpleperf_dso_impl;
@@ -39,8 +45,8 @@ TEST(DebugElfFileFinder, use_build_id_list) {
   ASSERT_TRUE(android::base::ReadFileToString(GetTestData(ELF_FILE), &data));
   ASSERT_TRUE(android::base::WriteStringToFile(data, tmpfile.path));
   BuildId build_id(ELF_FILE_BUILD_ID);
-  std::string build_id_list = android::base::StringPrintf(
-      "%s=%s\n", build_id.ToString().c_str(), android::base::Basename(tmpfile.path).c_str());
+  std::string build_id_list = android::base::StrCat(
+      build_id.ToString(), "=", android::base::Basename(tmpfile.path), "\n");
   std::string build_id_list_file = std::string(tmpdir.path) + "/build_id_list";
   ASSERT_TRUE(android::base::WriteStringToFile(build_id_list, build_id_list_file));
 
@@ -119,6 +125,31 @@ TEST(DebugElfFileFinder, allow_mismatched_build_id) {
   different_build_id = BuildId("01234");
   ASSERT_EQ(finder.FindDebugFile("/data/elf_for_build_id_check", false, different_build_id),
             symfs_dir + OS_PATH_SEPARATOR + "elf_for_build_id_check");
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(DebugElfFileFinder, allow_missing_expected_build_id) {
+  DebugElfFileFinder finder;
+  std::string symfs_dir = ConvertPathSeparator(GetTestDataDir() + CORRECT_SYMFS_FOR_BUILD_ID_CHECK);
+  ASSERT_TRUE(finder.AddSymbolDir(symfs_dir));
+
+  // By default, can't find binary with empty or different build ids.
+  BuildId empty_build_id;
+  ASSERT_EQ(finder.FindDebugFile("/data/elf_for_build_id_check", false, empty_build_id),
+            "/data/elf_for_build_id_check");
+  BuildId different_build_id("01234");
+  ASSERT_EQ(finder.FindDebugFile("/data/elf_for_build_id_check", false, different_build_id),
+            "/data/elf_for_build_id_check");
+
+  // With AllowMissingExpectedBuildId(), can find binary with an empty build id, but NOT
+  // with a different build id.
+  finder.AllowMissingExpectedBuildId();
+  empty_build_id = BuildId();
+  ASSERT_EQ(finder.FindDebugFile("/data/elf_for_build_id_check", false, empty_build_id),
+            symfs_dir + OS_PATH_SEPARATOR + "elf_for_build_id_check");
+  different_build_id = BuildId("01234");
+  ASSERT_EQ(finder.FindDebugFile("/data/elf_for_build_id_check", false, different_build_id),
+            "/data/elf_for_build_id_check");
 }
 
 // @CddTest = 6.1/C-0-2

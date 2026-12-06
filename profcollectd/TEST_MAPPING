@@ -1,0 +1,10 @@
+{
+  "presubmit": [
+    {
+      "name": "libprofcollectd_test"
+    },
+    {
+      "name": "profcollectd_host_test"
+    }
+  ]
+}

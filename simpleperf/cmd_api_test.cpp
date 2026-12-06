@@ -22,14 +22,22 @@
 #include "get_test_data.h"
 #include "record_file.h"
 #include "test_util.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 using namespace simpleperf;
 
 #if defined(__ANDROID__)
 
-static bool WaitUntilAppExit(const std::string& package_name) {
-  while (true) {
+// Allow up to 30 seconds for the application process to launch and appear in ps.
+constexpr size_t kAppStartTimeoutSec = 30;
+// The demo applications typically execute their profile loop in 3-5 seconds before exiting.
+// We allow up to 3 minutes (180 seconds) to accommodate slow emulators or heavy CI load
+// while avoiding infinite hangs if an app crashes or freezes.
+constexpr size_t kAppExitTimeoutSec = 180;
+
+static bool WaitUntilAppState(const std::string& package_name, bool expected_running,
+                              size_t timeout_sec) {
+  for (size_t i = 0; i < timeout_sec; ++i) {
     std::unique_ptr<FILE, decltype(&pclose)> fp(popen("ps -e", "re"), pclose);
     if (!fp) {
       return false;
@@ -38,12 +46,21 @@ static bool WaitUntilAppExit(const std::string& package_name) {
     if (!android::base::ReadFdToString(fileno(fp.get()), &s)) {
       return false;
     }
-    if (s.find(package_name) == std::string::npos) {
-      break;
+    bool running = (s.find(package_name) != std::string::npos);
+    if (running == expected_running) {
+      return true;
     }
     sleep(1);
   }
-  return true;
+  return false;
+}
+
+static bool WaitUntilAppStart(const std::string& package_name) {
+  return WaitUntilAppState(package_name, true, kAppStartTimeoutSec);
+}
+
+static bool WaitUntilAppExit(const std::string& package_name) {
+  return WaitUntilAppState(package_name, false, kAppExitTimeoutSec);
 }
 
 static void CheckPerfDataFile(const std::string& filename) {
@@ -68,10 +85,10 @@ static void RecordApp(const std::string& package_name, const std::string& apk_pa
   ASSERT_TRUE(CreateCommandInstance("api-prepare")->Run({"--app", package_name, "--days", "1"}));
 
   // 3. Start the app.
-  ASSERT_TRUE(app_helper.StartApp("am start " + package_name + "/.MainActivity"));
+  ASSERT_TRUE(app_helper.StartApp("am start --user current " + package_name + "/.MainActivity"));
 
   // 4. Wait until the app stops.
-  sleep(3);
+  ASSERT_TRUE(WaitUntilAppStart(package_name));
   ASSERT_TRUE(WaitUntilAppExit(package_name));
 
   // 5. Collect perf.data.

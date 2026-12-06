@@ -21,11 +21,14 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <filesystem>
 #include <map>
 #include <memory>
-#include <regex>
+#include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
@@ -44,12 +47,14 @@
 #include "event_selection_set.h"
 #include "get_test_data.h"
 #include "kallsyms.h"
+#include "perf_arch.h"
 #include "record.h"
 #include "record_file.h"
 #include "test_util.h"
 #include "thread_tree.h"
 
 using android::base::Realpath;
+using android::base::StrCat;
 using android::base::StringPrintf;
 using namespace simpleperf;
 using namespace PerfFileFormat;
@@ -93,6 +98,11 @@ static bool RunRecordCmd(std::vector<std::string> v, const char* output_file = n
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, no_options) {
   ASSERT_TRUE(RunRecordCmd({}));
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(record_cmd, restricted_env_option) {
+  ASSERT_TRUE(RunRecordCmd({"--restricted-env"}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -206,19 +216,19 @@ TEST(record_cmd, rN_event) {
   TEST_REQUIRE_HW_COUNTER();
   OMIT_TEST_ON_NON_NATIVE_ABIS();
   size_t event_number;
-  if (GetTargetArch() == ARCH_ARM64 || GetTargetArch() == ARCH_ARM) {
+  if (GetTargetArch() == ArchType::ARM64 || GetTargetArch() == ArchType::ARM) {
     // As in D5.10.2 of the ARMv8 manual, ARM defines the event number space for PMU. part of the
     // space is for common event numbers (which will stay the same for all ARM chips), part of the
     // space is for implementation defined events. Here 0x08 is a common event for instructions.
     event_number = 0x08;
-  } else if (GetTargetArch() == ARCH_X86_32 || GetTargetArch() == ARCH_X86_64) {
+  } else if (GetTargetArch() == ArchType::X86_32 || GetTargetArch() == ArchType::X86_64) {
     // As in volume 3 chapter 19 of the Intel manual, 0x00c0 is the event number for instruction.
     event_number = 0x00c0;
-  } else if (GetTargetArch() == ARCH_RISCV64) {
+  } else if (GetTargetArch() == ArchType::RISCV64) {
     // RISCV_PMU_INSTRET = 1
     event_number = 0x1;
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   std::string event_name = android::base::StringPrintf("r%zx:u", event_number);
@@ -263,7 +273,7 @@ TEST(record_cmd, fp_callchain_sampling) {
 
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, fp_callchain_sampling_warning_on_arm) {
-  if (GetTargetArch() != ARCH_ARM) {
+  if (GetTargetArch() != ArchType::ARM) {
     GTEST_LOG_(INFO) << "This test does nothing as it only tests on arm arch.";
     return;
   }
@@ -331,7 +341,7 @@ TEST(record_cmd, existing_processes) {
   std::vector<std::unique_ptr<Workload>> workloads;
   CreateProcesses(2, &workloads);
   std::string pid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(RunRecordCmd({"-p", pid_list}));
 }
 
@@ -341,7 +351,7 @@ TEST(record_cmd, existing_threads) {
   CreateProcesses(2, &workloads);
   // Process id can also be used as thread id in linux.
   std::string tid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(RunRecordCmd({"-t", tid_list}));
 }
 
@@ -856,7 +866,7 @@ class RecordingAppHelper {
 static void TestRecordingApps(const std::string& app_name, const std::string& app_type) {
   RecordingAppHelper helper;
   // Bring the app to foreground to avoid no samples.
-  ASSERT_TRUE(helper.StartApp("am start " + app_name + "/.MainActivity"));
+  ASSERT_TRUE(helper.StartApp("am start --user current " + app_name + "/.MainActivity"));
 
   ASSERT_TRUE(helper.RecordData("--app " + app_name + " -g --duration 10 -e " + GetDefaultEvent()));
 
@@ -931,7 +941,7 @@ static void RecordJavaApp(RecordingAppHelper& helper) {
 
   // 2. Start the app.
   ASSERT_TRUE(
-      helper.StartApp("am instrument -w -r -e debug false -e class "
+      helper.StartApp("am instrument --user current -w -r -e debug false -e class "
                       "com.example.android.displayingbitmaps.tests.GridViewFastTest "
                       "com.example.android.displayingbitmaps.test/"
                       "androidx.test.runner.AndroidJUnitRunner"));
@@ -972,6 +982,23 @@ TEST(record_cmd, record_java_app) {
 #endif
 }
 
+#if defined(__ANDROID__)
+static void RecordNativeApp(RecordingAppHelper& helper, const std::string& extra_options = "") {
+  // 1. Install apk.
+  ASSERT_TRUE(helper.InstallApk(GetTestData("EndlessTunnel.apk"), "com.google.sample.tunnel"));
+  // 2. Start the app.
+  ASSERT_TRUE(helper.StartApp(
+      "am start --user current -n com.google.sample.tunnel/android.app.NativeActivity -a "
+      "android.intent.action.MAIN -c android.intent.category.LAUNCHER"));
+  std::string record_cmd = "-e cpu-clock --app com.google.sample.tunnel -g";
+  if (!extra_options.empty()) {
+    record_cmd += " " + extra_options;
+  }
+  // 3. Record perf.data.
+  ASSERT_TRUE(helper.RecordData(record_cmd));
+}
+#endif  // defined(__ANDROID__)
+
 // @CddTest = 6.1/C-0-2
 TEST(record_cmd, record_native_app) {
 #if defined(__ANDROID__)
@@ -981,18 +1008,12 @@ TEST(record_cmd, record_native_app) {
   OMIT_TEST_ON_NON_NATIVE_ABIS();
 
   RecordingAppHelper helper;
-  // 1. Install apk.
-  ASSERT_TRUE(helper.InstallApk(GetTestData("EndlessTunnel.apk"), "com.google.sample.tunnel"));
+  RecordNativeApp(helper, "--duration 10");
+  if (HasFailure()) {
+    return;
+  }
 
-  // 2. Start the app.
-  ASSERT_TRUE(
-      helper.StartApp("am start -n com.google.sample.tunnel/android.app.NativeActivity -a "
-                      "android.intent.action.MAIN -c android.intent.category.LAUNCHER"));
-
-  // 3. Record perf.data.
-  ASSERT_TRUE(helper.RecordData("-e cpu-clock --app com.google.sample.tunnel -g --duration 10"));
-
-  // 4. Check perf.data.
+  // Check perf.data.
   auto process_symbol = [&](const char* name) {
     const char* expected_name_with_keyguard = "NativeActivity";  // when screen is locked
     if (strstr(name, expected_name_with_keyguard) != nullptr) {
@@ -1002,6 +1023,28 @@ TEST(record_cmd, record_native_app) {
     return strstr(name, expected_name) != nullptr;
   };
   ASSERT_TRUE(helper.CheckData(process_symbol));
+#else
+  GTEST_LOG_(INFO) << "This test tests a function only available on Android.";
+#endif
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(record_cmd, record_app_uid_option) {
+#if defined(__ANDROID__)
+  OMIT_TEST_ON_NON_NATIVE_ABIS();
+
+  RecordingAppHelper helper;
+  RecordNativeApp(helper, "--record-app-uid --duration 1");
+  if (HasFailure()) {
+    return;
+  }
+
+  std::unique_ptr<RecordFileReader> reader = RecordFileReader::CreateInstance(helper.GetDataPath());
+  ASSERT_TRUE(reader);
+  const auto& meta_info = reader->GetMetaInfoFeature();
+  auto it = meta_info.find("app_uid_map");
+  ASSERT_NE(it, meta_info.end());
+  ASSERT_FALSE(it->second.empty());
 #else
   GTEST_LOG_(INFO) << "This test tests a function only available on Android.";
 #endif
@@ -1329,6 +1372,10 @@ TEST(record_cmd, cycle_threshold) {
     GTEST_LOG_(INFO) << "Omit this test since etm isn't supported on this device";
     return;
   }
+  if (!ETMRecorder::GetInstance().HasCcThresholdSupport()) {
+    GTEST_LOG_(INFO) << "Omit this test since cc_threshold isn't supported on this device";
+    return;
+  }
   ASSERT_TRUE(RunRecordCmd({"-e", "cs-etm:u", "--record-cycles", "--cycle-threshold", "8"}));
 }
 
@@ -1378,12 +1425,12 @@ TEST(record_cmd, pmu_event_option) {
   TEST_REQUIRE_PMU_COUNTER();
   TEST_REQUIRE_HW_COUNTER();
   std::string event_string;
-  if (GetTargetArch() == ARCH_X86_64) {
+  if (GetTargetArch() == ArchType::X86_64) {
     event_string = "cpu/cpu-cycles/";
-  } else if (GetTargetArch() == ARCH_ARM64) {
+  } else if (GetTargetArch() == ArchType::ARM64) {
     event_string = "armv8_pmuv3/cpu_cycles/";
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   TEST_IN_ROOT(ASSERT_TRUE(RunRecordCmd({"-e", event_string})));
@@ -1459,14 +1506,18 @@ TEST(record_cmd, uprobe_option) {
     GTEST_LOG_(INFO) << "Skip this test as /system/lib64/libc.so doesn't exist";
     return;
   }
+  uint64_t offset = GetSymbolOffset("/system/lib64/libc.so", "malloc");
+  ASSERT_NE(offset, 0u);
+  std::string offset_str = std::format("0x{:x}", offset);
+
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:myprobe", "--uprobe", "p:myprobe /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:myprobe", "--uprobe", "p:myprobe /system/lib64/libc.so:" + offset_str}));
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:p_libc_0x88e80", "--uprobe", "p /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:p_libc_" + offset_str, "--uprobe", "p /system/lib64/libc.so:" + offset_str}));
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:myprobe", "--uprobe", "r:myprobe /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:myprobe", "--uprobe", "r:myprobe /system/lib64/libc.so:" + offset_str}));
   ASSERT_TRUE(RunRecordCmd(
-      {"-e", "uprobes:p_libc_0x88e80", "--uprobe", "r /system/lib64/libc.so:0x88e80"}));
+      {"-e", "uprobes:p_libc_" + offset_str, "--uprobe", "r /system/lib64/libc.so:" + offset_str}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -1577,6 +1628,13 @@ TEST(record_cmd, add_counter_option) {
     return true;
   }));
   ASSERT_TRUE(has_sample);
+
+  CaptureStdout capture;
+  ASSERT_TRUE(capture.Start());
+  ASSERT_TRUE(CreateCommandInstance("report")->Run({"-i", tmpfile.path, "--print-event-count"}));
+  std::string output = capture.Finish();
+  ASSERT_NE(output.find("EventCount_cpu-cycles"), std::string::npos);
+  ASSERT_NE(output.find("EventCount_instructions"), std::string::npos);
 }
 
 // @CddTest = 6.1/C-0-2

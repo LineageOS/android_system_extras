@@ -18,10 +18,12 @@
 #include <android-base/test_utils.h>
 #include <gtest/gtest.h>
 
+#include "BranchListFile.h"
+#include "cmd_inject_impl.h"
 #include "command.h"
 #include "get_test_data.h"
 #include "test_util.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 using namespace simpleperf;
 
@@ -92,6 +94,13 @@ TEST(cmd_inject, binary_option) {
 TEST(cmd_inject, exclude_perf_option) {
   ASSERT_TRUE(RunInjectCmd({"--exclude-perf"}, nullptr));
 }
+
+#if defined(__ANDROID__)
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, only_profileable_app_option) {
+  ASSERT_TRUE(RunInjectCmd({"--only-profileable-app"}, nullptr));
+}
+#endif
 
 // @CddTest = 6.1/C-0-2
 TEST(cmd_inject, output_option) {
@@ -211,6 +220,112 @@ TEST(cmd_inject, merge_branch_list_files) {
   ASSERT_TRUE(android::base::WriteStringToFile("bad content", tmpfile3.path));
   ASSERT_TRUE(RunInjectCmd({"-i", std::string(tmpfile.path) + "," + tmpfile3.path, "--output",
                             "branch-list", "-o", tmpfile2.path}));
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, merge_mismatched_branch_list_files) {
+  // Create file 1 with FILE_VADDR ETM data.
+  TemporaryFile tmpfile1;
+  close(tmpfile1.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile1.path, false);
+    ASSERT_TRUE(writer);
+    ETMBinaryMap etm_data;
+    BinaryKey key("binary1", BuildId("12345678"));
+    ETMBinary binary;
+    binary.dso_type = DSO_ELF_FILE;
+    const ETMBranch* branch = binary.GetBranch(std::vector<bool>{true});
+    binary.branch_map[0x1000][branch] = 1;
+    etm_data[key] = std::move(binary);
+    ASSERT_TRUE(writer->Write(
+        NativeBranchProfile::FromETMBinaryMap(std::move(etm_data), AddrType::FILE_VADDR)));
+  }
+
+  // Create file 2 with FILE_OFFSET ETM data.
+  TemporaryFile tmpfile2;
+  close(tmpfile2.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile2.path, false);
+    ASSERT_TRUE(writer);
+    ETMBinaryMap etm_data;
+    BinaryKey key("binary2", BuildId("87654321"));
+    ETMBinary binary;
+    binary.dso_type = DSO_ELF_FILE;
+    const ETMBranch* branch = binary.GetBranch(std::vector<bool>{true});
+    binary.branch_map[0x2000][branch] = 1;
+    etm_data[key] = std::move(binary);
+    ASSERT_TRUE(writer->Write(
+        NativeBranchProfile::FromETMBinaryMap(std::move(etm_data), AddrType::FILE_OFFSET)));
+  }
+
+  // Merge them. It should succeed (non-fatal) but one of them should be dropped.
+  // Force jobs=1 to make it deterministic (tmpfile1 merged, tmpfile2 dropped).
+  TemporaryFile output_file;
+  close(output_file.release());
+  ASSERT_TRUE(RunInjectCmd({"-i", std::string(tmpfile1.path) + "," + tmpfile2.path, "--output",
+                            "branch-list", "-o", output_file.path, "-j", "1"}));
+
+  // Read back and verify.
+  auto reader = BranchListProtoReader::CreateForFile(output_file.path);
+  ASSERT_TRUE(reader);
+  NativeBranchProfile profile;
+  ASSERT_TRUE(reader->Read(profile));
+
+  bool has_binary1 = profile.etm_data.count(BinaryKey("binary1", BuildId("12345678"))) > 0;
+  bool has_binary2 = profile.etm_data.count(BinaryKey("binary2", BuildId("87654321"))) > 0;
+
+  ASSERT_TRUE(has_binary1);
+  ASSERT_FALSE(has_binary2);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, merge_mismatched_lbr_branch_list_files) {
+  // Create file 1 with FILE_VADDR LBR data.
+  TemporaryFile tmpfile1;
+  close(tmpfile1.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile1.path, false);
+    ASSERT_TRUE(writer);
+    LBRData lbr_data;
+    lbr_data.binaries.emplace_back(BinaryKey("binary1", BuildId("12345678")));
+    lbr_data.samples.push_back({1, 0x1000, {}});
+    ASSERT_TRUE(
+        writer->Write(NativeBranchProfile::FromLBRData(std::move(lbr_data), AddrType::FILE_VADDR)));
+  }
+
+  // Create file 2 with FILE_OFFSET LBR data.
+  TemporaryFile tmpfile2;
+  close(tmpfile2.release());
+  {
+    auto writer = BranchListProtoWriter::CreateForFile(tmpfile2.path, false);
+    ASSERT_TRUE(writer);
+    LBRData lbr_data;
+    lbr_data.binaries.emplace_back(BinaryKey("binary2", BuildId("87654321")));
+    lbr_data.samples.push_back({1, 0x2000, {}});
+    ASSERT_TRUE(writer->Write(
+        NativeBranchProfile::FromLBRData(std::move(lbr_data), AddrType::FILE_OFFSET)));
+  }
+
+  // Merge them. It should succeed (non-fatal) but one of them should be dropped.
+  // Force jobs=1 to make it deterministic (tmpfile1 merged, tmpfile2 dropped).
+  TemporaryFile output_file;
+  close(output_file.release());
+  ASSERT_TRUE(RunInjectCmd({"-i", std::string(tmpfile1.path) + "," + tmpfile2.path, "--output",
+                            "branch-list", "-o", output_file.path, "-j", "1"}));
+
+  // Read back and verify.
+  auto reader = BranchListProtoReader::CreateForFile(output_file.path);
+  ASSERT_TRUE(reader);
+  NativeBranchProfile profile;
+  ASSERT_TRUE(reader->Read(profile));
+
+  auto it1 = std::find(profile.lbr_data.binaries.begin(), profile.lbr_data.binaries.end(),
+                       BinaryKey("binary1", BuildId("12345678")));
+  auto it2 = std::find(profile.lbr_data.binaries.begin(), profile.lbr_data.binaries.end(),
+                       BinaryKey("binary2", BuildId("87654321")));
+
+  ASSERT_NE(it1, profile.lbr_data.binaries.end());
+  ASSERT_EQ(it2, profile.lbr_data.binaries.end());
 }
 
 // @CddTest = 6.1/C-0-2
@@ -345,28 +460,6 @@ TEST(cmd_inject, j_option) {
 }
 
 // @CddTest = 6.1/C-0-2
-TEST(cmd_inject, dump_option) {
-  TemporaryFile tmpfile;
-  close(tmpfile.release());
-  ASSERT_TRUE(RunInjectCmd({"--output", "branch-list", "-o", tmpfile.path}));
-
-  CaptureStdout capture;
-  ASSERT_TRUE(capture.Start());
-  ASSERT_TRUE(InjectCmd()->Run({"--dump", tmpfile.path}));
-  std::string data = capture.Finish();
-  ASSERT_NE(data.find("binary[0].build_id: 0x0c9a20bf9c009d0e4e8bbf9fad0300ae00000000"),
-            std::string::npos);
-
-  ASSERT_TRUE(RunInjectCmd(
-      {"--output", "branch-list", "-o", tmpfile.path, "-i", GetTestData("lbr/perf_lbr.data")}));
-
-  ASSERT_TRUE(capture.Start());
-  ASSERT_TRUE(InjectCmd()->Run({"--dump", tmpfile.path}));
-  data = capture.Finish();
-  ASSERT_NE(data.find("binary[0].path: /home/yabinc/lbr_test_loop"), std::string::npos);
-}
-
-// @CddTest = 6.1/C-0-2
 TEST(cmd_inject, exclude_process_name_option) {
   TemporaryFile tmpfile;
   close(tmpfile.release());
@@ -415,4 +508,67 @@ TEST(cmd_inject, perf_data_with_decode_etm_option) {
   std::string autofdo_data;
   ASSERT_TRUE(RunInjectCmd({"-i", tmpfile.path, "--output", "autofdo"}, &autofdo_data));
   CheckMatchingExpectedData("perf_inject.data", autofdo_data);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, allow_missing_expected_build_id_in_branch_list) {
+  TemporaryFile tmpfile;
+  close(tmpfile.release());
+  ASSERT_TRUE(RunInjectCmd({"--output", "branch-list", "-o", tmpfile.path}));
+
+  // Read back branch list profile and clear build id in BinaryKey.
+  NativeBranchProfile profile;
+  auto reader = BranchListProtoReader::CreateForFile(tmpfile.path);
+  ASSERT_TRUE(reader && reader->Read(profile));
+  reader.reset();
+  ASSERT_FALSE(profile.etm_data.empty());
+
+  ETMBinaryMap new_etm_data;
+  for (auto& [key, binary] : profile.etm_data) {
+    BinaryKey new_key = key;
+    new_key.build_id = BuildId();
+    new_etm_data.emplace(std::move(new_key), std::move(binary));
+  }
+  profile.etm_data = std::move(new_etm_data);
+
+  TemporaryFile tmpfile2;
+  close(tmpfile2.release());
+  auto writer = BranchListProtoWriter::CreateForFile(tmpfile2.path, false);
+  ASSERT_TRUE(writer && writer->Write(profile));
+  writer.reset();
+
+  // Verify that converting branch list without build ids succeeds using debug binaries in symdir
+  // without needing --allow-mismatched-build-id.
+  std::string autofdo_data;
+  ASSERT_TRUE(RunInjectCmd({"-i", tmpfile2.path, "--output", "autofdo"}, &autofdo_data));
+  ASSERT_NE(autofdo_data.find("100c-1050:1\n1054-106c:1\n"), std::string::npos);
+  ASSERT_NE(autofdo_data.find("// build_id: 0x0000000000000000000000000000000000000000\n"),
+            std::string::npos);
+  ASSERT_NE(autofdo_data.find("// /data/local/tmp/etm_test_loop\n"), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, add_version_code_option) {
+  ASSERT_TRUE(RunInjectCmd({"--output", "branch-list", "--add-version-code"}, nullptr));
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(cmd_inject, process_filter) {
+  ThreadTree thread_tree;
+  thread_tree.SetThreadName(200, 200, "foo_proc");
+
+  ProcessFilter filter(thread_tree);
+
+  filter.ExcludeProcess({100, 103, 104});
+
+  std::vector<std::unique_ptr<RegEx>> regexes;
+  regexes.emplace_back(RegEx::Create("foo"));
+  filter.ExcludeProcessNames(regexes);
+
+  ASSERT_TRUE(filter.ShouldExcludePid(100));
+  ASSERT_TRUE(filter.ShouldExcludePid(200));
+  ASSERT_FALSE(filter.ShouldExcludePid(101));
+  ASSERT_FALSE(filter.ShouldExcludePid(102));
+  ASSERT_TRUE(filter.ShouldExcludePid(103));
+  ASSERT_TRUE(filter.ShouldExcludePid(104));
 }

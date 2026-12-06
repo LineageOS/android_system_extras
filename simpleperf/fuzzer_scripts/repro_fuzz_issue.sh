@@ -37,6 +37,12 @@ if [[ -z "$REPO_ROOT" ]]; then
   exit 1
 fi
 
+# Check if get_build_var is available (should be in PATH if envsetup.sh was sourced)
+if ! command -v get_build_var &>/dev/null; then
+  printf "Error: 'get_build_var' command not found. Did you run 'source build/envsetup.sh' and 'lunch'?\n"
+  exit 1
+fi
+
 readonly FUZZER_TARGET="libsimpleperf_report_fuzzer"
 readonly REMOTE_DIR="/data/fuzzer"
 
@@ -67,34 +73,35 @@ else
   readonly ARCH="$RAW_ARCH"
 fi
 
-# Use the local TARGET_PRODUCT for paths to ensure consistency with the build system
-PRODUCT="$TARGET_PRODUCT"
-
-# Use vsoc_x86_64 for aosp_cf_x86_64_phone to ensure consistency with the build system
-if [[ "$PRODUCT" == "aosp_cf_x86_64_phone" ]]; then
-  PRODUCT="vsoc_x86_64"
-fi
+# Use TARGET_DEVICE instead of TARGET_PRODUCT to ensure we match the build output directory
+readonly PRODUCT=$(get_build_var TARGET_DEVICE)
 
 # Define local build paths for readability
 readonly LOCAL_FUZZ_DIR="$REPO_ROOT/out/target/product/$PRODUCT/symbols/data/fuzz/$ARCH"
 
-# --- Build Phase ---
-printf "> Building %s for %s (%s)...\n" "$FUZZER_TARGET" "$PRODUCT" "$ARCH"
-ANDROID_QUIET_BUILD=true m "$FUZZER_TARGET"
+# --- Build and Sync Phase ---
+readonly LOCAL_BINARY="$LOCAL_FUZZ_DIR/$FUZZER_TARGET/$FUZZER_TARGET"
 
-# --- Sync Phase ---
-printf "> Preparing device directories...\n"
-adb shell "mkdir -p $REMOTE_DIR/testcase $REMOTE_DIR/lib"
+if [[ -f "$LOCAL_BINARY" ]]; then
+  printf "> Building %s for %s (%s)...\n" "$FUZZER_TARGET" "$PRODUCT" "$ARCH"
+  ANDROID_QUIET_BUILD=true m "$FUZZER_TARGET"
 
-printf "> Syncing binaries...\n"
-# Verify the local binary exists before pushing
-if [[ ! -f "$LOCAL_FUZZ_DIR/$FUZZER_TARGET/$FUZZER_TARGET" ]]; then
-  printf "Error: Could not find built binary at %s\n" "$LOCAL_FUZZ_DIR/$FUZZER_TARGET/$FUZZER_TARGET"
-  exit 1
+  printf "> Preparing device directories...\n"
+  adb shell "mkdir -p $REMOTE_DIR/testcase $REMOTE_DIR/lib"
+
+  printf "> Syncing binaries...\n"
+  adb push --sync "$LOCAL_FUZZ_DIR/lib/." "$REMOTE_DIR/lib/"
+  adb push "$LOCAL_BINARY" "$REMOTE_DIR/"
+else
+  printf "> Local binary not found at %s\n" "$LOCAL_BINARY"
+  printf "> Checking if fuzzer exists on device...\n"
+  if adb shell "[ -f $REMOTE_DIR/$FUZZER_TARGET ]" &>/dev/null; then
+    printf "> Found pre-installed fuzzer on device at %s/%s. Skipping build and sync.\n" "$REMOTE_DIR" "$FUZZER_TARGET"
+  else
+    printf "Error: Fuzzer binary not found locally or on device.\n"
+    exit 1
+  fi
 fi
-
-adb push --sync "$LOCAL_FUZZ_DIR/lib/." "$REMOTE_DIR/lib/"
-adb push "$LOCAL_FUZZ_DIR/$FUZZER_TARGET/$FUZZER_TARGET" "$REMOTE_DIR/"
 
 # --- Execution Phase ---
 if [[ -n "${1:-}" ]]; then

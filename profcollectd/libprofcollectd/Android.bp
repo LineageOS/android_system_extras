@@ -15,6 +15,7 @@
 //
 
 package {
+    default_team: "trendy_team_llvm_and_toolchains",
     // See: http://go/android-license-faq
     // A large-scale-change added 'default_applicable_licenses' to import
     // all of the 'license_kinds' from "system_extras_profcollectd_license"
@@ -43,6 +44,7 @@ rust_library {
         "profcollectd_aidl_interface-rust", // Move to rlib once b/179041242 is fixed.
         "libandroid_logger",
         "libanyhow",
+        "libatrace_rust",
         "libbinder_rs",
         "libchrono",
         "libcmd",
@@ -64,4 +66,37 @@ rust_library {
 
     // Enable 'test' feature for more verbose logging and the logging trace provider.
     // features: ["test"],
+}
+
+rust_test {
+    name: "libprofcollectd_test",
+    crate_name: "profcollectd_tests",
+    test_suites: [
+        "general-tests",
+        "device-tests",
+    ],
+    srcs: ["lib.rs"],
+    rustlibs: [
+        "libandroid_logger",
+        "libanyhow",
+        "libatrace_rust",
+        "libbinder_rs",
+        "libchrono",
+        "libcmd",
+        "liblog_rust",
+        "libmacaddr",
+        "libnix",
+        "librand",
+        "librustutils",
+        "libserde",
+        "libserde_json",
+        "libuuid",
+        "libzip",
+        "profcollectd_aidl_interface-rust",
+    ],
+    rlibs: [
+        "libflags_rust",
+        "libsimpleperf_profcollect_rust",
+    ],
+    shared_libs: ["libsimpleperf_profcollect"],
 }

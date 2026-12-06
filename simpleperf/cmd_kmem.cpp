@@ -16,6 +16,8 @@
 
 #include "command.h"
 
+#include <print>
+#include <string>
 #include <unordered_map>
 
 #include <android-base/logging.h>
@@ -27,7 +29,7 @@
 #include "record_file.h"
 #include "sample_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 namespace {
@@ -80,7 +82,7 @@ static int CompareFragment(const SlabSample* sample1, const SlabSample* sample2)
 }
 
 static std::string DisplayFragment(const SlabSample* sample) {
-  return android::base::StringPrintf("%" PRIu64, sample->bytes_alloc - sample->bytes_req);
+  return std::to_string(sample->bytes_alloc - sample->bytes_req);
 }
 
 struct SlabSampleTree {
@@ -548,7 +550,7 @@ bool KmemCommand::ReadFeaturesFromRecordFile() {
   std::string arch = record_file_reader_->ReadFeatureString(PerfFileFormat::FEAT_ARCH);
   if (!arch.empty()) {
     record_file_arch_ = GetArchType(arch);
-    if (record_file_arch_ == ARCH_UNSUPPORTED) {
+    if (record_file_arch_ == ArchType::UNSUPPORTED) {
       return false;
     }
   }
@@ -647,7 +649,7 @@ bool KmemCommand::PrintReport() {
   }
   PrintReportContext(report_fp);
   if (use_slab_) {
-    fprintf(report_fp, "\n\n");
+    std::println(report_fp, "\n");
     PrintSlabReportContext(report_fp);
     slab_sample_tree_displayer_->DisplaySamples(report_fp, slab_sample_tree_.samples,
                                                 &slab_sample_tree_);
@@ -657,36 +659,35 @@ bool KmemCommand::PrintReport() {
 
 void KmemCommand::PrintReportContext(FILE* fp) {
   if (!record_cmdline_.empty()) {
-    fprintf(fp, "Cmdline: %s\n", record_cmdline_.c_str());
+    std::println(fp, "Cmdline: {}", record_cmdline_);
   }
-  fprintf(fp, "Arch: %s\n", GetArchString(record_file_arch_).c_str());
+  std::println(fp, "Arch: {}", GetArchString(record_file_arch_));
   for (const auto& attr : event_attrs_) {
-    fprintf(fp, "Event: %s (type %u, config %llu)\n", attr.name.c_str(), attr.attr.type,
-            attr.attr.config);
+    std::println(fp, "Event: {} (type {}, config {})", attr.name, attr.attr.type, attr.attr.config);
   }
 }
 
 void KmemCommand::PrintSlabReportContext(FILE* fp) {
-  fprintf(fp, "Slab allocation information:\n");
-  fprintf(fp, "Total requested bytes: %" PRIu64 "\n", slab_sample_tree_.total_requested_bytes);
-  fprintf(fp, "Total allocated bytes: %" PRIu64 "\n", slab_sample_tree_.total_allocated_bytes);
+  std::println(fp, "Slab allocation information:");
+  std::println(fp, "Total requested bytes: {}", slab_sample_tree_.total_requested_bytes);
+  std::println(fp, "Total allocated bytes: {}", slab_sample_tree_.total_allocated_bytes);
   uint64_t fragment =
       slab_sample_tree_.total_allocated_bytes - slab_sample_tree_.total_requested_bytes;
   double percentage = 0.0;
   if (slab_sample_tree_.total_allocated_bytes != 0) {
     percentage = 100.0 * fragment / slab_sample_tree_.total_allocated_bytes;
   }
-  fprintf(fp, "Total fragment: %" PRIu64 ", %f%%\n", fragment, percentage);
-  fprintf(fp, "Total allocations: %" PRIu64 "\n", slab_sample_tree_.nr_allocations);
-  fprintf(fp, "Total frees: %" PRIu64 "\n", slab_sample_tree_.nr_frees);
+  std::println(fp, "Total fragment: {}, {:.2f}%", fragment, percentage);
+  std::println(fp, "Total allocations: {}", slab_sample_tree_.nr_allocations);
+  std::println(fp, "Total frees: {}", slab_sample_tree_.nr_frees);
   percentage = 0.0;
   if (slab_sample_tree_.nr_allocations != 0) {
     percentage =
         100.0 * slab_sample_tree_.nr_cross_cpu_allocations / slab_sample_tree_.nr_allocations;
   }
-  fprintf(fp, "Total cross cpu allocation/free: %" PRIu64 ", %f%%\n",
-          slab_sample_tree_.nr_cross_cpu_allocations, percentage);
-  fprintf(fp, "\n");
+  std::println(fp, "Total cross cpu allocation/free: {}, {:.2f}%",
+               slab_sample_tree_.nr_cross_cpu_allocations, percentage);
+  std::println(fp, "");
 }
 
 }  // namespace

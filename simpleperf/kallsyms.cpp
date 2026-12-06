@@ -25,7 +25,8 @@
 
 #include "environment.h"
 #include "read_elf.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 
@@ -94,7 +95,7 @@ ScopedKptrUnrestrict::ScopedKptrUnrestrict() {
     return;
   }
 
-  if (GetAndroidVersion() >= 12 && IsRoot()) {
+  if (GetAndroidVersion() >= 12 && (IsRoot() || IsProfcollectd())) {
     // Enable kernel addresses by setting property.
     if (!android::base::SetProperty(kLowerPtrRestrictAndroidProp, "1")) {
       LOG(DEBUG) << "Unable to set " << kLowerPtrRestrictAndroidProp << " to 1.";

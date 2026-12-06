@@ -34,7 +34,8 @@
 #include "perf_event.h"
 #include "record.h"
 #include "system/extras/simpleperf/record_file.pb.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 
@@ -298,7 +299,7 @@ bool RecordFileWriter::ReadDataSection(const std::function<void(const Record*)>&
       return false;
     }
     RecordHeader header;
-    if (!header.Parse(record_buf.data())) {
+    if (!header.Parse(record_buf.data(), record_buf.data() + record_buf.size())) {
       return false;
     }
     if (record_buf.size() < header.size) {
@@ -348,18 +349,22 @@ bool RecordFileWriter::ReadFromDecompressor(Decompressor& decompressor,
   char* p = const_cast<char*>(output.data());
   size_t left_size = output.size();
   while (left_size >= sizeof(perf_event_header)) {
-    auto header = reinterpret_cast<const perf_event_header*>(p);
-    if (header->size > left_size) {
+    // We must use RecordHeader to parse custom simpleperf records which use
+    // 32-bit size fields, otherwise we will misalign our read pointer 'p'.
+    RecordHeader header;
+    if (!header.Parse(p, p + left_size)) {
+      return false;
+    }
+    if (header.size > left_size) {
       break;
     }
-    std::unique_ptr<Record> r =
-        ReadRecordFromBuffer(event_attr_, header->type, p, p + header->size);
+    std::unique_ptr<Record> r = ReadRecordFromBuffer(event_attr_, header.type, p, p + header.size);
     if (!r) {
       return false;
     }
     callback(r.get());
-    p += header->size;
-    left_size -= header->size;
+    p += header.size;
+    left_size -= header.size;
   }
   decompressor.ConsumeOutputData(output.size() - left_size);
   return true;

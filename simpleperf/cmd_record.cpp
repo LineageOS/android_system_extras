@@ -15,7 +15,6 @@
  */
 
 #include <fcntl.h>
-#include <inttypes.h>
 #include <libgen.h>
 #include <signal.h>
 #include <stdio.h>
@@ -27,6 +26,7 @@
 #include <chrono>
 #include <filesystem>
 #include <optional>
+#include <print>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -36,7 +36,6 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 
@@ -73,7 +72,13 @@
 #include "record_file.h"
 #include "thread_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/app_utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/math_utils.h"
+#include "utils/string_utils.h"
+#include "utils/system_utils.h"
+#include "utils/time_utils.h"
 #include "workload.h"
 
 namespace simpleperf {
@@ -327,8 +332,12 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 "--binary binary_name             Used with --decode-etm to only generate data for binaries\n"
 "                                 matching binary_name regex.\n"
 "--record-timestamp               Generate timestamp packets in ETM stream.\n"
+"--timestamp-interval <interval>  Set interval of timestamps in ETM stream.\n"
 "--record-cycles                  Generate cycle count packets in ETM stream.\n"
 "--cycle-threshold <threshold>    Set cycle count counter threshold for ETM cycle count packets.\n"
+"--use-ret-stack                  Enable return stack optimization in ETM stream. This reduces\n"
+"                                 the size of the generated trace, but is not compatible with\n"
+"                                 branch lists.\n"
 "--etm-flush-interval <interval>  Set the interval between ETM data flushes from the ETR buffer\n"
 "                                 to the perf event buffer (in milliseconds). Default is 100 ms.\n"
 "\n"
@@ -346,9 +355,13 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 "--tracepoint-events file_name   Read tracepoint events from [file_name] instead of tracefs.\n"
 #endif
 #if 0
-// Below options are only used internally and shouldn't be visible to the public.
+// Hidden options used internally for app recording:
 "--out-fd <fd>    Write perf.data to a file descriptor.\n"
 "--stop-signal-fd <fd>  Stop recording when fd is readable.\n"
+// Hidden options used by profcollectd:
+"--restricted-env  Run in a restricted environment (e.g. profcollectd on user build). Skip\n"
+"                  system-wide resource adjustments and certain privileged features.\n"
+"--record-app-uid  Record app UID to PID mapping.\n"
 #endif
             // clang-format on
             ),
@@ -374,6 +387,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
         callchain_joiner_min_matching_nodes_(1u),
         last_record_timestamp_(0u),
         record_filter_(thread_tree_),
+        restricted_env_(false),
         background_(false) {
     // If we run `adb shell simpleperf record xxx` and stop profiling by ctrl-c, adb closes
     // sockets connecting simpleperf. After that, simpleperf will receive SIGPIPE when writing
@@ -408,11 +422,13 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   bool DumpTracingData();
   bool DumpMaps();
   bool DumpAuxTraceInfo();
+  bool DumpTimeConv();
 
   // recording functions
   bool ProcessRecord(Record* record);
   bool ShouldOmitRecord(Record* record);
   bool DumpMapsForRecord(Record* record);
+  void CollectAppUidForProcess(pid_t pid);
   bool SaveRecordForPostUnwinding(Record* record);
   bool SaveRecordAfterUnwinding(Record* record);
   bool SaveRecordWithoutUnwinding(Record* record);
@@ -490,6 +506,7 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
   std::unordered_set<pid_t> dumped_processes_;
   bool exclude_perf_ = false;
   RecordFilter record_filter_;
+  bool restricted_env_;
 
   std::optional<MapRecordReader> map_record_reader_;
 
@@ -503,6 +520,8 @@ RECORD_FILTER_OPTION_HELP_MSG_FOR_RECORDING
 
   size_t compression_level_ = 0;
   bool background_;
+  bool record_app_uid_ = false;
+  std::unordered_map<pid_t, std::optional<uid_t>> app_uid_map_;
 };
 
 std::string RecordCommand::LongHelpString() const {
@@ -516,25 +535,20 @@ std::string RecordCommand::LongHelpString() const {
   }
   std::string buffer_size_str;
   if (process_buffer_size == system_wide_buffer_size) {
-    buffer_size_str = android::base::StringPrintf("%" PRIu64 "M", process_buffer_size);
+    buffer_size_str = android::base::StrCat(std::to_string(process_buffer_size), "M");
   } else {
-    buffer_size_str =
-        android::base::StringPrintf("%" PRIu64 "M for process recording and %" PRIu64
-                                    "M\n                                 for system wide recording",
-                                    process_buffer_size, system_wide_buffer_size);
+    buffer_size_str = android::base::StrCat(
+        std::to_string(process_buffer_size),
+        "M for process recording and ", std::to_string(system_wide_buffer_size),
+        "M\n                                 for system wide recording");
   }
-  return android::base::StringPrintf(long_help_string_.c_str(), buffer_size_str.c_str());
+  return std::vformat(long_help_string_, std::make_format_args(buffer_size_str));
 }
 
 void RecordCommand::Run(const std::vector<std::string>& args, int* exit_code) {
   *exit_code = 1;
   time_stat_.prepare_recording_time = GetSystemClock();
   ScopedCurrentArch scoped_arch(GetMachineArch());
-
-  if (!CheckPerfEventLimit()) {
-    return;
-  }
-  AllowMoreOpenedFiles();
 
   std::vector<std::string> workload_args;
   ProbeEvents probe_events(event_selection_set_);
@@ -544,8 +558,10 @@ void RecordCommand::Run(const std::vector<std::string>& args, int* exit_code) {
   if (background_ && ForkBackgroundProcess(exit_code)) {
     return;
   }
-  if (!AdjustPerfEventLimit()) {
-    return;
+  if (!restricted_env_) {
+    if (!AdjustPerfEventLimit()) {
+      return;
+    }
   }
   std::unique_ptr<ScopedTempFiles> scoped_temp_files =
       ScopedTempFiles::Create(android::base::Dirname(record_filename_));
@@ -598,7 +614,7 @@ bool RecordCommand::ForkBackgroundProcess(int* exit_code) {
   }
   if (pid != 0) {
     // In the parent process.
-    printf("%d\n", pid);
+    std::println("{}", pid);
     *exit_code = 0;
     return true;
   }
@@ -616,14 +632,16 @@ bool RecordCommand::ForkBackgroundProcess(int* exit_code) {
 }
 
 bool RecordCommand::PrepareRecording(Workload* workload) {
-  // 1. Prepare in other modules.
-  PrepareVdsoFile();
+  // 1. Dump VDSO to a temporary file for unwinding and symbolization.
+  if (!restricted_env_) {
+    PrepareVdsoFile();
+  }
 
   // 2. Add default event type.
   if (event_selection_set_.empty()) {
     std::string event_type = default_measured_event_type;
-    if (GetTargetArch() == ARCH_X86_32 || GetTargetArch() == ARCH_X86_64 ||
-        GetTargetArch() == ARCH_RISCV64) {
+    if (GetTargetArch() == ArchType::X86_32 || GetTargetArch() == ArchType::X86_64 ||
+        GetTargetArch() == ArchType::RISCV64) {
       // Emulators may not support hardware events. So switch to cpu-clock when cpu-cycles isn't
       // available.
       if (!IsHardwareEventSupported()) {
@@ -652,8 +670,8 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
     return false;
   }
   if (!add_counters_.empty()) {
-    if (child_inherit_) {
-      LOG(ERROR) << "--no-inherit is needed when using --add-counter.";
+    if (child_inherit_ && !IsSampleReadSupportedWithThreadInherit()) {
+      LOG(ERROR) << "--no-inherit is needed when using --add-counter on kernels <6.12.";
       return false;
     }
     if (!event_selection_set_.AddCounters(add_counters_)) {
@@ -693,13 +711,14 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
   } else {
     need_to_check_targets = true;
   }
-  if (delay_in_ms_ != 0 || event_selection_set_.HasAuxTraceEtm()) {
+  if (delay_in_ms_ != 0 ||
+      (event_selection_set_.HasAuxTrace() && !event_selection_set_.IsEnabledOnExec())) {
     event_selection_set_.SetEnableCondition(false, false);
   }
 
   // Profiling JITed/interpreted Java code is supported starting from Android P.
   // Also support profiling art interpreter on host.
-  if (GetAndroidVersion() >= kAndroidVersionP || GetAndroidVersion() == 0) {
+  if (!restricted_env_ && (GetAndroidVersion() >= kAndroidVersionP || GetAndroidVersion() == 0)) {
     // JIT symfiles are stored in temporary files, and are deleted after recording. But if
     // `-g --no-unwind` option is used, we want to keep symfiles to support unwinding in
     // the debug-unwind cmd.
@@ -816,10 +835,10 @@ bool RecordCommand::PrepareRecording(Workload* workload) {
       }
     }
   }
-  if (event_selection_set_.HasAuxTraceEtm()) {
-    // ETM events can only be enabled successfully after MmapEventFiles().
+  if (event_selection_set_.HasAuxTrace()) {
+    // Events with aux trace can only be enabled successfully after MmapEventFiles().
     if (delay_in_ms_ == 0 && !event_selection_set_.IsEnabledOnExec()) {
-      if (!event_selection_set_.EnableETMEvents()) {
+      if (!event_selection_set_.SetEnableEvents(true)) {
         return false;
       }
     }
@@ -848,17 +867,16 @@ bool RecordCommand::DoRecording(Workload* workload) {
     start_profiling_fd_.reset();
   }
   if (stdio_controls_profiling_) {
-    printf("started\n");
-    fflush(stdout);
+    std::println("started");
+    std::fflush(stdout);
   }
   if (!event_selection_set_.GetIOEventLoop()->RunLoop()) {
     return false;
   }
   time_stat_.stop_recording_time = GetSystemClock();
-  if (!event_selection_set_.SyncKernelBuffer()) {
+  if (!event_selection_set_.StopKernelBufferUpdate()) {
     return false;
   }
-  event_selection_set_.CloseEventFiles();
   time_stat_.finish_recording_time = GetSystemClock();
   uint64_t recording_time = time_stat_.finish_recording_time - time_stat_.start_recording_time;
   LOG(INFO) << "Recorded for " << recording_time / 1e9 << " seconds. Start post processing.";
@@ -896,6 +914,7 @@ bool RecordCommand::PostProcessRecording(const std::vector<std::string>& args) {
   if (!event_selection_set_.FinishReadMmapEventData()) {
     return false;
   }
+  event_selection_set_.CloseEventFiles();
 
   // 2. Post unwind dwarf callchain.
   if (unwind_dwarf_callchain_ && post_unwind_) {
@@ -942,8 +961,9 @@ bool RecordCommand::PostProcessRecording(const std::vector<std::string>& args) {
       LOG(INFO) << "Aux data lost in user space: " << ReadableCount(record_stat.lost_aux_data_size)
                 << ", consider increasing userspace buffer size(--user-buffer-size).";
     }
-    report_compression_stat();
-  } else {
+    if (!event_selection_set_.HasSampleEvent()) report_compression_stat();
+  }
+  if (event_selection_set_.HasSampleEvent()) {
     // Here we report all lost records as samples. This isn't accurate. Because records like
     // MmapRecords are not samples. But It's easier for users to understand.
     size_t userspace_lost_samples =
@@ -1023,7 +1043,6 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
                                  ProbeEvents& probe_events) {
   OptionValueMap options;
   std::vector<std::pair<OptionName, OptionValue>> ordered_options;
-  bool spe_event_present = false;
 
   if (!PreprocessOptions(args, GetRecordCmdOptionFormats(), &options, &ordered_options,
                          non_option_args)) {
@@ -1112,24 +1131,39 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     etm_flush_interval_ = std::chrono::milliseconds(interval);
   }
 
+  std::optional<ETMRecordingOptions> etm_options;
+  auto get_etm_options = [&]() -> ETMRecordingOptions& {
+    if (!etm_options.has_value()) {
+      etm_options.emplace();
+    }
+    return etm_options.value();
+  };
+
   if (options.PullBoolValue("--record-timestamp")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetRecordTimestamp(true);
+    get_etm_options().record_timestamp = true;
   }
 
   if (options.PullBoolValue("--record-cycles")) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetRecordCycles(true);
+    get_etm_options().record_cycles = true;
+  }
+
+  if (options.PullBoolValue("--use-ret-stack")) {
+    get_etm_options().use_retstack = true;
   }
 
   if (!options.PullUintValue("--delay", &delay_in_ms_)) {
     return false;
   }
 
-  size_t cyc_threshold;
-  if (options.PullUintValue("--cycle-threshold", &cyc_threshold)) {
-    ETMRecorder& recorder = ETMRecorder::GetInstance();
-    recorder.SetCycleThreshold(cyc_threshold);
+  if (auto value = options.PullValue("--cycle-threshold"); value) {
+    get_etm_options().cycle_threshold = value->uint_value;
+  }
+  if (auto value = options.PullValue("--timestamp-interval"); value && value->uint_value < 16) {
+    get_etm_options().timestamp_interval = value->uint_value;
+  }
+
+  if (etm_options.has_value()) {
+    event_selection_set_.SetEtmOptions(etm_options.value());
   }
 
   if (!options.PullDoubleValue("--duration", &duration_in_sec_, 1e-9)) {
@@ -1146,6 +1180,13 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   }
 
   in_app_context_ = options.PullBoolValue("--in-app");
+  restricted_env_ = options.PullBoolValue("--restricted-env");
+  if (!restricted_env_) {
+    if (!CheckPerfEventLimit()) {
+      return false;
+    }
+    AllowMoreOpenedFiles();
+  }
 
   for (const OptionValue& value : options.PullValues("-j")) {
     std::vector<std::string> branch_sampling_types = android::base::Split(value.str_value, ",");
@@ -1230,6 +1271,8 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   if (options.PullValue("--post-unwind=no")) {
     post_unwind_ = false;
   }
+
+  record_app_uid_ = options.PullBoolValue("--record-app-uid");
 
   if (auto value = options.PullValue("--user-buffer-size"); value) {
     uint64_t v = value->uint_value;
@@ -1362,17 +1405,6 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
         if (!probe_events.CreateProbeEventIfNotExist(event_type)) {
           return false;
         }
-#if defined(__aarch64__)
-        if (IsSpeEventName(event_type)) {
-          if (spe_event_present) {
-            LOG(ERROR) << "Only one SPE device can be used for record command!";
-            return false;
-          }
-          spe_event_present = true;
-          SPERecorder& recorder = SPERecorder::GetInstance();
-          event_type = recorder.ParseSpeTypes(event_type);
-        }
-#endif
         if (!event_selection_set_.AddEventType(event_type, check_event_type)) {
           return false;
         }
@@ -1414,7 +1446,7 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
   }
 
   if (fp_callchain_sampling_) {
-    if (GetTargetArch() == ARCH_ARM) {
+    if (GetTargetArch() == ArchType::ARM) {
       LOG(WARNING) << "`--callgraph fp` option doesn't work well on arm architecture, "
                    << "consider using `-g` option or profiling on aarch64 architecture.";
     }
@@ -1426,8 +1458,8 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     return false;
   }
 
-  if (system_wide_collection_ && !IsRoot()) {
-    LOG(ERROR) << "System wide profiling needs root privilege.";
+  if (system_wide_collection_ && !HasSystemWideRecordingAbility()) {
+    LOG(ERROR) << "System wide profiling needs CAP_PERFMON/CAP_SYS_ADMIN capability.";
     return false;
   }
 
@@ -1437,7 +1469,16 @@ bool RecordCommand::ParseOptions(const std::vector<std::string>& args,
     can_dump_kernel_symbols_ = false;
   }
   if (clockid_.empty()) {
-    clockid_ = IsSettingClockIdSupported() ? "monotonic" : "perf";
+    clockid_ =
+        IsSettingClockIdSupported() && !event_selection_set_.HasAuxTrace() ? "monotonic" : "perf";
+  } else if (event_selection_set_.HasAuxTrace() && clockid_ != "perf") {
+    for (auto event : event_selection_set_.GetEvents()) {
+      if (event->IsEtmEvent() || event->IsSpeEvent()) {
+        LOG(WARNING) << "Using event " << event->name << " with --clockid " << clockid_
+                     << " will make timestamp conversions fail.";
+        break;
+      }
+    }
   }
   return true;
 }
@@ -1552,8 +1593,8 @@ bool RecordCommand::CreateAndInitRecordFile() {
   map_record_reader_.emplace(dumping_attr_id_.attr, dumping_attr_id_.ids[0],
                              event_selection_set_.RecordNotExecutableMaps());
   map_record_reader_->SetCallback([this](Record* r) { return ProcessRecord(r); });
-
-  return DumpKernelSymbol() && DumpTracingData() && DumpMaps() && DumpAuxTraceInfo();
+  return DumpKernelSymbol() && DumpTracingData() && DumpMaps() && DumpTimeConv() &&
+         DumpAuxTraceInfo();
 }
 
 std::unique_ptr<RecordFileWriter> RecordCommand::CreateRecordFile(const std::string& filename,
@@ -1629,6 +1670,9 @@ bool RecordCommand::DumpMaps() {
 
   // Dump each process.
   for (const auto& [pid, tids] : process_map) {
+    if (record_app_uid_) {
+      CollectAppUidForProcess(pid);
+    }
     if (!map_record_reader_->ReadProcessMaps(pid, tids, 0)) {
       return false;
     }
@@ -1680,12 +1724,25 @@ bool RecordCommand::ProcessRecord(Record* record) {
 }
 
 bool RecordCommand::DumpAuxTraceInfo() {
-  if (event_selection_set_.HasAuxTraceEtm()) {
-    AuxTraceInfoRecord auxtrace_info = ETMRecorder::GetInstance().CreateAuxTraceInfoRecord();
-    return ProcessRecord(&auxtrace_info);
-  } else if (event_selection_set_.HasAuxTraceSpe()) {
-    AuxTraceInfoRecord auxtrace_info = SPERecorder::GetInstance().CreateAuxTraceInfoRecord();
-    return ProcessRecord(&auxtrace_info);
+  if (!event_selection_set_.HasAuxTrace()) {
+    return true;
+  }
+  for (const auto& event_type : event_selection_set_.GetEvents()) {
+    if (event_type->IsEtmEvent()) {
+      AuxTraceInfoRecord r = ETMRecorder::GetInstance().CreateAuxTraceInfoRecord(*event_type);
+      return ProcessRecord(&r);
+    }
+    if (event_type->IsSpeEvent()) {
+      AuxTraceInfoRecord r = SPERecorder::GetInstance().CreateAuxTraceInfoRecord(*event_type);
+      return ProcessRecord(&r);
+    }
+  }
+  return true;
+}
+
+bool RecordCommand::DumpTimeConv() {
+  if (auto time_conv = event_selection_set_.CreateTimeConvRecord()) {
+    return ProcessRecord(&*time_conv);
   }
   return true;
 }
@@ -1730,9 +1787,24 @@ bool RecordCommand::ShouldOmitRecord(Record* record) {
   return false;
 }
 
+void RecordCommand::CollectAppUidForProcess([[maybe_unused]] pid_t pid) {
+#if defined(__ANDROID__)
+  if (!app_uid_map_.contains(pid)) {
+    std::optional<uid_t> app_uid;
+    if (auto opt_uid = GetUidForProcess(pid); opt_uid.has_value() && IsAppUid(opt_uid.value())) {
+      app_uid = opt_uid.value();
+    }
+    app_uid_map_[pid] = app_uid;
+  }
+#endif
+}
+
 bool RecordCommand::DumpMapsForRecord(Record* record) {
   auto dump_maps_for_process = [&](pid_t pid) {
     if (dumped_processes_.find(pid) == dumped_processes_.end()) {
+      if (record_app_uid_) {
+        CollectAppUidForProcess(pid);
+      }
       // Dump map info and all thread names for that process.
       if (!map_record_reader_->ReadProcessMaps(pid, last_record_timestamp_)) {
         return false;
@@ -1858,8 +1930,8 @@ bool RecordCommand::ProcessControlCmd(IOEventLoop* loop) {
   } else {
     LOG(ERROR) << "unknown control cmd: " << cmd;
   }
-  printf("%s\n", result ? "ok" : "error");
-  fflush(stdout);
+  std::println("{}", result ? "ok" : "error");
+  std::fflush(stdout);
   return result;
 }
 
@@ -2078,7 +2150,7 @@ static void LoadSymbolMapFile(int pid, const std::string& package, ThreadTree* t
   // On Android, use /tmp/perf-<pid>.map and /data/local/tmp/perf-<pid>.map, which works for
   // standalone programs, and /data/data/<package>/perf-<pid>.map, which works for apps.
   std::vector<Symbol> symbols;
-  std::string filename = android::base::StringPrintf("perf-%d.map", pid);
+  std::string filename = android::base::StrCat("perf-", std::to_string(pid), ".map");
   if (package.empty()) {
     symbols = ReadSymbolMapFromFile("/tmp/" + filename);
     if (symbols.empty()) {
@@ -2111,7 +2183,7 @@ bool RecordCommand::DumpAdditionalFeatures(const std::vector<std::string>& args)
     if (r->type() == PERF_RECORD_SAMPLE) {
       auto sample = reinterpret_cast<const SampleRecord*>(r);
       // Symbol map files are available after recording. Load one for the process.
-      if (loaded_symbol_maps.insert(sample->tid_data.pid).second) {
+      if (!restricted_env_ && loaded_symbol_maps.insert(sample->tid_data.pid).second) {
         LoadSymbolMapFile(sample->tid_data.pid, app_package_name_, &thread_tree_);
       }
       if (failed_unwinding_sample) {
@@ -2249,7 +2321,8 @@ bool RecordCommand::DumpFileFeature() {
   // To parse ETM/SPE data for kernel modules, we need to dump memory address for kernel modules.
   if (event_selection_set_.HasAuxTrace() && !event_selection_set_.ExcludeKernel()) {
     for (Dso* dso : dso_v) {
-      if (dso->type() == DSO_KERNEL_MODULE) {
+      // Some dsos might already have a dump id from samples.
+      if (dso->type() == DSO_KERNEL_MODULE && !dso->HasDumpId()) {
         dso->CreateDumpId();
       }
     }
@@ -2266,10 +2339,10 @@ bool RecordCommand::DumpMetaInfoFeature(bool kernel_symbols_available) {
   // understanding of event types, even if they are on another machine.
   info_map["event_type_info"] = ScopedEventTypes::BuildString(event_selection_set_.GetEvents());
 #if defined(__ANDROID__)
-  info_map["product_props"] = android::base::StringPrintf(
-      "%s:%s:%s", android::base::GetProperty("ro.product.manufacturer", "").c_str(),
-      android::base::GetProperty("ro.product.model", "").c_str(),
-      android::base::GetProperty("ro.product.name", "").c_str());
+  info_map["product_props"] = android::base::StrCat(
+      android::base::GetProperty("ro.product.manufacturer", ""), ":",
+      android::base::GetProperty("ro.product.model", ""), ":",
+      android::base::GetProperty("ro.product.name", ""));
   info_map["android_version"] = android::base::GetProperty("ro.build.version.release", "");
   info_map["android_sdk_version"] = android::base::GetProperty("ro.build.version.sdk", "");
   info_map["android_build_type"] = android::base::GetProperty("ro.build.type", "");
@@ -2296,13 +2369,32 @@ bool RecordCommand::DumpMetaInfoFeature(bool kernel_symbols_available) {
     OfflineUnwinder::CollectMetaInfo(&info_map);
   }
   auto record_stat = event_selection_set_.GetRecordStat();
-  info_map["record_stat"] = android::base::StringPrintf(
-      "sample_record_count=%" PRIu64
-      ",kernelspace_lost_records=%zu,userspace_lost_samples=%zu,"
-      "userspace_lost_non_samples=%zu,userspace_truncated_stack_samples=%zu",
-      sample_record_count_, record_stat.kernelspace_lost_records,
-      record_stat.userspace_lost_samples, record_stat.userspace_lost_non_samples,
-      record_stat.userspace_truncated_stack_samples);
+  info_map["record_stat"] = android::base::StrCat(
+      "sample_record_count=", std::to_string(sample_record_count_),
+      ",kernelspace_lost_records=", std::to_string(record_stat.kernelspace_lost_records),
+      ",userspace_lost_samples=", std::to_string(record_stat.userspace_lost_samples),
+      ",userspace_lost_non_samples=", std::to_string(record_stat.userspace_lost_non_samples),
+      ",userspace_truncated_stack_samples=",
+      std::to_string(record_stat.userspace_truncated_stack_samples));
+
+  if (record_app_uid_) {
+    std::map<uid_t, std::set<pid_t>> uid_to_pids;
+    for (const auto& [pid, opt_uid] : app_uid_map_) {
+      if (opt_uid.has_value()) {
+        uid_to_pids[opt_uid.value()].insert(pid);
+      }
+    }
+    std::string res;
+    for (const auto& [uid, pids] : uid_to_pids) {
+      if (!res.empty()) {
+        res.push_back(';');
+      }
+      res += std::to_string(uid) + ":" + ToPidString(pids);
+    }
+    if (!res.empty()) {
+      info_map["app_uid_map"] = res;
+    }
+  }
 
   return record_file_writer_->WriteMetaInfoFeature(info_map);
 }
@@ -2365,7 +2457,7 @@ void RecordCommand::CollectHitFileInfo(const SampleRecord& r, std::unordered_set
 bool RecordCommand::DumpETMBranchListFeature() {
   ETMBinaryMap binary_map = etm_branch_list_generator_->GetETMBinaryMap();
   std::string s;
-  if (!ETMBinaryMapToString(binary_map, s)) {
+  if (!ETMBinaryMapToString(std::move(binary_map), s, AddrType::FILE_OFFSET)) {
     return false;
   }
   return record_file_writer_->WriteFeature(PerfFileFormat::FEAT_ETM_BRANCH_LIST, s.data(),

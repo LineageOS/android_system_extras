@@ -12,6 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# modprobe modules that have been enabled via kcmdlinectrl
+service kcmdlinemodprobe /system/bin/kcmdlinemodprobe
+    user root
+    group root
+    oneshot
+    disabled
+
 on early-init
-  exec -- /system/bin/kcmdlinemodprobe
+    start kcmdlinemodprobe
+
+on post-early-init
+    wait_for_prop init.svc.kcmdlinemodprobe "stopped"

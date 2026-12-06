@@ -25,7 +25,7 @@
 #include "get_test_data.h"
 #include "read_apk.h"
 #include "test_util.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
 
 #define ELF_NOTE_GNU "GNU"
 #define NT_GNU_BUILD_ID 3

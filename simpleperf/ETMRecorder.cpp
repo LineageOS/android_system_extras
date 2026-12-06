@@ -19,10 +19,11 @@
 #include <stdio.h>
 #include <sys/sysinfo.h>
 
+#include <format>
 #include <limits>
 #include <memory>
-#include <ranges>
 #include <string>
+#include <string_view>
 
 #include <android-base/expected.h>
 #include <android-base/file.h>
@@ -33,14 +34,12 @@
 
 #include "ETMConstants.h"
 #include "environment.h"
-#include "utils.h"
+#include "event_type.h"
 
 namespace simpleperf {
 
 using android::base::expected;
 using android::base::unexpected;
-
-static const std::string ETM_DIR = "/sys/bus/event_source/devices/cs_etm/";
 
 // from coresight_get_trace_id(int cpu) in include/linux/coresight-pmu.h
 static int GetTraceId(int cpu) {
@@ -48,15 +47,14 @@ static int GetTraceId(int cpu) {
 }
 
 template <typename T>
-static bool ReadValueInEtmDir(const std::string& file, T* value, bool report_error = true,
-                              const std::string& prefix = "") {
+static bool ReadFileValue(const std::filesystem::path& file_path, T* value,
+                          bool report_error = true, std::string_view prefix = "") {
   std::string s;
   uint64_t v;
-  if (!android::base::ReadFileToString(ETM_DIR + file, &s) ||
-      !android::base::StartsWith(s, prefix) ||
+  if (!android::base::ReadFileToString(file_path, &s) || !s.starts_with(prefix) ||
       !android::base::ParseUint(&android::base::Trim(s)[prefix.size()], &v)) {
     if (report_error) {
-      LOG(ERROR) << "failed to read " << ETM_DIR << file;
+      LOG(ERROR) << "failed to read " << file_path;
     }
     return false;
   }
@@ -84,45 +82,39 @@ bool ETMPerCpu::IsCycAccSupported() const {
   return GetBits(trcidr0, 7, 7);
 }
 
+bool ETMPerCpu::IsRetStackSupported() const {
+  return GetBits(trcidr0, 9, 9);
+}
+
 bool ETMPerCpu::IsEnabled() const {
   return GetBits(trcauthstatus, 0, 3) == 0xc;
 }
+
+ETMRecorder::ETMRecorder(const std::filesystem::path& sysfs_path) : sysfs_path_(sysfs_path) {}
 
 ETMRecorder& ETMRecorder::GetInstance() {
   static ETMRecorder etm;
   return etm;
 }
 
-int ETMRecorder::GetEtmEventType() {
-  if (event_type_ == 0) {
-    if (!IsDir(ETM_DIR) || !ReadValueInEtmDir("type", &event_type_, false)) {
-      event_type_ = -1;
-    }
-  }
-  return event_type_;
-}
-
-void ETMRecorder::BuildEventTypes(std::set<EventType>& event_types) {
-  int etm_event_type = GetEtmEventType();
-  if (etm_event_type == -1) {
-    return;
-  }
-  event_types.emplace("cs-etm", etm_event_type, 0, 0, 0, "Coresight ETM instruction tracing",
-                      "arm");
-  if (CheckSinkSupport() && !etr_sink_configs_.empty()) {
-    for (const auto& sink_name : std::views::keys(etr_sink_configs_)) {
-      event_types.emplace("cs-etm/@" + sink_name + "/", etm_event_type, 0, 0, 0,
-                          "Coresight ETM instruction tracing (via " + sink_name + ")", "arm");
-    }
-  }
+std::unique_ptr<ETMRecorder> ETMRecorder::CreateInstanceForTesting(
+    const std::filesystem::path& sysfs_path) {
+  return std::unique_ptr<ETMRecorder>(new ETMRecorder(sysfs_path));
 }
 
 bool ETMRecorder::IsETMDriverAvailable() {
-  return IsDir(ETM_DIR);
+  std::error_code ec;
+  return std::filesystem::is_directory(sysfs_path_, ec);
 }
 
 expected<bool, std::string> ETMRecorder::CheckEtmSupport(bool need_etr) {
-  if (GetEtmEventType() == -1) {
+  if (etm_supported_) {
+    if (need_etr && etr_sink_configs_.empty()) {
+      return unexpected("can't find etr device, which moves etm data to memory");
+    }
+    return true;
+  }
+  if (!IsETMDriverAvailable() || !ReadFileValue(sysfs_path_ / "type", &event_type_, false)) {
     return unexpected("etm event type isn't supported on device");
   }
   if (!ReadEtmInfo()) {
@@ -163,12 +155,16 @@ expected<bool, std::string> ETMRecorder::CheckEtmSupport(bool need_etr) {
 }
 
 bool ETMRecorder::ReadEtmInfo() {
+  etm_info_.clear();
   int contextid_value;
-  use_contextid2_ = ReadValueInEtmDir("/format/contextid", &contextid_value, false, "config:") &&
-                    contextid_value == ETM_OPT_CTXTID2;
+  use_contextid2_ =
+      ReadFileValue(sysfs_path_ / "format/contextid", &contextid_value, false, "config:") &&
+      contextid_value == ETM_OPT_CTXTID2;
 
   std::vector<int> online_cpus = GetOnlineCpus();
-  for (const auto& name : GetEntriesInDir(ETM_DIR)) {
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(sysfs_path_, ec)) {
+    std::string name = entry.path().filename().string();
     int cpu;
     if (sscanf(name.c_str(), "cpu%d", &cpu) == 1) {
       // We can't read ETM registers for offline cpus. So skip them.
@@ -176,145 +172,190 @@ bool ETMRecorder::ReadEtmInfo() {
         continue;
       }
       ETMPerCpu& cpu_info = etm_info_[cpu];
-      bool success = ReadValueInEtmDir(name + "/trcidr/trcidr0", &cpu_info.trcidr0) &&
-                     ReadValueInEtmDir(name + "/trcidr/trcidr1", &cpu_info.trcidr1) &&
-                     ReadValueInEtmDir(name + "/trcidr/trcidr2", &cpu_info.trcidr2) &&
-                     ReadValueInEtmDir(name + "/trcidr/trcidr4", &cpu_info.trcidr4) &&
-                     ReadValueInEtmDir(name + "/trcidr/trcidr8", &cpu_info.trcidr8) &&
-                     ReadValueInEtmDir(name + "/mgmt/trcauthstatus", &cpu_info.trcauthstatus);
+      bool success = ReadFileValue(entry.path() / "trcidr/trcidr0", &cpu_info.trcidr0) &&
+                     ReadFileValue(entry.path() / "trcidr/trcidr1", &cpu_info.trcidr1) &&
+                     ReadFileValue(entry.path() / "trcidr/trcidr2", &cpu_info.trcidr2) &&
+                     ReadFileValue(entry.path() / "trcidr/trcidr4", &cpu_info.trcidr4) &&
+                     ReadFileValue(entry.path() / "trcidr/trcidr8", &cpu_info.trcidr8) &&
+                     ReadFileValue(entry.path() / "mgmt/trcauthstatus", &cpu_info.trcauthstatus);
 
-      if (!ReadValueInEtmDir(name + "/mgmt/trcdevarch", &cpu_info.trcdevarch, false)) {
+      if (!ReadFileValue(entry.path() / "mgmt/trcdevarch", &cpu_info.trcdevarch, false)) {
         cpu_info.trcdevarch = 0;
+      }
+      if (!ReadFileValue(entry.path() / "ts_source", &cpu_info.ts_source, false)) {
+        cpu_info.ts_source = -1;
       }
       if (!success) {
         return false;
       }
     }
   }
-  return (etm_info_.size() == online_cpus.size());
+  return !ec && etm_info_.size() == online_cpus.size();
 }
 
 bool ETMRecorder::CheckSinkSupport() {
-  has_trbe_sink = false;
   trbe_supported_cpus_.clear();
   etr_sink_configs_.clear();
-  for (const auto& name : GetEntriesInDir(ETM_DIR + "sinks")) {
-    if (name.find("etr") != -1) {
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(sysfs_path_ / "sinks", ec)) {
+    std::string name = entry.path().filename().string();
+    if (name.find("etr") != std::string::npos) {
       uint32_t etr_sink_config = 0;
-      if (ReadValueInEtmDir("sinks/" + name, &etr_sink_config)) {
+      if (ReadFileValue(entry.path(), &etr_sink_config)) {
         etr_sink_configs_[name] = etr_sink_config;
       }
-    } else if (name.find("trbe") != -1) {
+    } else if (name.find("trbe") != std::string::npos) {
       int cpu;
       if (android::base::ParseInt(&name[4], &cpu)) {
         trbe_supported_cpus_.insert(cpu);
-        has_trbe_sink = true;
       }
     }
   }
-  return has_trbe_sink || !etr_sink_configs_.empty();
+  return !trbe_supported_cpus_.empty() || !etr_sink_configs_.empty();
 }
 
-static std::string ExtractETRName(const std::string& event_name) {
-  // Parse "tmc_etr0" from "cs-etm/@tmc_etr0/".
-  auto start = event_name.find("/@");
-  if (start != std::string::npos) {
-    start += 2;
-    auto end = event_name.find("/", start);
-    if (end != std::string::npos) {
-      return event_name.substr(start, end - start);
+static void ParseEtmEventName(std::string_view name_without_mod,
+                              std::map<std::string, std::string>& config_map,
+                              std::string& etr_name) {
+  config_map.clear();
+  etr_name.clear();
+
+  // Parse options inside cs-etm/<options>/ (e.g. cs-etm/timestamp=2,cycacc=1/).
+  auto first_slash = name_without_mod.find('/');
+  if (first_slash != std::string_view::npos) {
+    std::string_view rest = name_without_mod.substr(first_slash + 1);
+    if (!rest.empty() && rest.back() == '/') {
+      rest.remove_suffix(1);
+    }
+    for (auto token : android::base::Split(std::string(rest), ",")) {
+      token = android::base::Trim(token);
+      if (token.empty()) {
+        continue;
+      }
+      if (token.starts_with("@")) {
+        etr_name = token.substr(1);
+        continue;
+      }
+      size_t eq = token.find('=');
+      if (eq != std::string_view::npos) {
+        std::string key = android::base::Trim(token.substr(0, eq));
+        std::string val = android::base::Trim(token.substr(eq + 1));
+        config_map[key] = val;
+      } else {
+        config_map[std::string(token)] = "1";
+      }
     }
   }
-  return "";
 }
 
-bool ETMRecorder::SetEtmPerfEventAttr(const EventType& event_type, perf_event_attr& attr) {
-  CHECK(etm_supported_);
-  BuildEtmConfig();
-  attr.config = etm_event_config_;
-  std::string etr_name = ExtractETRName(event_type.name);
-  if (!etr_name.empty()) {
-    // User explicitly chooses an ETR.
-    auto it = etr_sink_configs_.find(etr_name);
-    if (it == etr_sink_configs_.end()) {
-      LOG(ERROR) << "Unable to find etr sink for " << event_type.name;
-      return false;
-    }
-    attr.config2 = it->second;
-  } else {
-    // User doesn't explicitly choose an ETR.
-    if (has_trbe_sink) {
-      // Prefer using TRBE if it is available.
-      attr.config2 = 0;
-    } else {
-      // Use the first ETR sink.
-      CHECK(!etr_sink_configs_.empty());
-      attr.config2 = etr_sink_configs_.begin()->second;
-    }
+std::optional<std::string> ETMRecorder::GetEtmEventNameWithConfigs(
+    std::string_view event_type_name, const ETMRecordingOptions& options) {
+  bool need_etr = event_type_name.find("etr") != std::string::npos;
+  if (auto result = CheckEtmSupport(need_etr); !result.has_value()) {
+    LOG(ERROR) << result.error();
+    return std::nullopt;
   }
-  attr.config3 = cc_threshold_config_;
-  return true;
-}
 
-void ETMRecorder::BuildEtmConfig() {
-  if (etm_event_config_ == 0) {
+  auto [name_without_mod, modifier] = ExtractModifier(event_type_name);
+
+  std::map<std::string, std::string> config_map;
+  std::string etr_name;
+  ParseEtmEventName(name_without_mod, config_map, etr_name);
+
+  // Add configs from command-line options if not already specified.
+  if (!config_map.contains("contextid") && !config_map.contains("contextid2")) {
     if (use_contextid2_) {
-      etm_event_config_ |= 1ULL << ETM_OPT_CTXTID2;
-      etm_config_reg_ |= 1U << ETM4_CFG_BIT_VMID;
-      etm_config_reg_ |= 1U << ETM4_CFG_BIT_VMID_OPT;
+      config_map["contextid2"] = "1";
     } else {
-      etm_event_config_ |= 1ULL << ETM_OPT_CTXTID;
-      etm_config_reg_ |= 1U << ETM4_CFG_BIT_CTXTID;
+      config_map["contextid"] = "1";
     }
+  }
 
-    if (record_timestamp_) {
-      bool ts_supported = true;
-      for (auto& p : etm_info_) {
-        ts_supported &= p.second.IsTimestampSupported();
-      }
-      if (ts_supported) {
-        etm_event_config_ |= 1ULL << ETM_OPT_TS;
-        etm_config_reg_ |= 1U << ETM4_CFG_BIT_TS;
-      }
+  if (options.record_timestamp && !config_map.contains("timestamp")) {
+    if (CheckAllCpus(&ETMPerCpu::IsTimestampSupported)) {
+      config_map["timestamp"] = std::to_string(options.timestamp_interval);
     }
+  }
 
-    if (record_cycles_) {
-      bool cycles_supported = true;
-      for (auto& p : etm_info_) {
-        cycles_supported &= p.second.IsCycAccSupported();
+  if (options.record_cycles) {
+    if (CheckAllCpus(&ETMPerCpu::IsCycAccSupported)) {
+      if (!config_map.contains("cycacc")) {
+        config_map["cycacc"] = "1";
       }
-      if (cycles_supported) {
-        etm_event_config_ |= 1ULL << ETM_OPT_CYCACC;
-        etm_config_reg_ |= 1U << ETM4_CFG_BIT_CCI;
-
-        if (cycle_threshold_) {
-          cc_threshold_config_ |= cycle_threshold_;
-        }
+      if (options.cycle_threshold && !config_map.contains("cc_threshold")) {
+        config_map["cc_threshold"] = std::to_string(options.cycle_threshold);
       }
     }
   }
+
+  if (options.use_retstack && !config_map.contains("retstack")) {
+    if (CheckAllCpus(&ETMPerCpu::IsRetStackSupported)) {
+      config_map["retstack"] = "1";
+    } else {
+      LOG(WARNING) << "return stack optimization won't be enabled due to unsupported core";
+    }
+  }
+
+  if (!etr_name.empty() && !config_map.contains("sinkid")) {
+    auto it = etr_sink_configs_.find(etr_name);
+    if (it != etr_sink_configs_.end()) {
+      config_map["sinkid"] = std::format("0x{:x}", it->second);
+    } else {
+      LOG(ERROR) << "Unable to find etr sink for " << event_type_name;
+      return std::nullopt;
+    }
+  }
+
+  std::vector<std::string> formatted_configs;
+  for (const auto& [key, val] : config_map) {
+    formatted_configs.push_back(key + "=" + val);
+  }
+
+  std::string result = "cs-etm/" + android::base::Join(formatted_configs, ",") + "/";
+  if (!modifier.empty()) {
+    result += std::string(modifier);
+  }
+  return result;
 }
 
-AuxTraceInfoRecord ETMRecorder::CreateAuxTraceInfoRecord() {
-  AuxTraceInfoRecord::DataType data;
-  memset(&data, 0, sizeof(data));
-  data.aux_type = AuxTraceInfoRecord::AUX_TYPE_ETM;
-  data.version = 1;
-  data.nr_cpu = etm_info_.size();
-  data.pmu_type = GetEtmEventType();
-  std::vector<AuxTraceInfoRecord::ETEInfo> ete(etm_info_.size());
+AuxTraceInfoRecord ETMRecorder::CreateAuxTraceInfoRecord(const EventType& event_type) {
+  uint32_t trcconfigr = 0;
+  std::string_view name = event_type.name;
+  if (name.contains("contextid2")) {
+    trcconfigr |= (1U << ETM4_CFG_BIT_VMID) | (1U << ETM4_CFG_BIT_VMID_OPT);
+  } else if (name.contains("contextid")) {
+    trcconfigr |= 1U << ETM4_CFG_BIT_CTXTID;
+  }
+  if (name.contains("timestamp")) {
+    trcconfigr |= 1U << ETM4_CFG_BIT_TS;
+  }
+  if (name.contains("cycacc")) {
+    trcconfigr |= 1U << ETM4_CFG_BIT_CYCACC;
+  }
+  if (name.contains("retstack")) {
+    trcconfigr |= 1U << ETM4_CFG_BIT_RETSTK;
+  }
+
+  AuxTraceInfoRecord::DataType data = {
+      .aux_type = AuxTraceInfoRecord::AUX_TYPE_ETM,
+      .version = 1,
+      .nr_cpu = static_cast<uint32_t>(etm_info_.size()),
+      .pmu_type = event_type.type,
+  };
+
+  std::vector<AuxTraceInfoRecord::ETEInfo<1>> ete(etm_info_.size());
   size_t pos = 0;
   for (auto& p : etm_info_) {
     auto& e = ete[pos++];
     if (p.second.trcdevarch == 0) {
       e.magic = AuxTraceInfoRecord::MAGIC_ETM4;
-      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETM4Info) / sizeof(uint64_t) - 3;
+      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETM4Info<1>) / sizeof(uint64_t) - 3;
     } else {
       e.magic = AuxTraceInfoRecord::MAGIC_ETE;
-      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETEInfo) / sizeof(uint64_t) - 3;
+      e.nrtrcparams = sizeof(AuxTraceInfoRecord::ETEInfo<1>) / sizeof(uint64_t) - 3;
     }
     e.cpu = p.first;
-    e.trcconfigr = etm_config_reg_;
+    e.trcconfigr = trcconfigr;
     e.trctraceidr = GetTraceId(p.first);
     e.trcidr0 = p.second.trcidr0;
     e.trcidr1 = p.second.trcidr1;
@@ -322,6 +363,7 @@ AuxTraceInfoRecord ETMRecorder::CreateAuxTraceInfoRecord() {
     e.trcidr8 = p.second.trcidr8;
     e.trcauthstatus = p.second.trcauthstatus;
     e.trcdevarch = p.second.trcdevarch;
+    e.optional_fields[0] = p.second.ts_source;
   }
   return AuxTraceInfoRecord(data, ete);
 }
@@ -338,23 +380,9 @@ size_t ETMRecorder::GetAddrFilterPairs() {
   return min_pairs;
 }
 
-void ETMRecorder::SetRecordTimestamp(bool record) {
-  record_timestamp_ = record;
-}
-
-void ETMRecorder::SetRecordCycles(bool record) {
-  record_cycles_ = record;
-}
-
-void ETMRecorder::SetCycleThreshold(size_t threshold) {
-  cycle_threshold_ = threshold;
-}
-
-bool ETMRecorder::IsUsingTRBE(const perf_event_attr& attr, int cpu) const {
-  if (attr.config2 != 0) {
-    return false;
-  }
-  return trbe_supported_cpus_.find(cpu) != trbe_supported_cpus_.end();
+bool ETMRecorder::HasCcThresholdSupport() const {
+  std::error_code ec;
+  return std::filesystem::exists(sysfs_path_ / "format/cc_threshold", ec);
 }
 
 }  // namespace simpleperf

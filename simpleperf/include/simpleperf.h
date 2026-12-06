@@ -22,14 +22,12 @@
 #include <string>
 #include <vector>
 
-#ifndef SIMPLEPERF_EXPORT
-#define SIMPLEPERF_EXPORT
-#endif
+#include "simpleperf_export.h"
 
 namespace simpleperf {
 
-std::vector<std::string> GetAllEvents() SIMPLEPERF_EXPORT;
-bool IsEventSupported(const std::string& name) SIMPLEPERF_EXPORT;
+SIMPLEPERF_EXPORT std::vector<std::string> GetAllEvents();
+SIMPLEPERF_EXPORT bool IsEventSupported(const std::string& name);
 
 struct Counter {
   std::string event;
@@ -58,14 +56,14 @@ struct Counter {
 //
 // PerfEventSet is not thread-safe. To access it from different threads, please protect
 // it under locks.
-class SIMPLEPERF_EXPORT PerfEventSet {
+class PerfEventSet {
  public:
   enum Type {
     kPerfForCounting,
     kPerfForRecording,
   };
 
-  static PerfEventSet* CreateInstance(Type type);
+  SIMPLEPERF_EXPORT static PerfEventSet* CreateInstance(Type type);
   virtual ~PerfEventSet() {}
 
   // Add event in the set. All valid events are returned by GetAllEvents().
@@ -91,7 +89,5 @@ class SIMPLEPERF_EXPORT PerfEventSet {
 };
 
 }  // namespace simpleperf
-
-#undef SIMPLEPERF_EXPORT
 
 #endif  // _SIMPLEPERF_H

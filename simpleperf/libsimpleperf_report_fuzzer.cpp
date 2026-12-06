@@ -35,7 +35,7 @@ class SimplePerfReportFuzzer {
     std::vector<uint8_t> dataPointer = mFdp.ConsumeBytes<uint8_t>(dataSize);
     android::base::WriteFully(mTempfile.fd, dataPointer.data(), dataPointer.size());
     android::base::WriteFully(mTempfileWholeData.fd, data, size);
-    RegisterDumpRecordCommand();
+    RegisterDumpCommand();
   }
   void process();
 

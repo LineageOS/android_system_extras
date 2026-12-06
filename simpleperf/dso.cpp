@@ -36,7 +36,9 @@
 #include "read_apk.h"
 #include "read_dex_file.h"
 #include "read_elf.h"
-#include "utils.h"
+#include "utils/archive_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/memory_utils.h"
 
 namespace simpleperf {
 
@@ -55,6 +57,7 @@ std::string RemovePathSeparatorSuffix(const std::string& path) {
 
 void DebugElfFileFinder::Reset() {
   allow_mismatched_build_id_ = false;
+  allow_missing_expected_build_id_ = false;
   vdso_64bit_.clear();
   vdso_32bit_.clear();
   symfs_dir_.clear();
@@ -131,7 +134,7 @@ bool DebugElfFileFinder::CheckDebugFilePath(const std::string& path, BuildId& bu
     return false;
   }
 
-  if (allow_mismatched_build_id_) {
+  if (CanSkipBuildIdMatching(build_id)) {
     return true;
   }
 
@@ -168,7 +171,7 @@ std::string DebugElfFileFinder::FindDebugFile(const std::string& dso_path, bool 
       }
     }
   }
-  if (allow_mismatched_build_id_) {
+  if (CanSkipBuildIdMatching(build_id)) {
     std::optional<std::string> s = SearchFileMapByPath(dso_path);
     if (s.has_value()) {
       return s.value();
@@ -381,7 +384,11 @@ bool Dso::AddSymbolDir(const std::string& symbol_dir) {
 }
 
 void Dso::AllowMismatchedBuildId() {
-  return dso_global_state.debug_elf_file_finder.AllowMismatchedBuildId();
+  dso_global_state.debug_elf_file_finder.AllowMismatchedBuildId();
+}
+
+void Dso::AllowMissingExpectedBuildId() {
+  dso_global_state.debug_elf_file_finder.AllowMissingExpectedBuildId();
 }
 
 void Dso::SetVmlinux(const std::string& vmlinux) {
@@ -669,6 +676,21 @@ class ElfDso : public Dso {
     // vaddr_in_file.
     return ip - map_start + map_pgoff - file_offset_of_min_vaddr + min_vaddr;
   }
+  std::optional<uint64_t> FileOffsetToVaddrInFile(uint64_t offset) override {
+    if (type_ == DSO_DEX_FILE) {
+      return dex_file_dso_->FileOffsetToVaddrInFile(offset);
+    }
+    uint64_t min_vaddr;
+    uint64_t file_offset_of_min_vaddr;
+    GetMinExecutableVaddr(&min_vaddr, &file_offset_of_min_vaddr);
+    if (file_offset_of_min_vaddr == uninitialized_value) {
+      return std::nullopt;
+    }
+    if (offset < file_offset_of_min_vaddr) {
+      return std::nullopt;
+    }
+    return offset - file_offset_of_min_vaddr + min_vaddr;
+  }
 
   void AddDexFileOffset(uint64_t dex_file_offset) override {
     if (type_ == DSO_ELF_FILE) {
@@ -751,6 +773,13 @@ class KernelDso : public Dso {
   std::optional<uint64_t> IpToFileOffset(uint64_t ip, uint64_t map_start, uint64_t) override {
     if (map_start != 0 && GetKernelStartOffset() != 0) {
       return ip - map_start + GetKernelStartOffset();
+    }
+    return std::nullopt;
+  }
+
+  std::optional<uint64_t> FileOffsetToVaddrInFile(uint64_t offset) override {
+    if (GetKernelStartOffset() != 0 && GetKernelStartAddr() != 0) {
+      return offset - GetKernelStartOffset() + GetKernelStartAddr();
     }
     return std::nullopt;
   }
@@ -919,6 +948,25 @@ uint64_t KernelModuleDso::IpToVaddrInFile(uint64_t ip, uint64_t map_start, uint6
   return ip;
 }
 
+bool KernelModuleDso::LoadTextSection() {
+  if (text_section_) {
+    return text_section_->size > 0;
+  }
+  text_section_ = ElfSection();  // Initialize to dummy (size = 0) to cache failure
+  ElfStatus status;
+  BuildId build_id = GetExpectedBuildId();
+  auto elf = ElfFile::Open(GetDebugFilePath(), &build_id, &status);
+  if (elf) {
+    for (const auto& section : elf->GetSectionHeader()) {
+      if (section.name == ".text") {
+        text_section_ = section;
+        break;
+      }
+    }
+  }
+  return text_section_->size > 0;
+}
+
 std::optional<uint64_t> KernelModuleDso::IpToFileOffset(uint64_t ip, uint64_t map_start,
                                                         uint64_t map_pgoff) {
   // For simplicity, we only convert IP addresses for .text section, ignoring .init.text section.
@@ -928,26 +976,30 @@ std::optional<uint64_t> KernelModuleDso::IpToFileOffset(uint64_t ip, uint64_t ma
   if (min_vaddr_.value() == 0) {
     return std::nullopt;
   }
-  if (!text_section_) {
-    ElfStatus status;
-    BuildId build_id = GetExpectedBuildId();
-    auto elf = ElfFile::Open(GetDebugFilePath(), &build_id, &status);
-    if (elf) {
-      for (const auto& section : elf->GetSectionHeader()) {
-        if (section.name == ".text") {
-          text_section_ = section;
-          break;
-        }
-      }
-    }
-    if (!text_section_) {
-      return std::nullopt;
-    }
+  if (!LoadTextSection()) {
+    return std::nullopt;
   }
   uint64_t vaddr_in_file = IpToVaddrInFile(ip, map_start, map_pgoff);
   if (vaddr_in_file >= text_section_->vaddr &&
       vaddr_in_file < text_section_->vaddr + text_section_->size) {
     return vaddr_in_file - text_section_->vaddr + text_section_->file_offset;
+  }
+  return std::nullopt;
+}
+
+std::optional<uint64_t> KernelModuleDso::FileOffsetToVaddrInFile(uint64_t offset) {
+  if (!min_vaddr_) {
+    CalculateMinVaddr();
+  }
+  if (min_vaddr_.value() == 0) {
+    return std::nullopt;
+  }
+  if (!LoadTextSection()) {
+    return std::nullopt;
+  }
+  if (offset >= text_section_->file_offset &&
+      offset < text_section_->file_offset + text_section_->size) {
+    return offset - text_section_->file_offset + text_section_->vaddr;
   }
   return std::nullopt;
 }

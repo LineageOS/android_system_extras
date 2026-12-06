@@ -29,7 +29,7 @@ import struct
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from simpleperf_utils import (bytes_to_str, get_host_binary_path, is_windows, log_exit,
-                              str_to_bytes, ReportLibOptions)
+                              str_to_bytes, Log, ReportLibOptions)
 
 
 def _is_null(p: Optional[ct._Pointer]) -> bool:
@@ -399,6 +399,12 @@ class ReportLib(object):
         self._GetThread.argtypes = [ct.POINTER(ReportLibStructure), ct.c_int]
         self._ReadSymbolsForPath = self._lib.ReadSymbolsForPath
         self._ReadSymbolsForPath.restype = ct.POINTER(SymbolStruct)
+        self._ConvertPerfTimeToHWTime = self._lib.ConvertPerfTimeToHWTime
+        self._ConvertPerfTimeToHWTime.restype = ct.c_uint64
+        self._ConvertPerfTimeToHWTime.argtypes = [ct.POINTER(ReportLibStructure), ct.c_uint64]
+        self._ConvertHWTimeToPerfTime = self._lib.ConvertHWTimeToPerfTime
+        self._ConvertHWTimeToPerfTime.restype = ct.c_uint64
+        self._ConvertHWTimeToPerfTime.argtypes = [ct.POINTER(ReportLibStructure), ct.c_uint64]
         self._instance = self._CreateReportLibFunc()
         assert not _is_null(self._instance)
 
@@ -406,6 +412,10 @@ class ReportLib(object):
         self.current_sample: Optional[SampleStruct] = None
         self.record_cmd: Optional[str] = None
         self.callback: Optional[ct._FuncPointer] = None
+
+        if Log.initialized:
+            level: int = Log.logger.getEffectiveLevel()
+            self.SetLogSeverity(Log.get_level_name(level))
 
     def Close(self):
         if self._instance:
@@ -416,7 +426,7 @@ class ReportLib(object):
         """ Set report options in one call. """
         SetReportOptionsForReportLib(self, options)
 
-    def SetLogSeverity(self, log_level: str = 'info'):
+    def SetLogSeverity(self, log_level: str):
         """ Set log severity of native lib, can be verbose,debug,info,error,fatal."""
         cond: bool = self._SetLogSeverityFunc(self.getInstance(), _char_pt(log_level))
         _check(cond, 'Failed to set log level')
@@ -719,6 +729,14 @@ class ReportLib(object):
 
         return result
 
+    def ConvertPerfTimeToHWTime(self, timestamp: int) -> int:
+        """Convert perf timestamp to hardware timestamp (e.g. ETM timestamp)."""
+        return self._ConvertPerfTimeToHWTime(self.getInstance(), timestamp)
+
+    def ConvertHWTimeToPerfTime(self, timestamp: int) -> int:
+        """Convert hardware timestamp (e.g. ETM timestamp) to perf timestamp."""
+        return self._ConvertHWTimeToPerfTime(self.getInstance(), timestamp)
+
 
 ProtoSample = namedtuple('ProtoSample', ['ip', 'pid', 'tid',
                          'thread_comm', 'time', 'in_kernel', 'cpu', 'period'])
@@ -764,7 +782,7 @@ class ProtoFileReportLib:
                          '`pip install protobuf==4.21`.')
         return ProtoFileReportLib._report_sample_pb2
 
-    def __init__(self, native_lib_path: str | None = None):
+    def __init__(self, native_lib_path: Optional[str] = None):
         self._lib = _load_native_libsimpleperf_report(native_lib_path)
 
         self._create_report_utils_func = self._lib.ReportUtils_Create
@@ -803,6 +821,10 @@ class ProtoFileReportLib:
         self.offcpu_samples = {}
         self.has_proguard_mapping = False
 
+        if Log.initialized:
+            level: int = Log.logger.getEffectiveLevel()
+            self.SetLogSeverity(Log.get_level_name(level))
+
     def Close(self):
         """Releases the native report_util instance."""
         if self._instance:
@@ -813,7 +835,7 @@ class ProtoFileReportLib:
         """ Set report options in one call. """
         SetReportOptionsForReportLib(self, options)
 
-    def SetLogSeverity(self, log_level: str = 'info'):
+    def SetLogSeverity(self, log_level: str):
         pass
 
     def SetSymfs(self, symfs_dir: str):
@@ -993,8 +1015,9 @@ class ProtoFileReportLib:
             return None
         sample = self.sample_queue[0]
         thread = self.thread_map[sample.thread_id]
+        ip = sample.callchain[0].vaddr_in_file if sample.callchain else 0
         return ProtoSample(
-            ip=0, pid=thread.process_id, tid=thread.thread_id, thread_comm=thread.thread_name,
+            ip=ip, pid=thread.process_id, tid=thread.thread_id, thread_comm=thread.thread_name,
             time=sample.time, in_kernel=False, cpu=0, period=sample.event_count)
 
     def GetEventOfCurrentSample(self) -> ProtoEvent:
@@ -1016,7 +1039,8 @@ class ProtoFileReportLib:
         sample = self.sample_queue[0]
         for node in sample.callchain[1:]:
             symbol = self._build_symbol(node)
-            entries.append(ProtoCallChainEntry(ip=0, symbol=symbol))
+            ip = node.vaddr_in_file
+            entries.append(ProtoCallChainEntry(ip=ip, symbol=symbol))
         return ProtoCallChain(nr=len(entries), entries=entries)
 
     def _build_symbol(self, node) -> ProtoSymbol:
@@ -1044,6 +1068,16 @@ class ProtoFileReportLib:
     def GetArch(self) -> str:
         return ''
 
+    def ConvertPerfTimeToHWTime(self, timestamp: int) -> int:
+        """Convert perf timestamp to hardware timestamp (e.g. ETM timestamp)."""
+        raise NotImplementedError(
+            'ConvertPerfTimeToHWTime is not implemented for report_sample profiles')
+
+    def ConvertHWTimeToPerfTime(self, timestamp: int) -> int:
+        """Convert hardware timestamp (e.g. ETM timestamp) to perf timestamp."""
+        raise NotImplementedError(
+            'ConvertHWTimeToPerfTime is not implemented for report_sample profiles')
+
     def MetaInfo(self) -> Dict[str, str]:
         return {}
 
@@ -1053,5 +1087,6 @@ def GetReportLib(record_file: str) -> Union[ReportLib, ProtoFileReportLib]:
         lib = ProtoFileReportLib()
     else:
         lib = ReportLib()
+
     lib.SetRecordFile(record_file)
     return lib

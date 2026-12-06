@@ -20,13 +20,15 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <bit>
 #include <unordered_map>
 
-#include "ETMRecorder.h"
 #include "environment.h"
 #include "event_type.h"
 #include "record.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/math_utils.h"
+#include "utils/system_utils.h"
 
 namespace simpleperf {
 
@@ -107,12 +109,15 @@ void RecordBuffer::MoveToNextRecord() {
 }
 
 RecordParser::RecordParser(const perf_event_attr& attr)
-    : sample_type_(attr.sample_type),
-      read_format_(attr.read_format),
-      sample_regs_count_(__builtin_popcountll(attr.sample_regs_user)) {
+    : sample_type_(attr.sample_type), read_format_(attr.read_format) {
   size_t pos = sizeof(perf_event_header);
+
+  if (sample_type_ & PERF_SAMPLE_IDENTIFIER) {
+    event_id_pos_for_sample_records_ = pos;
+  }
+
   uint64_t mask = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_IP;
-  pos += __builtin_popcountll(sample_type_ & mask) * sizeof(uint64_t);
+  pos += std::popcount(sample_type_ & mask) * sizeof(uint64_t);
   if (sample_type_ & PERF_SAMPLE_TID) {
     pid_pos_in_sample_records_ = pos;
     pos += sizeof(uint64_t);
@@ -121,14 +126,22 @@ RecordParser::RecordParser(const perf_event_attr& attr)
     time_pos_in_sample_records_ = pos;
     pos += sizeof(uint64_t);
   }
+
+  if (!(sample_type_ & PERF_SAMPLE_IDENTIFIER) && (sample_type_ & PERF_SAMPLE_ID)) {
+    size_t id_pos = sizeof(perf_event_header);
+    uint64_t before_id_mask =
+        PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ADDR;
+    id_pos += std::popcount(sample_type_ & before_id_mask) * sizeof(uint64_t);
+    event_id_pos_for_sample_records_ = id_pos;
+  }
+
   mask = PERF_SAMPLE_ADDR | PERF_SAMPLE_ID | PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_CPU |
          PERF_SAMPLE_PERIOD;
-  pos += __builtin_popcountll(sample_type_ & mask) * sizeof(uint64_t);
+  pos += std::popcount(sample_type_ & mask) * sizeof(uint64_t);
   read_pos_in_sample_records_ = pos;
   if ((sample_type_ & PERF_SAMPLE_TIME) && attr.sample_id_all) {
     mask = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_CPU | PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_ID;
-    time_rpos_in_non_sample_records_ =
-        (__builtin_popcountll(sample_type_ & mask) + 1) * sizeof(uint64_t);
+    time_rpos_in_non_sample_records_ = (std::popcount(sample_type_ & mask) + 1) * sizeof(uint64_t);
   }
 }
 
@@ -144,7 +157,8 @@ size_t RecordParser::GetTimePos(const perf_event_header& header) const {
 }
 
 size_t RecordParser::GetStackSizePos(
-    const std::function<void(size_t, size_t, void*)>& read_record_fn) const {
+    const std::function<void(size_t, size_t, void*)>& read_record_fn,
+    uint64_t sample_regs_user) const {
   size_t pos = read_pos_in_sample_records_;
   if (sample_type_ & PERF_SAMPLE_READ) {
     uint64_t nr = 1;
@@ -176,7 +190,8 @@ size_t RecordParser::GetStackSizePos(
   if (sample_type_ & PERF_SAMPLE_REGS_USER) {
     uint64_t abi;
     read_record_fn(pos, sizeof(abi), &abi);
-    pos += (1 + (abi == 0 ? 0 : sample_regs_count_)) * sizeof(uint64_t);
+    size_t sample_regs_count = std::popcount(sample_regs_user);
+    pos += (1 + (abi == 0 ? 0 : sample_regs_count)) * sizeof(uint64_t);
   }
   return (sample_type_ & PERF_SAMPLE_STACK_USER) ? pos : 0;
 }
@@ -184,6 +199,7 @@ size_t RecordParser::GetStackSizePos(
 KernelRecordReader::KernelRecordReader(EventFd* event_fd) : event_fd_(event_fd) {
   size_t buffer_size;
   buffer_ = event_fd_->GetMappedBuffer(buffer_size);
+  CHECK(IsPowerOfTwo(buffer_size)) << "buffer_size is not power of 2: " << buffer_size;
   buffer_mask_ = buffer_size - 1;
 }
 
@@ -197,6 +213,14 @@ bool KernelRecordReader::GetDataFromKernelBuffer() {
   return true;
 }
 
+void KernelRecordReader::ResetReadProgress() {
+  if (init_data_size_ > data_size_) {
+    event_fd_->DiscardMmapData(init_data_size_ - data_size_);
+  }
+  init_data_size_ = 0;
+  data_size_ = 0;
+}
+
 void KernelRecordReader::ReadRecord(size_t pos, size_t size, void* dest) {
   pos = (pos + data_pos_) & buffer_mask_;
   size_t copy_size = std::min(size, buffer_mask_ + 1 - pos);
@@ -204,6 +228,17 @@ void KernelRecordReader::ReadRecord(size_t pos, size_t size, void* dest) {
   if (copy_size < size) {
     memcpy(static_cast<char*>(dest) + copy_size, buffer_, size - copy_size);
   }
+}
+
+char* KernelRecordReader::GetRecordPointer(size_t pos, size_t size, std::vector<char>& buffer) {
+  pos = (pos + data_pos_) & buffer_mask_;
+  if (pos + size <= buffer_mask_ + 1) {
+    return buffer_ + pos;
+  }
+  buffer.resize(size);
+  memcpy(buffer.data(), buffer_ + pos, buffer_mask_ + 1 - pos);
+  memcpy(buffer.data() + (buffer_mask_ + 1 - pos), buffer_, size - (buffer_mask_ + 1 - pos));
+  return buffer.data();
 }
 
 bool KernelRecordReader::MoveToNextRecord(const RecordParser& parser) {
@@ -254,9 +289,6 @@ RecordReadThread::RecordReadThread(size_t record_buffer_size, const perf_event_a
       // max_size_per_second is based on the ETM data generation rate from ETR-based ETM events.
       etm_data_rate_limiter_(aux_buffer_size * 1000 / etm_flush_interval.count(),
                              etm_flush_interval, GetSystemClock()) {
-  if (attr.sample_type & PERF_SAMPLE_STACK_USER) {
-    stack_size_in_sample_record_ = attr.sample_stack_user;
-  }
   record_buffer_low_level_ = std::min(record_buffer_size / 4, kDefaultLowBufferLevel);
   record_buffer_critical_level_ = std::min(record_buffer_size / 6, kDefaultCriticalBufferLevel);
   LOG(VERBOSE) << "user buffer size = " << record_buffer_size
@@ -272,7 +304,7 @@ RecordReadThread::RecordReadThread(size_t record_buffer_size, const perf_event_a
 
 RecordReadThread::~RecordReadThread() {
   if (read_thread_) {
-    StopReadThread();
+    Stop();
   }
 }
 
@@ -301,15 +333,11 @@ bool RecordReadThread::AddEventFds(const std::vector<EventFd*>& event_fds) {
   return SendCmdToReadThread(CMD_ADD_EVENT_FDS, const_cast<std::vector<EventFd*>*>(&event_fds));
 }
 
-bool RecordReadThread::RemoveEventFds(const std::vector<EventFd*>& event_fds) {
-  return SendCmdToReadThread(CMD_REMOVE_EVENT_FDS, const_cast<std::vector<EventFd*>*>(&event_fds));
-}
-
 bool RecordReadThread::SyncKernelBuffer() {
   return SendCmdToReadThread(CMD_SYNC_KERNEL_BUFFER, nullptr);
 }
 
-bool RecordReadThread::StopReadThread() {
+bool RecordReadThread::Stop() {
   bool result = true;
   if (read_thread_ != nullptr) {
     result = SendCmdToReadThread(CMD_STOP_THREAD, nullptr);
@@ -342,7 +370,18 @@ std::unique_ptr<Record> RecordReadThread::GetRecord() {
   record_buffer_.MoveToNextRecord();
   char* p = record_buffer_.GetCurrentRecord();
   if (p != nullptr) {
-    std::unique_ptr<Record> r = ReadRecordFromBuffer(attr_, p, record_buffer_.BufferEnd());
+    const perf_event_attr* attr = &attr_;
+    perf_event_header* header = reinterpret_cast<perf_event_header*>(p);
+    if (header->type == PERF_RECORD_SAMPLE) {
+      size_t id_pos = record_parser_.GetEventIdPosInSampleRecord();
+      if (id_pos != 0 && id_pos + sizeof(uint64_t) <= header->size) {
+        uint64_t event_id = *reinterpret_cast<uint64_t*>(p + id_pos);
+        auto it = event_id_to_attr_.find(event_id);
+        CHECK(it != event_id_to_attr_.end()) << "Can't find attr for event_id " << event_id;
+        attr = &it->second;
+      }
+    }
+    std::unique_ptr<Record> r = ReadRecordFromBuffer(*attr, p, record_buffer_.BufferEnd());
     CHECK(r);
     if (r->type() == PERF_RECORD_AUXTRACE) {
       auto auxtrace = static_cast<AuxTraceRecord*>(r.get());
@@ -360,7 +399,10 @@ std::unique_ptr<Record> RecordReadThread::GetRecord() {
 }
 
 void RecordReadThread::RunReadThread() {
-  IncreaseThreadPriority();
+  // If running in profcollectd, we prefer to reduce system impact by not using nice -20.
+  if (!IsProfcollectd()) {
+    IncreaseThreadPriority();
+  }
   IOEventLoop loop;
   CHECK(loop.AddReadEvent(read_cmd_fd_, [&]() { return HandleCmd(loop); }));
   loop.RunLoop();
@@ -391,18 +433,12 @@ bool RecordReadThread::HandleCmd(IOEventLoop& loop) {
     case CMD_ADD_EVENT_FDS:
       result = HandleAddEventFds(loop, *static_cast<std::vector<EventFd*>*>(cmd_arg_));
       break;
-    case CMD_REMOVE_EVENT_FDS:
-      result = HandleRemoveEventFds(*static_cast<std::vector<EventFd*>*>(cmd_arg_));
-      break;
     case CMD_SYNC_KERNEL_BUFFER:
-      if (has_etm_events_) {
-        result = ReadETMData();
-      } else {
-        result = ReadRecordsFromKernelBuffer();
-      }
+      result = SyncKernelBufferOnThread();
       break;
     case CMD_STOP_THREAD:
-      result = loop.ExitLoop();
+      result = SyncKernelBufferOnThread();
+      result &= loop.ExitLoop();
       break;
     default:
       LOG(ERROR) << "Unknown cmd: " << GetCmd();
@@ -494,22 +530,8 @@ bool RecordReadThread::HandleAddEventFds(IOEventLoop& loop, std::vector<EventFd*
       }
     }
   }
-  return true;
-}
-
-bool RecordReadThread::HandleRemoveEventFds(const std::vector<EventFd*>& event_fds) {
-  for (auto& event_fd : event_fds) {
-    if (event_fd->HasMappedBuffer()) {
-      auto it = std::find_if(
-          kernel_record_readers_.begin(), kernel_record_readers_.end(),
-          [&](const KernelRecordReader& reader) { return reader.GetEventFd() == event_fd; });
-      if (it != kernel_record_readers_.end()) {
-        kernel_record_readers_.erase(it);
-        event_fd->StopPolling();
-        event_fd->DestroyMappedBuffer();
-        event_fd->DestroyAuxBuffer();
-      }
-    }
+  for (EventFd* fd : event_fds) {
+    event_id_to_attr_[fd->Id()] = fd->attr();
   }
   return true;
 }
@@ -583,7 +605,19 @@ void RecordReadThread::PushRecordToRecordBuffer(KernelRecordReader* kernel_recor
       return;
     }
   }
-  if (header.type == PERF_RECORD_SAMPLE && stack_size_in_sample_record_ > 1024) {
+  const perf_event_attr* attr = &attr_;
+  if (header.type == PERF_RECORD_SAMPLE) {
+    uint64_t event_id;
+    size_t id_pos = record_parser_.GetEventIdPosInSampleRecord();
+    if (id_pos != 0) {
+      kernel_record_reader->ReadRecord(id_pos, sizeof(uint64_t), &event_id);
+      auto it = event_id_to_attr_.find(event_id);
+      CHECK(it != event_id_to_attr_.end()) << "Can't find attr for event_id " << event_id;
+      attr = &it->second;
+    }
+  }
+
+  if (header.type == PERF_RECORD_SAMPLE && attr->sample_stack_user > 1024) {
     size_t free_size = record_buffer_.GetFreeSize();
     if (free_size < record_buffer_critical_level_) {
       // When the free size in record buffer is below critical level, drop sample records to save
@@ -591,17 +625,18 @@ void RecordReadThread::PushRecordToRecordBuffer(KernelRecordReader* kernel_recor
       stat_.userspace_lost_samples++;
       return;
     }
-    size_t stack_size_limit = stack_size_in_sample_record_;
+    size_t stack_size_limit = attr->sample_stack_user;
     if (free_size < record_buffer_low_level_) {
       // When the free size in record buffer is below low level, truncate the stack data in sample
       // records to 1K. This makes the unwinder unwind only part of the callchains, but hopefully
       // the call chain joiner can complete the callchains.
       stack_size_limit = 1024;
     }
-    size_t stack_size_pos =
-        record_parser_.GetStackSizePos([&](size_t pos, size_t size, void* dest) {
+    size_t stack_size_pos = record_parser_.GetStackSizePos(
+        [&](size_t pos, size_t size, void* dest) {
           return kernel_record_reader->ReadRecord(pos, size, dest);
-        });
+        },
+        attr->sample_regs_user);
     uint64_t stack_size;
     kernel_record_reader->ReadRecord(stack_size_pos, sizeof(stack_size), &stack_size);
     if (stack_size > 0) {
@@ -780,6 +815,152 @@ bool RecordReadThread::ReadETMData() {
     }
   }
   return ReadRecordsFromKernelBuffer();
+}
+
+bool RecordReadThread::SyncKernelBufferOnThread() {
+  if (has_etm_events_) {
+    return ReadETMData();
+  }
+  return ReadRecordsFromKernelBuffer();
+}
+
+RecordReadPoll::RecordReadPoll(const perf_event_attr& attr, size_t mmap_pages)
+    : attr_(attr), mmap_pages_(mmap_pages), record_parser_(attr) {
+  CHECK_EQ(attr.sample_regs_user, 0u);
+}
+
+RecordReadPoll::~RecordReadPoll() {
+  Stop();
+}
+
+bool RecordReadPoll::RegisterDataCallback(IOEventLoop& loop,
+                                          const std::function<bool()>& data_callback) {
+  loop_ = &loop;
+  data_callback_ = data_callback;
+  return true;
+}
+
+bool RecordReadPoll::AddEventFds(const std::vector<EventFd*>& event_fds) {
+  std::vector<EventFd*> new_poll_fds;
+  for (auto& fd : event_fds) {
+    if (fd->attr().sample_period == 0 && fd->attr().comm == 0 && fd->attr().mmap == 0 &&
+        fd->attr().mmap2 == 0) {
+      continue;
+    }
+    int cpu = fd->Cpu();
+    auto it = mapped_event_fds_.find(cpu);
+    if (it == mapped_event_fds_.end()) {
+      if (!fd->CreateMappedBuffer(mmap_pages_, true)) {
+        return false;
+      }
+      mapped_event_fds_[cpu] = fd;
+      kernel_record_readers_.emplace_back(std::make_unique<KernelRecordReader>(fd));
+      new_poll_fds.push_back(fd);
+    } else {
+      if (!fd->ShareMappedBuffer(*(it->second), true)) {
+        return false;
+      }
+    }
+  }
+
+  if (loop_ && data_callback_) {
+    for (auto fd : new_poll_fds) {
+      auto read_callback = [this]() { return SyncKernelBuffer(); };
+      if (!fd->StartPolling(*loop_, read_callback)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool RecordReadPoll::SyncKernelBufferInternal() {
+  if (current_reader_ != nullptr) {
+    if (current_reader_->MoveToNextRecord(record_parser_)) {
+      reader_heap_.push_back(current_reader_);
+    }
+    current_reader_ = nullptr;
+  }
+  reader_heap_.clear();
+  for (auto& reader_ptr : kernel_record_readers_) {
+    reader_ptr->ResetReadProgress();
+    if (reader_ptr->GetDataFromKernelBuffer()) {
+      if (reader_ptr->MoveToNextRecord(record_parser_)) {
+        reader_heap_.push_back(reader_ptr.get());
+      }
+    }
+  }
+  if (!reader_heap_.empty()) {
+    std::make_heap(reader_heap_.begin(), reader_heap_.end(), CompareRecordTime);
+  }
+  return true;
+}
+
+bool RecordReadPoll::SyncKernelBuffer() {
+  if (!SyncKernelBufferInternal()) {
+    return false;
+  }
+  if (data_callback_ && !reader_heap_.empty()) {
+    return data_callback_();
+  }
+  return true;
+}
+
+bool RecordReadPoll::Stop() {
+  if (stopped_) {
+    return true;
+  }
+  stopped_ = true;
+  SyncKernelBufferInternal();
+  if (loop_ != nullptr) {
+    for (auto& pair : mapped_event_fds_) {
+      pair.second->StopPolling();
+    }
+    loop_ = nullptr;
+  }
+  return true;
+}
+
+std::unique_ptr<Record> RecordReadPoll::GetRecord() {
+  if (current_reader_ != nullptr) {
+    if (current_reader_->MoveToNextRecord(record_parser_)) {
+      std::push_heap(reader_heap_.begin(), reader_heap_.end(), CompareRecordTime);
+    } else {
+      reader_heap_.pop_back();
+    }
+    current_reader_ = nullptr;
+  }
+
+  if (reader_heap_.empty()) {
+    if (stopped_) {
+      return nullptr;
+    }
+    SyncKernelBufferInternal();
+    if (reader_heap_.empty()) {
+      return nullptr;
+    }
+  }
+
+  std::pop_heap(reader_heap_.begin(), reader_heap_.end(), CompareRecordTime);
+  current_reader_ = reader_heap_.back();
+
+  const perf_event_header& header = current_reader_->RecordHeader();
+  char* record_ptr = current_reader_->GetRecordPointer(0, header.size, copy_buffer_);
+  std::unique_ptr<Record> r =
+      ReadRecordFromBuffer(attr_, header.type, record_ptr, record_ptr + header.size);
+  if (!r) {
+    reader_heap_.pop_back();
+    current_reader_ = nullptr;
+    return nullptr;
+  }
+
+  return r;
+}
+
+const RecordStat& RecordReadPoll::GetStat() const {
+  LOG(FATAL) << "GetStat is not supported in RecordReadPoll";
+  static RecordStat dummy_stat;
+  return dummy_stat;
 }
 
 }  // namespace simpleperf

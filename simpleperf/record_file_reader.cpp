@@ -29,7 +29,9 @@
 #include "event_attr.h"
 #include "record.h"
 #include "system/extras/simpleperf/record_file.pb.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 
@@ -335,7 +337,7 @@ std::unique_ptr<Record> RecordFileReader::ReadRecord(ReadPos& pos) {
     return nullptr;
   }
   RecordHeader header;
-  if (!header.Parse(p.get())) {
+  if (!header.Parse(p.get(), p.get() + Record::header_size())) {
     return nullptr;
   }
   if (header.type == SIMPLE_PERF_RECORD_SPLIT) {
@@ -349,7 +351,7 @@ std::unique_ptr<Record> RecordFileReader::ReadRecord(ReadPos& pos) {
 
       buf.insert(buf.end(), p.get() + Record::header_size(), p.get() + header.size);
       p = ReadRecordWithDecompression(pos);
-      if (!p || !header.Parse(p.get())) {
+      if (!p || !header.Parse(p.get(), p.get() + Record::header_size())) {
         return nullptr;
       }
     }
@@ -357,8 +359,7 @@ std::unique_ptr<Record> RecordFileReader::ReadRecord(ReadPos& pos) {
       LOG(ERROR) << "SPLIT records are not followed by a SPLIT_END record.";
       return nullptr;
     }
-    if (buf.size() < Record::header_size() || !header.Parse(buf.data()) ||
-        header.size != buf.size()) {
+    if (!header.Parse(buf.data(), buf.data() + buf.size()) || header.size != buf.size()) {
       LOG(ERROR) << "invalid record merged from SPLIT records";
       return nullptr;
     }
@@ -411,16 +412,15 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
   while (true) {
     if (decompressor_) {
       std::string_view output = decompressor_->GetOutputData();
-      if (output.size() >= sizeof(perf_event_header)) {
-        auto header = reinterpret_cast<const perf_event_header*>(output.data());
-        if (header->size <= output.size()) {
-          if (header->size < sizeof(perf_event_header)) {
-            LOG(ERROR) << "invalid record size " << header->size;
-            return nullptr;
-          }
-          auto p = std::make_unique<char[]>(header->size);
-          memcpy(p.get(), output.data(), header->size);
-          decompressor_->ConsumeOutputData(header->size);
+      if (output.size() >= Record::header_size()) {
+        RecordHeader header;
+        if (!header.Parse(output.data(), output.data() + output.size())) {
+          return nullptr;
+        }
+        if (header.size <= output.size()) {
+          auto p = std::make_unique<char[]>(header.size);
+          memcpy(p.get(), output.data(), header.size);
+          decompressor_->ConsumeOutputData(header.size);
           return p;
         }
       }
@@ -428,11 +428,15 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
     if (pos.pos >= pos.end) {
       return nullptr;
     }
-    perf_event_header header;
-    if (!Read(&header, sizeof(header))) {
+    perf_event_header header_buf;
+    if (!Read(&header_buf, sizeof(header_buf))) {
       return nullptr;
     }
-    if (header.size < sizeof(header)) {
+    RecordHeader header;
+    if (!header.Parse(header_buf)) {
+      return nullptr;
+    }
+    if (header.size > file_size_) {
       LOG(ERROR) << "invalid record size " << header.size << " in " << filename_;
       return nullptr;
     }
@@ -444,7 +448,7 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
           return nullptr;
         }
       }
-      std::vector<char> buf(header.size - sizeof(header));
+      std::vector<char> buf(header.size - sizeof(perf_event_header));
       if (!Read(buf.data(), buf.size())) {
         return nullptr;
       }
@@ -453,8 +457,8 @@ std::unique_ptr<char[]> RecordFileReader::ReadRecordWithDecompression(ReadPos& p
       }
     } else {
       auto p = std::make_unique<char[]>(header.size);
-      memcpy(p.get(), &header, sizeof(header));
-      if (!Read(p.get() + sizeof(header), header.size - sizeof(header))) {
+      memcpy(p.get(), &header_buf, sizeof(perf_event_header));
+      if (!Read(p.get() + sizeof(perf_event_header), header.size - sizeof(perf_event_header))) {
         return nullptr;
       }
       return p;
@@ -570,15 +574,18 @@ std::vector<BuildIdRecord> RecordFileReader::ReadBuildIdFeature() {
   const char* end = buf.data() + buf.size();
   std::vector<BuildIdRecord> result;
   while (p + sizeof(perf_event_header) < end) {
-    auto header = reinterpret_cast<const perf_event_header*>(p);
-    if ((header->size <= sizeof(perf_event_header)) || (header->size > end - p)) {
+    RecordHeader header;
+    if (!header.Parse(p, end)) {
       return {};
     }
-    std::unique_ptr<char[]> binary(new char[header->size]);
-    memcpy(binary.get(), p, header->size);
-    p += header->size;
+    if (header.size > end - p) {
+      return {};
+    }
+    std::unique_ptr<char[]> binary(new char[header.size]);
+    memcpy(binary.get(), p, header.size);
+    p += header.size;
     BuildIdRecord record;
-    if (!record.Parse(event_attrs_[0].attr, binary.get(), binary.get() + header->size)) {
+    if (!record.Parse(event_attrs_[0].attr, binary.get(), binary.get() + header.size)) {
       return {};
     }
     binary.release();
@@ -888,8 +895,8 @@ bool RecordFileReader::ReadAuxData(uint32_t cpu, uint64_t aux_offset, size_t siz
   }
   android::base::ScopeGuard guard([&]() { fseek(record_fp_, saved_pos, SEEK_SET); });
 
-  OverflowResult aux_end = SafeAdd(aux_offset, size);
-  if (aux_end.overflow) {
+  auto aux_end = SafeAdd(aux_offset, size);
+  if (!aux_end) {
     LOG(ERROR) << "aux_end overflow";
     error = true;
     return false;
@@ -943,9 +950,9 @@ bool RecordFileReader::BuildAuxDataLocation() {
     }
     AuxDataLocation location(auxtrace.data->offset, auxtrace.data->aux_size,
                              offset + auxtrace.size());
-    OverflowResult aux_end = SafeAdd(location.aux_offset, location.aux_size);
-    OverflowResult file_end = SafeAdd(location.file_offset, location.aux_size);
-    if (aux_end.overflow || file_end.overflow || file_end.value > file_size_) {
+    auto aux_end = SafeAdd(location.aux_offset, location.aux_size);
+    auto file_end = SafeAdd(location.file_offset, location.aux_size);
+    if (!aux_end || !file_end || file_end.value() > file_size_) {
       LOG(ERROR) << "invalid auxtrace feature section";
       return false;
     }

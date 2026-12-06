@@ -8,22 +8,41 @@ generating reports, and converting profiles to formats like pprof.
 The scripts depend on the Python protobuf library, and assume it's been
 installed.
 
-```bash
+```shell
+pip install -r requirements.txt
+# or
 pip install protobuf
 ```
 
 Alternatively, you can use a virtual environment and include the necessary paths
 from the Android source tree.
 
-```bash
+```shell
 # Create a virtual environment
 python3 -m venv venv
 source venv/bin/activate
 
-# Add protobuf and simpleperf scripts to PYTHONPATH
-export PYTHONPATH=$PYTHONPATH:$(pwd)/external/protobuf/python
-export PYTHONPATH=$PYTHONPATH:$(pwd)/system/extras/simpleperf/scripts
+# Install dependencies
+pip install -r requirements.txt
+
+# Add simpleperf scripts to PYTHONPATH
+export PYTHONPATH=$PYTHONPATH:$ANDROID_BUILD_TOP/system/extras/simpleperf/scripts
 ```
+
+## Testing Setup
+
+If you want to use `test.py` you can use `setup_test_env.py` to create a virtual
+env, install all dependencies and setup the PYTHONPATH.
+
+Note for Windows you may need to turn off the alias that tries to install python.
+You can do that in the setting section "Manage app execution aliases" look for
+App installer for Python.
+
+```shell
+python3 ./test/setup_test_env.py
+```
+
+Then activate the virtual environment and set `PYTHONPATH` using the commands printed by the script.
 
 ## Capturing Kernel Symbols
 
@@ -58,4 +77,39 @@ reporting.
 
 ```bash
 python3 binary_cache_builder.py -lib out/target/product/<device>/symbols -i perf.data
+```
+
+## Running Tests
+
+You can run the Python tests for simpleperf scripts using `atest`.
+
+### Via atest
+
+To run Python script tests in the Android build environment:
+
+```shell
+atest simpleperf_report_test_scripts
+```
+
+#### Via Host Python (To test features with external dependencies)
+
+If a test requires external dependencies (like `bokeh` for `purgatorio_test`),
+you should run it directly on your host machine. We provide a script to set up a
+virtual environment and install dependencies:
+
+1.  Set up environment (installs dependencies and sets `PYTHONPATH`):
+
+```shell
+python3 test/setup_test_env.py
+```
+
+Then activate the virtual environment and set `PYTHONPATH` using the commands printed by the script.
+
+*Note: You can use `python3 test/setup_test_env.py clean` to reset the virtual
+environment.*
+
+2.  Run tests directly with Python:
+
+```shell
+python3 test/purgatorio_test.py
 ```

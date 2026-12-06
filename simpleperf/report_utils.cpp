@@ -24,7 +24,7 @@
 
 #include "JITDebugReader.h"
 #include "RegEx.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
 
 namespace simpleperf {
 

@@ -18,14 +18,12 @@
 
 use anyhow::Result;
 use macaddr::MacAddr6;
-use rand::Rng;
+use rand::prelude::*;
+use rustutils::android::system_properties;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
-use std::fs::{read_dir, remove_file};
-use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 const PROFCOLLECT_CONFIG_NAMESPACE: &str = "profcollect_native_boot";
@@ -35,23 +33,11 @@ const DEFAULT_BINARY_FILTER: &str = "(^/(system|apex/.+|vendor)/(bin|lib64)/.+)|
     (^/data/app/.+\\.so$)|kernel.kallsyms|(^/system/framework/arm64/.+\\.oat$)";
 pub const REPORT_RETENTION_SECS: u64 = 14 * 24 * 60 * 60; // 14 days.
 
-// Static configs that cannot be changed.
-pub static TRACE_OUTPUT_DIR: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/trace/"));
-pub static PROFILE_OUTPUT_DIR: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/output/"));
-pub static REPORT_OUTPUT_DIR: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/report/"));
-pub static CONFIG_FILE: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/output/config.json"));
-pub static LOG_FILE: LazyLock<&'static Path> =
-    LazyLock::new(|| Path::new("/data/misc/profcollectd/output/trace.log"));
-
 /// Dynamic configs, stored in config.json.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub struct Config {
     /// Version of config file scheme, always equals to 1.
-    version: u32,
+    pub(crate) version: u32,
     /// Application specific node ID.
     pub node_id: MacAddr6,
     /// Device build fingerprint.
@@ -62,6 +48,8 @@ pub struct Config {
     pub binary_filter: String,
     /// Maximum size of the trace directory.
     pub max_trace_limit_mb: u64,
+    /// Maximum size of the report in MB, where 0 means unlimited.
+    pub max_report_size_mb: u64,
     /// The kernel release version
     pub kernel_release: String,
 }
@@ -78,6 +66,7 @@ impl Config {
             )?),
             binary_filter: get_device_config("binary_filter", DEFAULT_BINARY_FILTER.to_string())?,
             max_trace_limit_mb: get_device_config("max_trace_limit_mb", 768)?,
+            max_report_size_mb: get_device_config("max_report_size_mb", 0)?,
             kernel_release: get_kernel_release(),
         })
     }
@@ -128,14 +117,19 @@ pub fn get_sampling_period() -> Duration {
     )
 }
 
+pub fn get_lbr_sample_period() -> String {
+    // Use a prime value to make sure that there are no weird interactions with e.g. short loops.
+    let default_period = 500009u64;
+    get_device_config("lbr_sample_period", default_period).unwrap_or(default_period).to_string()
+}
+
 fn get_property<T>(key: &str, default_value: T) -> Result<T>
 where
     T: FromStr + ToString,
     T::Err: Error + Send + Sync + 'static,
 {
     let default_value = default_value.to_string();
-    let value =
-        rustutils::android::system_properties::read(key).unwrap_or(None).unwrap_or(default_value);
+    let value = system_properties::read(key).unwrap_or(None).unwrap_or(default_value);
     Ok(T::from_str(&value)?)
 }
 
@@ -144,11 +138,11 @@ where
     T: ToString,
 {
     let value = value.to_string();
-    Ok(rustutils::android::system_properties::write(key, &value)?)
+    Ok(system_properties::write(key, &value)?)
 }
 
 fn generate_random_node_id() -> MacAddr6 {
-    let mut node_id = rand::thread_rng().gen::<[u8; 6]>();
+    let mut node_id = rand::rng().random::<[u8; 6]>();
     node_id[0] |= 0x1;
     MacAddr6::from(node_id)
 }
@@ -162,26 +156,62 @@ fn get_kernel_release() -> String {
     }
 }
 
-pub fn clear_data() -> Result<()> {
-    fn remove_files(path: &Path) -> Result<()> {
-        read_dir(path)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|e| e.is_file() && e != *LOG_FILE)
-            .try_for_each(remove_file)?;
-        Ok(())
+/// Returns true if the device is running a debuggable build (e.g. userdebug or eng).
+/// On user builds, this always returns false.
+/// On debuggable builds, `debug.profcollectd.test_non_debuggable` can be set to "1" or "true"
+/// to simulate a non-debuggable build for testing purposes only.
+pub fn is_debuggable() -> bool {
+    system_properties::read_bool("ro.debuggable", false).unwrap_or(false)
+        && !system_properties::read_bool("debug.profcollectd.test_non_debuggable", false)
+            .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PropertyGuard<'a> {
+        name: &'a str,
+        initial_value: String,
     }
 
-    remove_files(&TRACE_OUTPUT_DIR)?;
-    remove_files(&PROFILE_OUTPUT_DIR)?;
-    remove_files(&REPORT_OUTPUT_DIR)?;
-    Ok(())
-}
-pub fn clear_processed_files() -> Result<()> {
-    read_dir(&PROFILE_OUTPUT_DIR as &Path)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|e| e.is_file() && e != (&CONFIG_FILE as &Path))
-        .try_for_each(remove_file)?;
-    Ok(())
+    impl<'a> PropertyGuard<'a> {
+        fn new(name: &'a str) -> Self {
+            let initial_value =
+                system_properties::read(name).unwrap_or_default().unwrap_or_default();
+            Self { name, initial_value }
+        }
+    }
+
+    impl<'a> Drop for PropertyGuard<'a> {
+        fn drop(&mut self) {
+            let _ = system_properties::write(self.name, &self.initial_value);
+        }
+    }
+
+    #[test]
+    fn test_get_lbr_sample_period() {
+        let property_name = "persist.device_config.profcollect_native_boot.lbr_sample_period";
+        let _guard = PropertyGuard::new(property_name);
+
+        if system_properties::write(property_name, "100003").is_ok() {
+            assert_eq!(get_lbr_sample_period(), "100003");
+        }
+    }
+
+    #[test]
+    fn test_is_debuggable() {
+        let property_name = "debug.profcollectd.test_non_debuggable";
+        let _guard = PropertyGuard::new(property_name);
+        let _ = system_properties::write(property_name, "");
+        let default_val = is_debuggable();
+
+        if system_properties::write(property_name, "1").is_ok() {
+            assert!(!is_debuggable());
+            let _ = system_properties::write(property_name, "true");
+            assert!(!is_debuggable());
+            let _ = system_properties::write(property_name, "0");
+            assert_eq!(is_debuggable(), default_val);
+        }
+    }
 }

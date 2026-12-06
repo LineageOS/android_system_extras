@@ -20,6 +20,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +28,7 @@
 #include <android-base/macros.h>
 
 #include "AddrFilter.h"
+#include "ETMRecorder.h"
 #include "IOEventLoop.h"
 #include "RecordReadThread.h"
 #include "event_attr.h"
@@ -101,6 +103,7 @@ class EventSelectionSet {
   bool HasAuxTrace() const { return (has_aux_trace_etm_ || has_aux_trace_spe_); }
   bool HasAuxTraceEtm() const { return has_aux_trace_etm_; }
   bool HasAuxTraceSpe() const { return has_aux_trace_spe_; }
+  bool HasSampleEvent() const { return has_sample_event_; }
   EventAttrIds GetEventAttrWithId() const;
   std::unordered_map<uint64_t, std::string> GetEventNamesById() const;
   std::unordered_map<uint64_t, int> GetCpusById() const;
@@ -117,6 +120,7 @@ class EventSelectionSet {
   void EnableFpCallChainSampling();
   bool EnableDwarfCallChainSampling(uint32_t dump_stack_size);
   void SetInherit(bool enable);
+  void EnablePerfFormatGroup();
   void SetClockId(int clock_id);
   bool NeedKernelSymbol() const;
   void SetRecordNotExecutableMaps(bool record);
@@ -124,6 +128,7 @@ class EventSelectionSet {
   void EnableSwitchRecord();
   void WakeupPerSample();
   void SetAddrFilters(std::vector<AddrFilter>&& filters) { addr_filters_ = std::move(filters); }
+  void SetEtmOptions(const ETMRecordingOptions& options) { etm_options_ = options; }
   bool SetTracepointFilter(const std::string& filter);
 
   template <typename Collection = std::vector<pid_t>>
@@ -151,21 +156,28 @@ class EventSelectionSet {
 
   bool OpenEventFiles();
   bool OpenEventFilesForThreads(const std::set<pid_t>& threads);
-  bool ReadCounters(std::vector<CountersInfo>* counters);
+  bool ReadCounters(std::vector<CountersInfo>& counters);
   bool MmapEventFiles(size_t min_mmap_pages, size_t max_mmap_pages, size_t aux_buffer_size,
                       size_t record_buffer_size, bool allow_truncating_samples, bool exclude_perf,
                       std::chrono::milliseconds etm_flush_interval = 100ms);
   bool PrepareToReadMmapEventData(const std::function<bool(Record*)>& callback);
   bool SyncKernelBuffer();
   bool FinishReadMmapEventData();
+  bool StopKernelBufferUpdate();
   void CloseEventFiles();
 
-  // Functions for reading COMM records only, for updating thread names for the stat command.
-  void SetOnlyRecordingThreadNames();
-  bool MmapEventFilesForThreadNames(const std::set<pid_t>& threads, size_t mmap_pages);
-  bool ReadThreadNameRecords(const std::function<bool(Record*)>& callback);
+  // Functions for stat command:
+  // Configure the first event to only record COMM (thread name) records.
+  void SetRecordingThreadNamesForStatCmd();
+  // Dynamically add new threads to the mmap event data polling (RecordReadPoll).
+  bool AddThreadsToMmapEventData(const std::set<pid_t>& threads);
+  // Set up interval event for stat command.
+  bool SetIntervalEventForStatCmd(const std::string& interval_event_name,
+                                  const SampleRate& sample_rate);
+  // Get map from event id to event type and modifier.
+  std::unordered_map<uint64_t, EventTypeAndModifier> GetEventTypeAndModifiersById() const;
 
-  const simpleperf::RecordStat& GetRecordStat() { return record_read_thread_->GetStat(); }
+  const simpleperf::RecordStat& GetRecordStat() { return record_read_helper_->GetStat(); }
 
   // Stop profiling if all monitored processes/threads don't exist.
   bool StopWhenNoMoreTargets(
@@ -174,6 +186,8 @@ class EventSelectionSet {
   bool SetEnableEvents(bool enable);
   bool EnableETMEvents();
   bool DisableETMEvents();
+
+  std::optional<TimeConvRecord> CreateTimeConvRecord();
 
  private:
   struct EventSelection {
@@ -210,6 +224,12 @@ class EventSelectionSet {
 
   bool CheckMonitoredTargets();
   bool HasSampler();
+  void InitializeCountersMetadata(std::vector<CountersInfo>& counters);
+  bool ReadGroupCounters(const EventSelectionGroup& group, size_t group_leader_index,
+                         std::vector<CountersInfo>& counters);
+  bool ReadNonGroupCounters(const EventSelectionGroup& group, size_t group_leader_index,
+                            std::vector<CountersInfo>& counters);
+  void TraceCounters(const std::vector<CountersInfo>& counters);
 
   EventSelection& GetFirstEventSelection();
 
@@ -222,19 +242,19 @@ class EventSelectionSet {
   std::unique_ptr<IOEventLoop> loop_;
   std::function<bool(Record*)> record_callback_;
 
-  std::unique_ptr<simpleperf::RecordReadThread> record_read_thread_;
+  std::unique_ptr<simpleperf::RecordReadHelper> record_read_helper_;
 
   bool has_aux_trace_etm_ = false;
   bool has_aux_trace_spe_ = false;
+  bool has_sample_event_ = false;
+  std::optional<bool> atrace_enabled_;
   std::vector<AddrFilter> addr_filters_;
+  ETMRecordingOptions etm_options_;
   std::optional<SampleRate> sample_rate_;
   std::optional<std::vector<int>> cpus_;
 
   std::set<int> etm_event_cpus_;
   std::set<int>::const_iterator etm_event_cpus_it_;
-
-  // Mapping from cpu to the event_fd created mapped buffer (for thread name records) on that cpu.
-  std::unordered_map<int, EventFd*> thread_name_mapped_event_fds_;
 
   DISALLOW_COPY_AND_ASSIGN(EventSelectionSet);
 };
@@ -247,6 +267,8 @@ bool IsMmap2Supported();
 bool IsHardwareEventSupported();
 bool IsSwitchRecordSupported();
 bool IsKernelEventSupported();
+bool IsKernelSupportVgRegister();
+bool IsSampleReadSupportedWithThreadInherit();
 
 }  // namespace simpleperf
 

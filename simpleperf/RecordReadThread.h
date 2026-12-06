@@ -23,9 +23,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <android-base/macros.h>
@@ -81,14 +83,17 @@ class RecordParser {
   // Return pos of the time field in the record. If not available, return 0.
   size_t GetTimePos(const perf_event_header& header) const;
   // Return pos of the user stack size field in the sample record. If not available, return 0.
-  size_t GetStackSizePos(const std::function<void(size_t, size_t, void*)>& read_record_fn) const;
+  size_t GetStackSizePos(const std::function<void(size_t, size_t, void*)>& read_record_fn,
+                         uint64_t sample_regs_user) const;
+  // Return pos of the event id field in the sample record. If not available, return 0.
+  size_t GetEventIdPosInSampleRecord() const { return event_id_pos_for_sample_records_; }
 
  private:
   uint64_t sample_type_;
   uint64_t read_format_;
-  uint64_t sample_regs_count_;
   size_t pid_pos_in_sample_records_ = 0;
   size_t time_pos_in_sample_records_ = 0;
+  size_t event_id_pos_for_sample_records_ = 0;
   size_t time_rpos_in_non_sample_records_ = 0;
   size_t read_pos_in_sample_records_ = 0;
 };
@@ -108,6 +113,7 @@ class KernelRecordReader {
   KernelRecordReader(EventFd* event_fd);
 
   EventFd* GetEventFd() const { return event_fd_; }
+  void ResetReadProgress();
   // Get available data in the kernel buffer. Return true if there is some data.
   bool GetDataFromKernelBuffer();
   // Get header of the current record.
@@ -116,6 +122,7 @@ class KernelRecordReader {
   uint64_t RecordTime() { return record_time_; }
   // Read data of the current record.
   void ReadRecord(size_t pos, size_t size, void* dest);
+  char* GetRecordPointer(size_t pos, size_t size, std::vector<char>& buffer);
   // Move to the next record, return false if there is no more records.
   bool MoveToNextRecord(const RecordParser& parser);
 
@@ -159,13 +166,30 @@ class ETMDataRateLimiter {
 
 // To reduce sample lost rate when recording dwarf based call graph, RecordReadThread uses a
 // separate high priority (nice -20) thread to read records from kernel buffers to a RecordBuffer.
-class RecordReadThread {
+class RecordReadHelper {
+ public:
+  virtual ~RecordReadHelper() {}
+
+  virtual bool RegisterDataCallback(IOEventLoop& loop,
+                                    const std::function<bool()>& data_callback) = 0;
+  virtual bool AddEventFds(const std::vector<EventFd*>& event_fds) = 0;
+  virtual bool SyncKernelBuffer() = 0;
+  // Stop updating kernel buffers. This implicitly performs a final SyncKernelBuffer()
+  // to ensure all remaining records in kernel buffers are read.
+  virtual bool Stop() = 0;
+  virtual std::unique_ptr<Record> GetRecord() = 0;
+  virtual const RecordStat& GetStat() const = 0;
+};
+
+// To reduce sample lost rate when recording dwarf based call graph, RecordReadThread uses a
+// separate high priority (nice -20) thread to read records from kernel buffers to a RecordBuffer.
+class RecordReadThread : public RecordReadHelper {
  public:
   RecordReadThread(size_t record_buffer_size, const perf_event_attr& attr, size_t min_mmap_pages,
                    size_t max_mmap_pages, size_t aux_buffer_size,
                    bool allow_truncating_samples = true, bool exclude_perf = false,
                    std::chrono::milliseconds etm_flush_interval = 100ms);
-  ~RecordReadThread();
+  ~RecordReadThread() override;
   void SetBufferLevels(size_t record_buffer_low_level, size_t record_buffer_critical_level) {
     record_buffer_low_level_ = record_buffer_low_level;
     record_buffer_critical_level_ = record_buffer_critical_level;
@@ -174,26 +198,22 @@ class RecordReadThread {
   // Below functions are called in the main thread:
 
   // When there are records in the RecordBuffer, data_callback will be called in the main thread.
-  bool RegisterDataCallback(IOEventLoop& loop, const std::function<bool()>& data_callback);
+  bool RegisterDataCallback(IOEventLoop& loop, const std::function<bool()>& data_callback) override;
   // Create and read kernel buffers for new event fds.
-  bool AddEventFds(const std::vector<EventFd*>& event_fds);
-  // Destroy kernel buffers of existing event fds.
-  bool RemoveEventFds(const std::vector<EventFd*>& event_fds);
+  bool AddEventFds(const std::vector<EventFd*>& event_fds) override;
   // Move all available records in kernel buffers to the RecordBuffer.
-  bool SyncKernelBuffer();
-  // Stop the read thread, no more records will be put into the RecordBuffer.
-  bool StopReadThread();
+  bool SyncKernelBuffer() override;
+  bool Stop() override;
 
   // If available, return the next record in the RecordBuffer, otherwise return nullptr.
-  std::unique_ptr<Record> GetRecord();
+  std::unique_ptr<Record> GetRecord() override;
 
-  const RecordStat& GetStat() const { return stat_; }
+  const RecordStat& GetStat() const override { return stat_; }
 
  private:
   enum Cmd {
     NO_CMD,
     CMD_ADD_EVENT_FDS,
-    CMD_REMOVE_EVENT_FDS,
     CMD_SYNC_KERNEL_BUFFER,
     CMD_STOP_THREAD,
   };
@@ -207,13 +227,13 @@ class RecordReadThread {
   Cmd GetCmd();
   bool HandleCmd(IOEventLoop& loop);
   bool HandleAddEventFds(IOEventLoop& loop, std::vector<EventFd*>& event_fds);
-  bool HandleRemoveEventFds(const std::vector<EventFd*>& event_fds);
   bool ReadRecordsFromKernelBuffer();
   void PushRecordToRecordBuffer(KernelRecordReader* kernel_record_reader);
   void ReadAuxDataFromKernelBuffer(bool* has_data);
   bool SendDataNotificationToMainThread();
   bool PeriodicallyReadETMData(IOEventLoop& loop);
   bool ReadETMData();
+  bool SyncKernelBufferOnThread();
 
   RecordBuffer record_buffer_;
   // When free size in record buffer is below low level, we cut stack data of sample records to 1K.
@@ -223,7 +243,7 @@ class RecordReadThread {
   size_t record_buffer_critical_level_;
   RecordParser record_parser_;
   perf_event_attr attr_;
-  size_t stack_size_in_sample_record_ = 0;
+  std::unordered_map<uint64_t, perf_event_attr> event_id_to_attr_;
   size_t min_mmap_pages_;
   size_t max_mmap_pages_;
   size_t aux_buffer_size_;
@@ -256,6 +276,38 @@ class RecordReadThread {
   std::unordered_set<EventFd*> event_fds_disabled_by_kernel_;
 
   RecordStat stat_;
+};
+
+// RecordReadPoll polls records from kernel buffers of event fds in the main thread
+// (via IOEventLoop). It uses a min-heap to merge and sort records from multiple event
+// fds by timestamp.
+class RecordReadPoll : public RecordReadHelper {
+ public:
+  RecordReadPoll(const perf_event_attr& attr, size_t mmap_pages);
+  ~RecordReadPoll() override;
+
+  bool RegisterDataCallback(IOEventLoop& loop, const std::function<bool()>& data_callback) override;
+  bool AddEventFds(const std::vector<EventFd*>& event_fds) override;
+  bool SyncKernelBuffer() override;
+  bool Stop() override;
+  std::unique_ptr<Record> GetRecord() override;
+  const RecordStat& GetStat() const override;
+
+ private:
+  bool SyncKernelBufferInternal();
+
+  perf_event_attr attr_;
+  size_t mmap_pages_;
+  RecordParser record_parser_;
+  std::function<bool()> data_callback_;
+  IOEventLoop* loop_ = nullptr;
+  bool stopped_ = false;
+
+  std::map<int, EventFd*> mapped_event_fds_;
+  std::vector<std::unique_ptr<KernelRecordReader>> kernel_record_readers_;
+  std::vector<KernelRecordReader*> reader_heap_;
+  KernelRecordReader* current_reader_ = nullptr;
+  std::vector<char> copy_buffer_;
 };
 
 }  // namespace simpleperf

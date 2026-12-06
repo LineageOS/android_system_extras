@@ -21,6 +21,18 @@
 #include <thread>
 #include <unordered_map>
 
+#if defined(__ANDROID__)
+#include <cutils/trace.h>
+#endif
+
+static bool IsAtraceEnabled() {
+#if defined(__ANDROID__)
+  return (atrace_get_enabled_tags() & ~ATRACE_TAG_ALWAYS) != 0;
+#else
+  return false;
+#endif
+}
+
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
@@ -34,7 +46,8 @@
 #include "event_type.h"
 #include "perf_regs.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/app_utils.h"
+#include "utils/time_utils.h"
 
 namespace simpleperf {
 
@@ -65,7 +78,7 @@ bool IsDwarfCallChainSamplingSupported() {
   attr.sample_type |= PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER;
   attr.exclude_callchain_user = 1;
   attr.exclude_kernel = true;
-  attr.sample_regs_user = GetSupportedRegMask(GetTargetArch());
+  attr.sample_regs_user = GetSupportedRegMask(GetTargetArch(), false);
   attr.sample_stack_user = 8192;
   return IsEventAttrSupported(attr, type->name);
 }
@@ -183,6 +196,18 @@ bool IsKernelEventSupported() {
   return IsEventAttrSupported(attr, type->name);
 }
 
+bool IsKernelSupportVgRegister() {
+  auto version = GetKernelVersion();
+  return version && version.value() >= std::make_pair(6, 1);
+}
+
+bool IsSampleReadSupportedWithThreadInherit() {
+  // Support for PERF_SAMPLE_READ with inherit was introduced in kernel 6.12
+  // by commit 7e8b255650fcfa1d05a57e4093d8405e6d8dd488 ("Support PERF_SAMPLE_READ with inherit").
+  auto version = GetKernelVersion();
+  return version && version.value() >= std::make_pair(6, 12);
+}
+
 static bool IsKernelUsingContiguousAuxBuffer() {
   // Old kernels allocates contiguous pages for AUX buffer. This is changed by kernel patch
   // "perf/aux: Allocate non-contiguous AUX pages by default". The patch is available on Android
@@ -217,7 +242,16 @@ EventSelectionSet::~EventSelectionSet() {}
 
 bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_name, bool first_event,
                                                     EventSelection* selection, bool check) {
-  std::unique_ptr<EventTypeAndModifier> event_type = ParseEventType(event_name);
+  std::unique_ptr<EventTypeAndModifier> event_type;
+  if (IsEtmEventName(event_name)) {
+    auto etm_name = ETMRecorder::GetInstance().GetEtmEventNameWithConfigs(event_name, etm_options_);
+    if (!etm_name.has_value()) {
+      return false;
+    }
+    event_type = ParseEventType(etm_name.value());
+  } else {
+    event_type = ParseEventType(event_name);
+  }
   if (event_type == nullptr) {
     return false;
   }
@@ -239,12 +273,6 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
   selection->event_attr.exclude_guest = event_type->exclude_guest;
   selection->event_attr.precise_ip = event_type->precise_ip;
   if (event_type->event_type.IsEtmEvent()) {
-    auto& etm_recorder = ETMRecorder::GetInstance();
-    bool need_etr = event_type->event_type.name.find("etr") != std::string::npos;
-    if (auto result = etm_recorder.CheckEtmSupport(need_etr); !result.ok()) {
-      LOG(ERROR) << result.error();
-      return false;
-    }
 #if defined(__ANDROID__)
     // To prevent KASLR disclosure, disallow recording kernel ETM data for profileable apps.
     if (!selection->event_attr.exclude_kernel && IsInAppUid()) {
@@ -252,10 +280,6 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
       return false;
     }
 #endif
-    if (!ETMRecorder::GetInstance().SetEtmPerfEventAttr(event_type->event_type,
-                                                        selection->event_attr)) {
-      return false;
-    }
     if (IsKernelUsingContiguousAuxBuffer()) {
       // The kernel (rb_allocate_aux) allocates high order of pages based on aux_watermark.
       // To avoid that, use aux_watermark <= 1 page size.
@@ -274,7 +298,7 @@ bool EventSelectionSet::BuildAndCheckEventSelection(const std::string& event_nam
       selection->event_attr.sample_period = 1;
       // An ETM event can't be enabled without mmap aux buffer. So disable it by default.
       selection->event_attr.disabled = 1;
-    } else if (IsSpeEventName(event_name)) {
+    } else if (event_type->event_type.IsSpeEvent()) {
       selection->event_attr.freq = 0;
       // If min interval cannot be read from SPE HW, use default 4096.
       uint64_t min_interval = SPERecorder::GetInstance().GetMinInterval();
@@ -349,6 +373,9 @@ bool EventSelectionSet::AddEventType(const std::string& event_name, const Sample
 }
 
 bool EventSelectionSet::AddEventGroup(const std::vector<std::string>& event_names, bool check) {
+  if (event_names.empty()) {
+    return false;
+  }
   EventSelectionGroup group;
   bool first_event = groups_.empty();
   bool first_in_group = true;
@@ -358,17 +385,23 @@ bool EventSelectionSet::AddEventGroup(const std::vector<std::string>& event_name
       return false;
     }
     auto& event_type = selection.event_type_modifier.event_type;
-    if (event_type.IsEtmEvent()) {
-      has_aux_trace_etm_ = true;
-    }
-    if (first_in_group) {
-      if (event_type.IsPmuEvent() || event_type.IsSpeEvent()) {
+    if (event_type.IsEtmEvent() || event_type.IsSpeEvent()) {
+      if (HasAuxTrace()) {
+        LOG(ERROR) << "Only one aux trace event is supported";
+        return false;
+      }
+      if (event_type.IsEtmEvent()) {
+        has_aux_trace_etm_ = true;
+      } else {
+        has_aux_trace_spe_ = true;
+        selection.allowed_cpus = event_type.GetPmuCpumask();
+        SPERecorder::GetInstance().ReadSpeMidrInfo(selection.allowed_cpus);
+      }
+    } else {
+      has_sample_event_ = true;
+      if (event_type.IsPmuEvent()) {
         selection.allowed_cpus = event_type.GetPmuCpumask();
       }
-    }
-    if (IsSpeEventName(event_name)) {
-      has_aux_trace_spe_ = true;
-      SPERecorder::GetInstance().ReadSpeMidrInfo(selection.allowed_cpus);
     }
     first_event = false;
     first_in_group = false;
@@ -396,10 +429,9 @@ bool EventSelectionSet::AddCounters(const std::vector<std::string>& event_names)
     if (!BuildAndCheckEventSelection(event_name, false, &selection, true)) {
       return false;
     }
-    // Use a big sample_period to avoid getting samples for added counters.
+    // Set sample_period to 0 to avoid getting samples for added counters.
     selection.event_attr.freq = 0;
-    selection.event_attr.sample_period = INFINITE_SAMPLE_PERIOD;
-    selection.event_attr.inherit = 0;
+    selection.event_attr.sample_period = 0;
     groups_[0].selections.emplace_back(std::move(selection));
   }
   // Add counters in each sample.
@@ -618,10 +650,12 @@ bool EventSelectionSet::EnableDwarfCallChainSampling(uint32_t dump_stack_size) {
   }
   for (auto& group : groups_) {
     for (auto& selection : group.selections) {
+      bool supports_ext_regs = selection.event_type_modifier.event_type.SupportsExtensionRegs();
       selection.event_attr.sample_type |=
           PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER;
       selection.event_attr.exclude_callchain_user = 1;
-      selection.event_attr.sample_regs_user = GetSupportedRegMask(GetMachineArch());
+      selection.event_attr.sample_regs_user =
+          GetSupportedRegMask(GetMachineArch(), supports_ext_regs);
       selection.event_attr.sample_stack_user = dump_stack_size;
     }
   }
@@ -632,6 +666,14 @@ void EventSelectionSet::SetInherit(bool enable) {
   for (auto& group : groups_) {
     for (auto& selection : group.selections) {
       selection.event_attr.inherit = (enable ? 1 : 0);
+    }
+  }
+}
+
+void EventSelectionSet::EnablePerfFormatGroup() {
+  for (auto& group : groups_) {
+    for (auto& selection : group.selections) {
+      selection.event_attr.read_format |= PERF_FORMAT_GROUP;
     }
   }
 }
@@ -893,51 +935,150 @@ bool EventSelectionSet::ApplyTracepointFilters() {
   return true;
 }
 
-static bool ReadCounter(EventFd* event_fd, CounterInfo* counter) {
-  if (!event_fd->ReadCounter(&counter->counter)) {
-    return false;
+void EventSelectionSet::InitializeCountersMetadata(std::vector<CountersInfo>& counters) {
+  counters.clear();
+  size_t total_selections = 0;
+  for (const auto& group : groups_) {
+    total_selections += group.selections.size();
   }
-  counter->tid = event_fd->ThreadId();
-  counter->cpu = event_fd->Cpu();
-  return true;
-}
+  counters.resize(total_selections);
 
-bool EventSelectionSet::ReadCounters(std::vector<CountersInfo>* counters) {
-  counters->clear();
+  size_t flat_index = 0;
   for (size_t i = 0; i < groups_.size(); ++i) {
-    for (auto& selection : groups_[i].selections) {
-      CountersInfo counters_info;
+    const auto& group = groups_[i];
+    for (const auto& selection : group.selections) {
+      CountersInfo& counters_info = counters[flat_index++];
       counters_info.group_id = i;
       counters_info.event_name = selection.event_type_modifier.event_type.name;
       counters_info.event_modifier = selection.event_type_modifier.modifier;
       counters_info.counters = selection.hotplugged_counters;
-      for (auto& event_fd : selection.event_fds) {
-        CounterInfo counter;
-        if (!ReadCounter(event_fd.get(), &counter)) {
-          return false;
-        }
-        counters_info.counters.push_back(counter);
-      }
-      counters->push_back(counters_info);
+    }
+  }
+}
+
+bool EventSelectionSet::ReadGroupCounters(const EventSelectionGroup& group,
+                                          size_t group_leader_index,
+                                          std::vector<CountersInfo>& counters) {
+  auto& leader = group.selections[0];
+  size_t event_count = group.selections.size();
+  size_t fds_for_event = leader.event_fds.size();
+  for (size_t j = 0; j < event_count; ++j) {
+    counters[group_leader_index + j].counters.reserve(fds_for_event);
+  }
+  for (size_t fd_index = 0; fd_index < fds_for_event; ++fd_index) {
+    auto& leader_fd = leader.event_fds[fd_index];
+    std::vector<uint64_t> buffer;
+    if (!leader_fd->ReadGroupCounter(buffer, event_count)) {
+      return false;
+    }
+    CHECK_EQ(buffer[0], event_count);
+    uint64_t time_enabled = buffer[1];
+    uint64_t time_running = buffer[2];
+
+    for (size_t j = 0; j < event_count; ++j) {
+      uint64_t value = buffer[3 + 2 * j];
+      uint64_t id = buffer[3 + 2 * j + 1];
+
+      CountersInfo& counters_info = counters[group_leader_index + j];
+      counters_info.counters.emplace_back(leader_fd->ThreadId(), leader_fd->Cpu(),
+                                          PerfCounter{value, time_enabled, time_running, id});
     }
   }
   return true;
+}
+
+bool EventSelectionSet::ReadNonGroupCounters(const EventSelectionGroup& group,
+                                             size_t group_leader_index,
+                                             std::vector<CountersInfo>& counters) {
+  for (size_t j = 0; j < group.selections.size(); ++j) {
+    auto& selection = group.selections[j];
+    CountersInfo& counters_info = counters[group_leader_index + j];
+    counters_info.counters.reserve(selection.event_fds.size());
+    for (auto& event_fd : selection.event_fds) {
+      PerfCounter perf_counter;
+      if (!event_fd->ReadCounter(perf_counter)) {
+        return false;
+      }
+      counters_info.counters.emplace_back(event_fd->ThreadId(), event_fd->Cpu(), perf_counter);
+    }
+  }
+  return true;
+}
+
+bool EventSelectionSet::ReadCounters(std::vector<CountersInfo>& counters) {
+  InitializeCountersMetadata(counters);
+
+  size_t group_leader_index = 0;
+  for (const auto& group : groups_) {
+    bool use_group_read = (group.selections[0].event_attr.read_format & PERF_FORMAT_GROUP) != 0;
+    bool success = use_group_read ? ReadGroupCounters(group, group_leader_index, counters)
+                                  : ReadNonGroupCounters(group, group_leader_index, counters);
+    if (!success) {
+      return false;
+    }
+    group_leader_index += group.selections.size();
+  }
+
+  TraceCounters(counters);
+
+  return true;
+}
+
+void EventSelectionSet::TraceCounters(const std::vector<CountersInfo>& counters) {
+  if (!atrace_enabled_.has_value()) {
+    atrace_enabled_ = IsAtraceEnabled();
+  }
+  if (atrace_enabled_.value()) {
+    size_t group_leader_index = 0;
+    for (size_t i = 0; i < groups_.size(); ++i) {
+      auto& group = groups_[i];
+      bool use_group_read = (group.selections[0].event_attr.read_format & PERF_FORMAT_GROUP) != 0;
+
+      if (use_group_read) {
+        auto& leader = group.selections[0];
+        for (size_t fd_index = 0; fd_index < leader.event_fds.size(); ++fd_index) {
+          for (size_t j = 0; j < group.selections.size(); ++j) {
+            auto& event_fd = group.selections[j].event_fds[fd_index];
+            const CountersInfo& counters_info = counters[group_leader_index + j];
+            uint64_t value = counters_info.counters[fd_index].counter.value;
+            event_fd->TraceCounter(value);
+          }
+        }
+      } else {
+        for (size_t j = 0; j < group.selections.size(); ++j) {
+          auto& selection = group.selections[j];
+          const CountersInfo& counters_info = counters[group_leader_index + j];
+          for (size_t fd_index = 0; fd_index < selection.event_fds.size(); ++fd_index) {
+            auto& event_fd = selection.event_fds[fd_index];
+            uint64_t value = counters_info.counters[fd_index].counter.value;
+            event_fd->TraceCounter(value);
+          }
+        }
+      }
+      group_leader_index += group.selections.size();
+    }
+  }
 }
 
 bool EventSelectionSet::MmapEventFiles(size_t min_mmap_pages, size_t max_mmap_pages,
                                        size_t aux_buffer_size, size_t record_buffer_size,
                                        bool allow_truncating_samples, bool exclude_perf,
                                        std::chrono::milliseconds etm_flush_interval) {
-  record_read_thread_.reset(new simpleperf::RecordReadThread(
-      record_buffer_size, groups_[0].selections[0].event_attr, min_mmap_pages, max_mmap_pages,
-      aux_buffer_size, allow_truncating_samples, exclude_perf, etm_flush_interval));
+  if (for_stat_cmd_) {
+    record_read_helper_.reset(
+        new simpleperf::RecordReadPoll(groups_[0].selections[0].event_attr, max_mmap_pages));
+  } else {
+    record_read_helper_.reset(new simpleperf::RecordReadThread(
+        record_buffer_size, groups_[0].selections[0].event_attr, min_mmap_pages, max_mmap_pages,
+        aux_buffer_size, allow_truncating_samples, exclude_perf, etm_flush_interval));
+  }
   return true;
 }
 
 bool EventSelectionSet::PrepareToReadMmapEventData(const std::function<bool(Record*)>& callback) {
   // Prepare record callback function.
   record_callback_ = callback;
-  if (!record_read_thread_->RegisterDataCallback(*loop_,
+  if (!record_read_helper_->RegisterDataCallback(*loop_,
                                                  [this]() { return ReadMmapEventData(true); })) {
     return false;
   }
@@ -949,11 +1090,14 @@ bool EventSelectionSet::PrepareToReadMmapEventData(const std::function<bool(Reco
       }
     }
   }
-  return record_read_thread_->AddEventFds(event_fds);
+  return record_read_helper_->AddEventFds(event_fds);
 }
 
 bool EventSelectionSet::SyncKernelBuffer() {
-  return record_read_thread_->SyncKernelBuffer();
+  if (!record_read_helper_) {
+    return true;
+  }
+  return record_read_helper_->SyncKernelBuffer();
 }
 
 // Read records from the RecordBuffer. If with_time_limit is false, read until the RecordBuffer is
@@ -964,8 +1108,8 @@ bool EventSelectionSet::ReadMmapEventData(bool with_time_limit) {
     start_time_in_ns = GetSystemClock();
   }
   std::unique_ptr<Record> r;
-  while ((r = record_read_thread_->GetRecord()) != nullptr) {
-    if (!record_callback_(r.get())) {
+  while ((r = record_read_helper_->GetRecord()) != nullptr) {
+    if (record_callback_ && !record_callback_(r.get())) {
       return false;
     }
     if (with_time_limit && (GetSystemClock() - start_time_in_ns) >= 1e8) {
@@ -976,6 +1120,9 @@ bool EventSelectionSet::ReadMmapEventData(bool with_time_limit) {
 }
 
 bool EventSelectionSet::FinishReadMmapEventData() {
+  if (!record_read_helper_) {
+    return true;
+  }
   return ReadMmapEventData(false);
 }
 
@@ -985,92 +1132,105 @@ EventSelectionSet::EventSelection& EventSelectionSet::GetFirstEventSelection() {
   return groups_[0].selections[0];
 }
 
-void EventSelectionSet::SetOnlyRecordingThreadNames() {
+void EventSelectionSet::SetRecordingThreadNamesForStatCmd() {
   EventSelection& event = GetFirstEventSelection();
   event.event_attr.comm = 1;
-  event.event_attr.mmap = 0;
-  event.event_attr.mmap2 = 0;
-  event.event_attr.freq = 0;
-  event.event_attr.sample_period = INT64_MAX;
-  // Set sample_type to 0 to avoid triggering samples from software events.
-  event.event_attr.sample_type = 0;
 }
 
-bool EventSelectionSet::MmapEventFilesForThreadNames(const std::set<pid_t>& threads,
-                                                     size_t mmap_pages) {
-  EventSelection& event = GetFirstEventSelection();
-  for (auto& fd : event.event_fds) {
-    if (threads.count(fd->ThreadId()) == 1) {
-      int cpu = fd->Cpu();
-      auto it = thread_name_mapped_event_fds_.find(cpu);
-      if (it == thread_name_mapped_event_fds_.end()) {
-        if (!fd->CreateMappedBuffer(mmap_pages, true)) {
-          return false;
-        }
-        thread_name_mapped_event_fds_[cpu] = fd.get();
-      } else {
-        if (!fd->ShareMappedBuffer(*(it->second), true)) {
-          return false;
+bool EventSelectionSet::AddThreadsToMmapEventData(const std::set<pid_t>& threads) {
+  std::vector<EventFd*> event_fds;
+  for (auto& group : groups_) {
+    for (auto& selection : group.selections) {
+      for (auto& event_fd : selection.event_fds) {
+        if (threads.count(event_fd->ThreadId()) == 1) {
+          event_fds.push_back(event_fd.get());
         }
       }
+    }
+  }
+  return record_read_helper_->AddEventFds(event_fds);
+}
+
+bool EventSelectionSet::SetIntervalEventForStatCmd(const std::string& interval_event_name,
+                                                   const SampleRate& sample_rate) {
+  if (groups_.empty()) {
+    groups_.emplace_back();
+  }
+  if (groups_.size() > 1) {
+    LOG(ERROR) << "Only one event group is allowed when interval event is used.";
+    return false;
+  }
+  std::unique_ptr<EventTypeAndModifier> interval_event = ParseEventType(interval_event_name);
+  if (interval_event == nullptr) {
+    return false;
+  }
+  if (interval_event->event_type.IsEtmEvent() || interval_event->event_type.IsSpeEvent()) {
+    LOG(ERROR) << "Interval event cannot be ETM or SPE event: " << interval_event_name;
+    return false;
+  }
+  auto& group = groups_[0];
+  auto it = std::find_if(
+      group.selections.begin(), group.selections.end(),
+      [&](const EventSelection& s) { return s.event_type_modifier.name == interval_event->name; });
+  if (it == group.selections.end()) {
+    EventSelection selection;
+    if (!BuildAndCheckEventSelection(interval_event_name, false, &selection, true)) {
+      return false;
+    }
+    auto& event_type = selection.event_type_modifier.event_type;
+    if (event_type.IsPmuEvent()) {
+      selection.allowed_cpus = event_type.GetPmuCpumask();
+    }
+    group.selections.insert(group.selections.begin(), std::move(selection));
+  } else {
+    // Move to front (leader)
+    if (it != group.selections.begin()) {
+      std::swap(*group.selections.begin(), *it);
+    }
+  }
+  // Configure flags
+  for (size_t i = 0; i < group.selections.size(); ++i) {
+    auto& selection = group.selections[i];
+    selection.event_attr.sample_type |= PERF_SAMPLE_READ;
+    selection.event_attr.read_format |= PERF_FORMAT_GROUP;
+    if (i > 0) {
+      selection.event_attr.sample_period = 0;
+      selection.event_attr.freq = 0;
+    } else {
+      if (sample_rate.UseFreq()) {
+        selection.event_attr.freq = 1;
+        selection.event_attr.sample_freq = sample_rate.sample_freq;
+      } else {
+        selection.event_attr.freq = 0;
+        selection.event_attr.sample_period = sample_rate.sample_period;
+      }
+      group.set_sample_rate = true;
     }
   }
   return true;
 }
 
-bool EventSelectionSet::ReadThreadNameRecords(const std::function<bool(Record*)>& callback) {
-  std::vector<KernelRecordReader> kernel_record_readers;
-  for (auto& pair : thread_name_mapped_event_fds_) {
-    kernel_record_readers.emplace_back(pair.second);
-  }
-  std::vector<KernelRecordReader*> readers;
-  for (auto& reader : kernel_record_readers) {
-    if (reader.GetDataFromKernelBuffer()) {
-      readers.push_back(&reader);
+std::unordered_map<uint64_t, EventTypeAndModifier> EventSelectionSet::GetEventTypeAndModifiersById()
+    const {
+  std::unordered_map<uint64_t, EventTypeAndModifier> result;
+  for (const auto& group : groups_) {
+    for (const auto& selection : group.selections) {
+      for (const auto& fd : selection.event_fds) {
+        result[fd->Id()] = selection.event_type_modifier;
+      }
     }
   }
-  if (readers.empty()) {
-    return true;
-  }
+  return result;
+}
 
-  const perf_event_attr& attr = readers[0]->GetEventFd()->attr();
-  RecordParser record_parser(attr);
-  std::vector<char> buffer;
-  auto process_record = [&](KernelRecordReader* reader) {
-    const perf_event_header& header = reader->RecordHeader();
-    if (buffer.size() < header.size) {
-      buffer.resize(header.size);
-    }
-    reader->ReadRecord(0, header.size, buffer.data());
-    std::unique_ptr<Record> r =
-        ReadRecordFromBuffer(attr, buffer.data(), buffer.data() + header.size);
-    return r && callback(r.get());
-  };
-
-  // Use heap to process records in time order.
-  for (auto& reader : readers) {
-    reader->MoveToNextRecord(record_parser);
-  }
-  std::make_heap(readers.begin(), readers.end(), CompareRecordTime);
-  size_t size = readers.size();
-  while (size > 0) {
-    std::pop_heap(readers.begin(), readers.begin() + size, CompareRecordTime);
-    if (!process_record(readers[size - 1])) {
-      return false;
-    }
-    if (readers[size - 1]->MoveToNextRecord(record_parser)) {
-      std::push_heap(readers.begin(), readers.begin() + size, CompareRecordTime);
-    } else {
-      size--;
-    }
+bool EventSelectionSet::StopKernelBufferUpdate() {
+  if (record_read_helper_) {
+    return record_read_helper_->Stop();
   }
   return true;
 }
 
 void EventSelectionSet::CloseEventFiles() {
-  if (record_read_thread_) {
-    record_read_thread_->StopReadThread();
-  }
   for (auto& group : groups_) {
     for (auto& event : group.selections) {
       event.event_fds.clear();
@@ -1138,6 +1298,22 @@ bool EventSelectionSet::EnableETMEvents() {
     }
   }
   return true;
+}
+
+std::optional<TimeConvRecord> EventSelectionSet::CreateTimeConvRecord() {
+  for (auto& group : groups_) {
+    for (auto& sel : group.selections) {
+      for (auto& fd : sel.event_fds) {
+        if (fd->HasMappedBuffer()) {
+          if (auto tc = fd->GetTimeConv()) {
+            return TimeConvRecord(tc->time_shift, tc->time_mult, tc->time_zero, tc->time_cycles,
+                                  tc->time_mask, tc->cap_user_time_zero, tc->cap_user_time_short);
+          }
+        }
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 }  // namespace simpleperf

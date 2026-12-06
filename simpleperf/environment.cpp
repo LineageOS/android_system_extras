@@ -26,23 +26,26 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <procinfo/process.h>
 #include <procinfo/process_map.h>
 
 #if defined(__ANDROID__)
 #include <android-base/properties.h>
-#include <cutils/android_filesystem_config.h>
 #endif
 
 #include "IOEventLoop.h"
@@ -51,7 +54,9 @@
 #include "kallsyms.h"
 #include "read_elf.h"
 #include "thread_tree.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/system_utils.h"
 #include "workload.h"
 
 namespace simpleperf {
@@ -165,7 +170,7 @@ std::vector<pid_t> GetThreadsInProcess(pid_t pid) {
 }
 
 bool IsThreadAlive(pid_t tid) {
-  return IsDir(android::base::StringPrintf("/proc/%d", tid));
+  return IsDir(android::base::StrCat("/proc/", std::to_string(tid)));
 }
 
 bool GetProcessForThread(pid_t tid, pid_t* pid) {
@@ -221,7 +226,7 @@ bool GetModuleBuildId(const std::string& module_name, BuildId* build_id,
  */
 static const char* perf_event_allow_path = "/proc/sys/kernel/perf_event_paranoid";
 
-static std::optional<int> ReadPerfEventAllowStatus() {
+std::optional<int> ReadPerfEventAllowStatus() {
   std::string s;
   if (!android::base::ReadFileToString(perf_event_allow_path, &s)) {
     PLOG(DEBUG) << "failed to read " << perf_event_allow_path;
@@ -436,7 +441,7 @@ bool SetPerfEventMlockKb(uint64_t mlock_kb) {
 ArchType GetMachineArch() {
 #if defined(__i386__)
   // For 32 bit x86 build, we can't get machine arch by uname().
-  ArchType arch = ARCH_UNSUPPORTED;
+  ArchType arch = ArchType::UNSUPPORTED;
   std::unique_ptr<FILE, decltype(&pclose)> fp(popen("uname -m", "re"), pclose);
   if (fp) {
     char machine[40];
@@ -452,7 +457,7 @@ ArchType GetMachineArch() {
   }
   ArchType arch = GetArchType(uname_buf.machine);
 #endif
-  if (arch != ARCH_UNSUPPORTED) {
+  if (arch != ArchType::UNSUPPORTED) {
     return arch;
   }
   return GetTargetArch();
@@ -587,7 +592,7 @@ bool InAppRunner::RunCmdInApp(const std::string& cmd, const std::vector<std::str
                               bool need_tracepoint_events) {
   // 1. Build cmd args running in app's context.
   std::vector<std::string> args = GetPrefixArgs(cmd);
-  args.insert(args.end(), {"--in-app", "--log", GetLogSeverityName()});
+  args.insert(args.end(), {"--in-app", "--log", std::string(GetLogSeverityName())});
   if (log_to_android_buffer) {
     args.emplace_back("--log-to-android-buffer");
   }
@@ -1048,31 +1053,6 @@ std::optional<std::pair<int, int>> GetKernelVersion() {
     kernel_version = std::make_pair(major, minor);
   }
   return kernel_version;
-}
-
-#if defined(__ANDROID__)
-bool IsInAppUid() {
-  return getuid() % AID_USER_OFFSET >= AID_APP_START;
-}
-#endif
-
-std::optional<uid_t> GetProcessUid(pid_t pid) {
-  std::string status_file = "/proc/" + std::to_string(pid) + "/status";
-  LineReader reader(status_file);
-  if (!reader.Ok()) {
-    return std::nullopt;
-  }
-
-  std::string* line;
-  while ((line = reader.ReadLine()) != nullptr) {
-    if (android::base::StartsWith(*line, "Uid:")) {
-      uid_t uid;
-      if (sscanf(line->data() + strlen("Uid:"), "%u", &uid) == 1) {
-        return uid;
-      }
-    }
-  }
-  return std::nullopt;
 }
 
 namespace {

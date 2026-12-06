@@ -16,19 +16,29 @@
 
 #include "record.h"
 
-#include <inttypes.h>
 #include <algorithm>
+#include <bit>
+#include <ios>
+#include <memory>
+#include <print>
 #include <unordered_map>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <android-base/logging.h>
 #include <android-base/macros.h>
-#include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 
 #include "OfflineUnwinder.h"
 #include "dso.h"
 #include "perf_regs.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/math_utils.h"
+#include "utils/string_utils.h"
 
 namespace simpleperf {
 
@@ -65,6 +75,7 @@ static std::string RecordTypeToString(int record_type) {
       {PERF_RECORD_TRACING_DATA, "tracing_data"},
       {PERF_RECORD_AUXTRACE_INFO, "auxtrace_info"},
       {PERF_RECORD_AUXTRACE, "auxtrace"},
+      {PERF_RECORD_TIME_CONV, "time_conv"},
       {PERF_RECORD_ITRACE_START, "itrace_start"},
       {SIMPLE_PERF_RECORD_KERNEL_SYMBOL, "kernel_symbol"},
       {SIMPLE_PERF_RECORD_DSO, "dso"},
@@ -80,7 +91,7 @@ static std::string RecordTypeToString(int record_type) {
   if (it != record_type_names.end()) {
     return it->second;
   }
-  return android::base::StringPrintf("unknown(%d)", record_type);
+  return android::base::StrCat("unknown(", std::to_string(record_type), ")");
 }
 
 template <>
@@ -108,7 +119,7 @@ bool SampleId::ReadFromBinaryFormat(const perf_event_attr& attr, const char* p, 
     const uint64_t sample_id_mask = PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ID |
                                     PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_CPU |
                                     PERF_SAMPLE_IDENTIFIER;
-    CHECK_SIZE_U64(p, end, __builtin_popcountll(sample_type & sample_id_mask));
+    CHECK_SIZE_U64(p, end, std::popcount(sample_type & sample_id_mask));
     if (sample_type & PERF_SAMPLE_TID) {
       MoveFromBinaryFormat(tid_data, p);
     }
@@ -211,8 +222,7 @@ Record::Record(Record&& other) noexcept {
 bool Record::ParseHeader(char*& p, char*& end) {
   binary_ = p;
   CHECK(end != nullptr);
-  CHECK_SIZE(p, end, sizeof(perf_event_header));
-  if (!header.Parse(p)) {
+  if (!header.Parse(p, end)) {
     return false;
   }
   CHECK_SIZE(p, end, header.size);
@@ -467,7 +477,7 @@ bool SampleRecord::Parse(const perf_event_attr& attr, char* p, char* end) {
   const uint64_t sample_mask = PERF_SAMPLE_IDENTIFIER | PERF_SAMPLE_IP | PERF_SAMPLE_TID |
                                PERF_SAMPLE_TIME | PERF_SAMPLE_ADDR | PERF_SAMPLE_ID |
                                PERF_SAMPLE_STREAM_ID | PERF_SAMPLE_CPU | PERF_SAMPLE_PERIOD;
-  CHECK_SIZE_U64(p, end, __builtin_popcountll(sample_type & sample_mask));
+  CHECK_SIZE_U64(p, end, std::popcount(sample_type & sample_mask));
 
   // Set a default id value to report correctly even if ID is not recorded.
   id_data.id = 0;
@@ -566,7 +576,7 @@ bool SampleRecord::Parse(const perf_event_attr& attr, char* p, char* end) {
       regs_user_data.regs = nullptr;
     } else {
       regs_user_data.reg_mask = attr.sample_regs_user;
-      size_t bit_nr = __builtin_popcountll(regs_user_data.reg_mask);
+      size_t bit_nr = std::popcount(regs_user_data.reg_mask);
       CHECK_SIZE_U64(p, end, bit_nr);
       regs_user_data.reg_nr = bit_nr;
       regs_user_data.regs = reinterpret_cast<uint64_t*>(p);
@@ -600,18 +610,19 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
                            uint32_t tid, uint64_t time, uint32_t cpu, uint64_t period,
                            uint64_t addr, const PerfSampleReadType& read_data,
                            const std::vector<uint64_t>& ips, const std::vector<char>& stack,
-                           uint64_t dyn_stack_size, bool in_kernel,
-                           uint64_t additional_sample_type) {
+                           uint64_t dyn_stack_size, bool in_kernel, uint64_t additional_sample_type,
+                           const std::vector<uint64_t>& user_regs) {
   SetTypeAndMisc(PERF_RECORD_SAMPLE, in_kernel ? PERF_RECORD_MISC_KERNEL : PERF_RECORD_MISC_USER);
   sample_type = attr.sample_type;
   if (sample_type != 0) {
     sample_type |= additional_sample_type;
   }
   read_format = attr.read_format;
-  CHECK_EQ(0u, sample_type &
-                   ~(PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ID |
-                     PERF_SAMPLE_CPU | PERF_SAMPLE_PERIOD | PERF_SAMPLE_READ | PERF_SAMPLE_ADDR |
-                     PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER));
+  CHECK_EQ(0u,
+           sample_type & ~(PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ID |
+                           PERF_SAMPLE_CPU | PERF_SAMPLE_PERIOD | PERF_SAMPLE_READ |
+                           PERF_SAMPLE_ADDR | PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_REGS_USER |
+                           PERF_SAMPLE_STACK_USER | PERF_SAMPLE_IDENTIFIER));
   ip_data.ip = ip;
   addr_data.addr = addr;
   tid_data.pid = pid;
@@ -625,24 +636,38 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   callchain_data.ip_nr = ips.size();
   raw_data.size = 0;
   branch_stack_data.stack_nr = 0;
-  regs_user_data.abi = 0;
-  regs_user_data.reg_mask = 0;
-  regs_user_data.reg_nr = 0;
+
+  if (!user_regs.empty()) {
+    regs_user_data.abi = PERF_SAMPLE_REGS_ABI_64;
+    regs_user_data.reg_mask = attr.sample_regs_user;
+    regs_user_data.reg_nr = user_regs.size();
+    regs_user_data.regs = const_cast<uint64_t*>(user_regs.data());
+    CHECK_EQ(user_regs.size(), std::popcount(attr.sample_regs_user));
+  } else {
+    regs_user_data.abi = 0;
+    regs_user_data.reg_mask = 0;
+    regs_user_data.reg_nr = 0;
+    regs_user_data.regs = nullptr;
+  }
+
   stack_user_data.size = stack.size();
   stack_user_data.dyn_size = dyn_stack_size;
 
   uint32_t size = header_size();
+  if (sample_type & PERF_SAMPLE_IDENTIFIER) {
+    size += sizeof(id_data);
+  }
   if (sample_type & PERF_SAMPLE_IP) {
     size += sizeof(ip_data);
-  }
-  if (sample_type & PERF_SAMPLE_ADDR) {
-    size += sizeof(addr_data);
   }
   if (sample_type & PERF_SAMPLE_TID) {
     size += sizeof(tid_data);
   }
   if (sample_type & PERF_SAMPLE_TIME) {
     size += sizeof(time_data);
+  }
+  if (sample_type & PERF_SAMPLE_ADDR) {
+    size += sizeof(addr_data);
   }
   if (sample_type & PERF_SAMPLE_ID) {
     size += sizeof(id_data);
@@ -665,6 +690,9 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   }
   if (sample_type & PERF_SAMPLE_REGS_USER) {
     size += sizeof(uint64_t);
+    if (regs_user_data.abi != 0) {
+      size += regs_user_data.reg_nr * sizeof(uint64_t);
+    }
   }
   if (sample_type & PERF_SAMPLE_STACK_USER) {
     size += sizeof(uint64_t) + (stack.empty() ? 0 : stack.size() + sizeof(uint64_t));
@@ -674,17 +702,20 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   char* new_binary = new char[size];
   char* p = new_binary;
   MoveToBinaryFormat(header, p);
+  if (sample_type & PERF_SAMPLE_IDENTIFIER) {
+    MoveToBinaryFormat(id_data, p);
+  }
   if (sample_type & PERF_SAMPLE_IP) {
     MoveToBinaryFormat(ip_data, p);
-  }
-  if (sample_type & PERF_SAMPLE_ADDR) {
-    MoveToBinaryFormat(addr_data, p);
   }
   if (sample_type & PERF_SAMPLE_TID) {
     MoveToBinaryFormat(tid_data, p);
   }
   if (sample_type & PERF_SAMPLE_TIME) {
     MoveToBinaryFormat(time_data, p);
+  }
+  if (sample_type & PERF_SAMPLE_ADDR) {
+    MoveToBinaryFormat(addr_data, p);
   }
   if (sample_type & PERF_SAMPLE_ID) {
     MoveToBinaryFormat(id_data, p);
@@ -720,6 +751,10 @@ SampleRecord::SampleRecord(const perf_event_attr& attr, uint64_t id, uint64_t ip
   }
   if (sample_type & PERF_SAMPLE_REGS_USER) {
     MoveToBinaryFormat(regs_user_data.abi, p);
+    if (regs_user_data.abi != 0) {
+      regs_user_data.regs = reinterpret_cast<uint64_t*>(p);
+      MoveToBinaryFormat(user_regs.data(), user_regs.size(), p);
+    }
   }
   if (sample_type & PERF_SAMPLE_STACK_USER) {
     MoveToBinaryFormat(stack_user_data.size, p);
@@ -948,11 +983,11 @@ void SampleRecord::DumpData(size_t indent) const {
     while (p < end) {
       PrintIndented(indent + 1, "");
       for (size_t i = 0; i < 4 && p < end; ++i, ++p) {
-        printf(" %016" PRIx64, *p);
+        std::print(" {:016x}", *p);
       }
-      printf("\n");
+      std::println("");
     }
-    printf("\n");
+    std::println("");
   }
 }
 
@@ -1131,12 +1166,15 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
         (data->aux_type == AUX_TYPE_SPE && data->version == 1))) {
     return false;
   }
-  for (uint32_t i = 0; i < data->nr_cpu; ++i) {
+  uint32_t nr_cpu = data->nr_cpu;
+  while (nr_cpu > 0) {
     CHECK_SIZE(p, end, sizeof(uint64_t));
     uint64_t magic = *reinterpret_cast<uint64_t*>(p);
     if (magic == MAGIC_ETM4) {
-      CHECK_SIZE(p, end, sizeof(ETM4Info));
-      ETM4Info& e = *reinterpret_cast<ETM4Info*>(p);
+      CHECK_SIZE(p, end, sizeof(ETM4Info<0>));
+      ETM4Info<0>& e = *reinterpret_cast<ETM4Info<0>*>(p);
+      // We expect at least 7 trcparams for ETM4.
+      if (e.nrtrcparams < 7) return false;
       uint64_t size;
       if (__builtin_add_overflow(e.nrtrcparams, 3, &size) ||
           __builtin_mul_overflow(size, sizeof(uint64_t), &size)) {
@@ -1145,8 +1183,10 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
       CHECK_SIZE(p, end, size);
       p += size;
     } else if (magic == MAGIC_ETE) {
-      CHECK_SIZE(p, end, sizeof(ETEInfo));
-      ETEInfo& e = *reinterpret_cast<ETEInfo*>(p);
+      CHECK_SIZE(p, end, sizeof(ETEInfo<0>));
+      ETEInfo<0>& e = *reinterpret_cast<ETEInfo<0>*>(p);
+      // We expect at least 8 trcparams for ETE.
+      if (e.nrtrcparams < 8) return false;
       uint64_t size;
       if (__builtin_add_overflow(e.nrtrcparams, 3, &size) ||
           __builtin_mul_overflow(size, sizeof(uint64_t), &size)) {
@@ -1160,16 +1200,18 @@ bool AuxTraceInfoRecord::Parse(const perf_event_attr&, char* p, char* end) {
     } else {
       return false;
     }
+    nr_cpu--;
   }
   return p == end;
 }
 
-AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo>& ete_info) {
+AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data,
+                                       const std::vector<ETEInfo<1>>& ete_info) {
   SetTypeAndMisc(PERF_RECORD_AUXTRACE_INFO, 0);
 
   uint32_t size = header_size() + sizeof(DataType);
   for (auto& ete : ete_info) {
-    size += (ete.trcdevarch == 0) ? sizeof(ETM4Info) : sizeof(ETEInfo);
+    size += (ete.trcdevarch == 0) ? sizeof(ETM4Info<1>) : sizeof(ETEInfo<1>);
   }
   SetSize(size);
   char* new_binary = new char[size];
@@ -1179,11 +1221,23 @@ AuxTraceInfoRecord::AuxTraceInfoRecord(const DataType& data, const std::vector<E
   MoveToBinaryFormat(data, p);
   for (auto& ete : ete_info) {
     if (ete.trcdevarch == 0) {
-      ETM4Info etm4;
-      static_assert(sizeof(ETM4Info) + sizeof(uint64_t) == sizeof(ETEInfo));
-      memcpy(&etm4, &ete, sizeof(ETM4Info));
+      CHECK_EQ(ete.nrtrcparams, 8);
+      ETM4Info<1> etm4;
+      static_assert(sizeof(ETM4Info<1>) + sizeof(uint64_t) == sizeof(ETEInfo<1>));
+      etm4.magic = ete.magic;
+      etm4.cpu = ete.cpu;
+      etm4.nrtrcparams = ete.nrtrcparams;
+      etm4.trcconfigr = ete.trcconfigr;
+      etm4.trctraceidr = ete.trctraceidr;
+      etm4.trcidr0 = ete.trcidr0;
+      etm4.trcidr1 = ete.trcidr1;
+      etm4.trcidr2 = ete.trcidr2;
+      etm4.trcidr8 = ete.trcidr8;
+      etm4.trcauthstatus = ete.trcauthstatus;
+      etm4.optional_fields[0] = ete.optional_fields[0];
       MoveToBinaryFormat(etm4, p);
     } else {
+      CHECK_EQ(ete.nrtrcparams, 9);
       MoveToBinaryFormat(ete, p);
     }
   }
@@ -1214,9 +1268,10 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
   indent++;
   uint64_t* info = data->info;
 
-  for (int i = 0; i < data->nr_cpu; i++) {
+  uint32_t nr_cpu = data->nr_cpu;
+  while (nr_cpu > 0) {
     if (info[0] == MAGIC_ETM4) {
-      ETM4Info& e = *reinterpret_cast<ETM4Info*>(info);
+      ETM4Info<0>& e = *reinterpret_cast<ETM4Info<0>*>(info);
       PrintIndented(indent, "magic 0x{:x}\n", e.magic);
       PrintIndented(indent, "cpu {}\n", e.cpu);
       PrintIndented(indent, "nrtrcparams {}\n", e.nrtrcparams);
@@ -1227,9 +1282,10 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "trcidr2 0x{:x}\n", e.trcidr2);
       PrintIndented(indent, "trcidr8 0x{:x}\n", e.trcidr8);
       PrintIndented(indent, "trcauthstatus 0x{:x}\n", e.trcauthstatus);
+      if (auto ts_source = e.ts_source()) PrintIndented(indent, "ts_source 0x{:x}\n", *ts_source);
       info += e.nrtrcparams + 3;
     } else if (info[0] == MAGIC_ETE) {
-      ETEInfo& e = *reinterpret_cast<ETEInfo*>(info);
+      ETEInfo<0>& e = *reinterpret_cast<ETEInfo<0>*>(info);
       PrintIndented(indent, "magic 0x{:x}\n", e.magic);
       PrintIndented(indent, "cpu {}\n", e.cpu);
       PrintIndented(indent, "nrtrcparams {}\n", e.nrtrcparams);
@@ -1241,6 +1297,7 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "trcidr8 0x{:x}\n", e.trcidr8);
       PrintIndented(indent, "trcauthstatus 0x{:x}\n", e.trcauthstatus);
       PrintIndented(indent, "trcdevarch 0x{:x}\n", e.trcdevarch);
+      if (auto ts_source = e.ts_source()) PrintIndented(indent, "ts_source 0x{:x}\n", *ts_source);
       info += e.nrtrcparams + 3;
     } else {
       CHECK_EQ(info[0], MAGIC_SPE);
@@ -1252,6 +1309,7 @@ void AuxTraceInfoRecord::DumpData(size_t indent) const {
       PrintIndented(indent, "enabled 0x{:x}\n", e.enabled);
       info = reinterpret_cast<uint64_t*>(&e + 1);
     }
+    nr_cpu--;
   }
 }
 
@@ -1290,6 +1348,46 @@ void AuxTraceRecord::DumpData(size_t indent) const {
   PrintIndented(indent, "tid {}\n", data->tid);
   PrintIndented(indent, "cpu {}\n", data->cpu);
   PrintIndented(indent, "location.file_offset {}\n", location.file_offset);
+}
+
+TimeConvRecord::TimeConvRecord(uint64_t time_shift, uint64_t time_mult, uint64_t time_zero,
+                               uint64_t time_cycles, uint64_t time_mask, uint8_t cap_user_time_zero,
+                               uint8_t cap_user_time_short) {
+  SetTypeAndMisc(PERF_RECORD_TIME_CONV, 0);
+  SetSize(header_size() + sizeof(DataType));
+  char* new_binary = new char[size()];
+  char* p = new_binary;
+  MoveToBinaryFormat(header, p);
+  data = reinterpret_cast<DataType*>(p);
+  data->time_shift = time_shift;
+  data->time_mult = time_mult;
+  data->time_zero = time_zero;
+  data->time_cycles = time_cycles;
+  data->time_mask = time_mask;
+  data->cap_user_time_zero = cap_user_time_zero;
+  data->cap_user_time_short = cap_user_time_short;
+  memset(data->reserved, 0, sizeof(data->reserved));
+  UpdateBinary(new_binary);
+}
+
+bool TimeConvRecord::Parse(const perf_event_attr&, char* p, char* end) {
+  if (!ParseHeader(p, end)) {
+    return false;
+  }
+  data = reinterpret_cast<DataType*>(p);
+  CHECK_SIZE(p, end, sizeof(*data));
+  p += sizeof(*data);
+  return p == end;
+}
+
+void TimeConvRecord::DumpData(size_t indent) const {
+  PrintIndented(indent, "time_shift {}\n", data->time_shift);
+  PrintIndented(indent, "time_mult {}\n", data->time_mult);
+  PrintIndented(indent, "time_zero {}\n", data->time_zero);
+  PrintIndented(indent, "time_cycles {}\n", data->time_cycles);
+  PrintIndented(indent, "time_mask 0x{:x}\n", data->time_mask);
+  PrintIndented(indent, "cap_user_time_zero {}\n", data->cap_user_time_zero);
+  PrintIndented(indent, "cap_user_time_short {}\n", data->cap_user_time_short);
 }
 
 bool KernelSymbolRecord::Parse(const perf_event_attr&, char* p, char* end) {
@@ -1331,6 +1429,7 @@ bool DsoRecord::Parse(const perf_event_attr&, char* p, char* end) {
   MoveFromBinaryFormat(dso_id, p);
   MoveFromBinaryFormat(min_vaddr, p);
   size_t size = Align(SafeStrlen(p, end) + 1, 8);
+  CHECK_SIZE(p, end, size);
   dso_name = p;
   p += size;
   return p == end;
@@ -1371,6 +1470,7 @@ bool SymbolRecord::Parse(const perf_event_attr&, char* p, char* end) {
   MoveFromBinaryFormat(len, p);
   MoveFromBinaryFormat(dso_id, p);
   size_t size = Align(SafeStrlen(p, end) + 1, 8);
+  CHECK_SIZE(p, end, size);
   name = p;
   p += size;
   return p == end;
@@ -1559,7 +1659,7 @@ bool UnwindingResultRecord::Parse(const perf_event_attr&, char* p, char* end) {
   // regs_user_data
   MoveFromBinaryFormat(regs_user_data.abi, p);
   MoveFromBinaryFormat(regs_user_data.reg_mask, p);
-  size_t bit_nr = __builtin_popcountll(regs_user_data.reg_mask);
+  size_t bit_nr = std::popcount(regs_user_data.reg_mask);
   CHECK_SIZE_U64(p, end, bit_nr);
   regs_user_data.reg_nr = bit_nr;
   regs_user_data.regs = reinterpret_cast<uint64_t*>(p);
@@ -1664,11 +1764,11 @@ void UnwindingResultRecord::DumpData(size_t indent) const {
     while (p < end) {
       PrintIndented(indent + 1, "");
       for (size_t i = 0; i < 4 && p < end; ++i, ++p) {
-        printf(" %016" PRIx64, *p);
+        std::print(" {:016x}", *p);
       }
-      printf("\n");
+      std::println("");
     }
-    printf("\n");
+    std::println("");
   }
   if (callchain.length > 0) {
     PrintIndented(indent, "callchain length={}:\n", callchain.length);
@@ -1700,7 +1800,8 @@ bool DebugRecord::Parse(const perf_event_attr&, char* p, char* end) {
   }
   CHECK_SIZE_U64(p, end, 1);
   MoveFromBinaryFormat(time, p);
-  if (memchr(p, '\0', end - p) == nullptr) {
+  size_t len = SafeStrlen(p, end);
+  if (len == static_cast<size_t>(end - p)) {
     return false;
   }
   s = p;
@@ -1764,6 +1865,9 @@ std::unique_ptr<Record> ReadRecordFromBuffer(const perf_event_attr& attr, uint32
     case PERF_RECORD_AUXTRACE:
       r.reset(new AuxTraceRecord);
       break;
+    case PERF_RECORD_TIME_CONV:
+      r.reset(new TimeConvRecord);
+      break;
     case SIMPLE_PERF_RECORD_KERNEL_SYMBOL:
       r.reset(new KernelSymbolRecord);
       break;
@@ -1816,11 +1920,11 @@ std::vector<std::unique_ptr<Record>> ReadRecordsFromBuffer(const perf_event_attr
 }
 
 std::unique_ptr<Record> ReadRecordFromBuffer(const perf_event_attr& attr, char* p, char* end) {
-  if (static_cast<size_t>(end - p) < sizeof(perf_event_header)) {
+  RecordHeader header;
+  if (!header.Parse(p, end)) {
     return nullptr;
   }
-  auto header = reinterpret_cast<const perf_event_header*>(p);
-  return ReadRecordFromBuffer(attr, header->type, p, end);
+  return ReadRecordFromBuffer(attr, header.type, p, end);
 }
 
 }  // namespace simpleperf

@@ -17,7 +17,8 @@
 #include "RecordFilter.h"
 
 #include "environment.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/string_utils.h"
 
 using android::base::Split;
 using android::base::Trim;
@@ -154,7 +155,7 @@ class UidFilter : public RecordFilterCondition {
     if (auto it = pid_to_uid_map_.find(pid); it != pid_to_uid_map_.end()) {
       uid = it->second;
     } else {
-      uid = GetProcessUid(pid);
+      uid = GetUidForProcess(pid);
       pid_to_uid_map_[pid] = uid;
     }
     if (!uid) {

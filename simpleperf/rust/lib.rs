@@ -17,25 +17,23 @@
 //! This module implements safe wrappers for simpleperf operations required
 //! by profcollect.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 use std::path::Path;
 
 fn path_to_cstr(path: &Path) -> CString {
     CString::new(path.to_str().unwrap()).unwrap()
 }
 
-/// Returns whether the system has etm driver. ETM driver should be available immediately
-/// after boot.
-pub fn is_etm_driver_available() -> bool {
+/// Returns whether the system supports ETM tracing.
+pub fn is_etm_available(require_trbe: bool) -> bool {
     // SAFETY: This is always safe to call.
-    unsafe { simpleperf_profcollect_bindgen::IsETMDriverAvailable() }
+    unsafe { simpleperf_profcollect_bindgen::IsETMAvailable(require_trbe) }
 }
 
-/// Returns whether the system has etm device. ETM device may not be available immediately
-/// after boot.
-pub fn is_etm_device_available() -> bool {
+/// Returns whether the ETM device is ready to trace.
+pub fn is_etm_ready() -> bool {
     // SAFETY: This is always safe to call.
-    unsafe { simpleperf_profcollect_bindgen::IsETMDeviceAvailable() }
+    unsafe { simpleperf_profcollect_bindgen::IsETMReady() }
 }
 
 /// Returns whether the system support LBR recording.
@@ -93,5 +91,31 @@ pub fn run_device_config_cmd<'a>(args: &'a [&'a str]) -> &'a str {
         let c_str_ptr = ptr as *const c_char;
         let c_str = CStr::from_ptr(c_str_ptr);
         c_str.to_str().unwrap()
+    }
+}
+
+/// Application information.
+#[derive(Debug, Clone)]
+pub struct AppInfo {
+    /// The application ID.
+    pub app_id: u32,
+    /// Whether the application is profileable by the platform.
+    pub profileable: bool,
+}
+
+/// Get application information (App ID and profileable status) by package name.
+pub fn get_app_info(package_name: &str) -> Option<AppInfo> {
+    let c_package_name = CString::new(package_name).ok()?;
+    let mut raw_info =
+        simpleperf_profcollect_bindgen::ProfcollectAppInfo { app_id: 0, profileable: false };
+    // SAFETY: raw_info is created and valid within this scope, and is valid for the duration of
+    // this whole scope.
+    let ok = unsafe {
+        simpleperf_profcollect_bindgen::GetAppInfo(c_package_name.as_ptr(), &mut raw_info)
+    };
+    if ok {
+        Some(AppInfo { app_id: raw_info.app_id, profileable: raw_info.profileable })
+    } else {
+        None
     }
 }

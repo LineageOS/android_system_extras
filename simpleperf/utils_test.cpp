@@ -14,7 +14,14 @@
  * limitations under the License.
  */
 
-#include "utils.h"
+#include "utils/app_utils.h"
+#include "utils/archive_utils.h"
+#include "utils/binary_utils.h"
+#include "utils/cpu_thread_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/memory_utils.h"
+#include "utils/string_utils.h"
+#include "utils/system_utils.h"
 
 #include <gtest/gtest.h>
 
@@ -147,3 +154,101 @@ TEST(utils, ReadableCount) {
   ASSERT_EQ(ReadableCount(1000), "1,000");
   ASSERT_EQ(ReadableCount(123456789), "123,456,789");
 }
+
+// @CddTest = 6.1/C-0-2
+TEST(utils, BitsToString) {
+  // Verifies correct behavior for an empty vector.
+  ASSERT_EQ(BitsToString({}), "0b");
+
+  // Verifies correct behavior for a single bit.
+  ASSERT_EQ(BitsToString({true}), "0b1");
+  ASSERT_EQ(BitsToString({false}), "0b0");
+
+  // Verifies that bits are appended in reverse order (from rbegin to rend).
+  ASSERT_EQ(BitsToString({true, false}), "0b01");
+  ASSERT_EQ(BitsToString({false, true}), "0b10");
+
+  // Verifies correct behavior for a longer sequence.
+  ASSERT_EQ(BitsToString({true, false, true, false, true}), "0b10101");
+}
+
+TEST(utils, HasSystemWideRecordingAbility) {
+#if defined(__linux__)
+  std::optional<int> paranoid = ReadPerfEventAllowStatus();
+  bool paranoid_allow_cpu = paranoid.has_value() && paranoid.value() <= 0;
+  if (IsRoot() || paranoid_allow_cpu) {
+    ASSERT_TRUE(HasSystemWideRecordingAbility());
+  } else {
+    ASSERT_FALSE(HasSystemWideRecordingAbility());
+  }
+#else
+  ASSERT_FALSE(HasSystemWideRecordingAbility());
+#endif
+}
+
+#if defined(__ANDROID__)
+TEST(utils, GetAppInfo) {
+  TemporaryFile tf;
+  ASSERT_TRUE(android::base::WriteStringToFile(
+      "com.test.debuggable 10001 1 /data/user/0/com.test.debuggable gp none 0 12345 0\n"
+      "com.test.profileable_shell 10002 0 /data/user/0/com.test.profileable_shell gp none 1 "
+      "67890 1\n"
+      "com.test.profileable_platform 10003 0 /data/user/0/com.test.profileable_platform gp none 0 "
+      "1 1\n"
+      "com.test.non_profileable 10004 0 /data/user/0/com.test.non_profileable gp none 0 1 0\n"
+      "com.test.old_format 10005 0 /data/user/0/com.test.old_format gp none\n",
+      tf.path));
+
+  auto info = GetAppInfo("com.test.debuggable", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10001U);
+  ASSERT_FALSE(info->profileable);
+  ASSERT_EQ(info->version_code, 12345U);
+
+  info = GetAppInfo("com.test.profileable_shell", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10002U);
+  ASSERT_TRUE(info->profileable);
+  ASSERT_EQ(info->version_code, 67890U);
+
+  info = GetAppInfo("com.test.profileable_platform", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10003U);
+  ASSERT_TRUE(info->profileable);
+
+  info = GetAppInfo("com.test.non_profileable", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10004U);
+  ASSERT_FALSE(info->profileable);
+
+  info = GetAppInfo("com.test.old_format", tf.path);
+  ASSERT_TRUE(info.has_value());
+  ASSERT_EQ(info->app_id, 10005U);
+  ASSERT_FALSE(info->profileable);
+
+  ASSERT_FALSE(GetAppInfo("com.test.non_existent", tf.path).has_value());
+
+  auto map = GetAppInfoMap(tf.path);
+  ASSERT_EQ(map.size(), 5U);
+  ASSERT_EQ(map["com.test.debuggable"].version_code, 12345U);
+  ASSERT_EQ(map["com.test.profileable_shell"].version_code, 67890U);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(utils, GetAppIdFromUid) {
+  ASSERT_FALSE(GetAppIdFromUid(0).has_value());
+  ASSERT_FALSE(GetAppIdFromUid(1000).has_value());
+  ASSERT_EQ(GetAppIdFromUid(10100), std::optional<uint32_t>(10100u));
+  ASSERT_EQ(GetAppIdFromUid(100000 + 10100), std::optional<uint32_t>(10100u));
+  ASSERT_EQ(GetAppIdFromUid(200000 + 10100), std::optional<uint32_t>(10100u));
+}
+#endif  // defined(__ANDROID__)
+
+#if defined(__linux__)
+// @CddTest = 6.1/C-0-2
+TEST(cpu_thread_utils, GetUidForProcess) {
+  std::optional<uint32_t> uid = GetUidForProcess(getpid());
+  ASSERT_TRUE(uid.has_value());
+  ASSERT_EQ(uid.value(), getuid());
+}
+#endif

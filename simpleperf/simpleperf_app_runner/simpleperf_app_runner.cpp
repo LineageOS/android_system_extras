@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <print>
 
 #include <set>
 #include <string>
@@ -28,7 +29,6 @@
 
 #include <android-base/file.h>
 #include <android-base/parseint.h>
-#include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <packagelistparser/packagelistparser.h>
 #include <private/android_filesystem_config.h>
@@ -43,7 +43,6 @@ using android::base::ParseInt;
 using android::base::ParseUint;
 using android::base::Realpath;
 using android::base::StartsWith;
-using android::base::StringPrintf;
 using namespace simpleperf;
 
 // simpleperf_app_runner is used to run simpleperf to profile apps with <profileable shell="true">
@@ -185,13 +184,13 @@ static void CheckSimpleperfArguments(std::string_view cmd_name, char** args) {
 
 int main(int argc, char* argv[]) {
   if (argc < 3) {
-    fprintf(
+    std::println(
         stderr,
         // clang-format off
 "Usage: simpleperf_app_runner package_name [options] [simpleperf cmd simpleperf_cmd_args]\n"
 "Options:\n"
 "--user uid        profile app process run by uid\n"
-"--show-app-type   show if the app is debuggable or profileable\n"
+"--show-app-type   show if the app is debuggable or profileable"
         // clang-format on
     );
     return 1;
@@ -211,11 +210,15 @@ int main(int argc, char* argv[]) {
       error(1, 0, "failed to find package %s", pkgname);
     }
     if (info->debuggable) {
-      printf("debuggable\n");
-    } else if (info->profileable_from_shell) {
-      printf("profileable\n");
+      std::println("debuggable");
+    } else if (info->profileable == PKG_PROFILEABLE_FROM_SHELL) {
+      // simpleperf_app_runner is run from the adb shell, so it only permits
+      // profiling applications that are profileable from shell. Apps that are
+      // only profileable by system services (PKG_PROFILEABLE) are treated as
+      // non-profileable in this context.
+      std::println("profileable");
     } else {
-      printf("non_profileable\n");
+      std::println("non_profileable");
     }
     return 0;
   }
@@ -239,7 +242,7 @@ int main(int argc, char* argv[]) {
   if (info->uid < AID_APP_START || info->uid > AID_APP_END) {
     error(1, 0, "package isn't an application: %s", pkgname);
   }
-  if (!(info->debuggable || info->profileable_from_shell)) {
+  if (!(info->debuggable || info->profileable == PKG_PROFILEABLE_FROM_SHELL)) {
     error(1, 0, "package is neither debuggable nor profileable from shell: %s", pkgname);
   }
 
@@ -251,7 +254,7 @@ int main(int argc, char* argv[]) {
       error(1, 0, "user id is too big: %d", user_id);
     }
     user_app_id = (AID_USER_OFFSET * user_id) + info->uid;
-    data_dir = StringPrintf("/data/user/%d/%s", user_id, pkgname);
+    data_dir = android::base::StrCat("/data/user/", std::to_string(user_id), "/", pkgname);
   }
 
   // Switch to the app's user id and group id.

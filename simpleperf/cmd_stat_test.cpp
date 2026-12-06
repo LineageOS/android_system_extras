@@ -20,7 +20,17 @@
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 
+#include <sys/mman.h>
+
+#include <atomic>
+#include <chrono>
+#include <optional>
+#include <memory>
+#include <string>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "ProbeEvents.h"
 #include "cmd_stat_impl.h"
@@ -28,9 +38,11 @@
 #include "environment.h"
 #include "event_selection_set.h"
 #include "get_test_data.h"
+#include "perf_arch.h"
 #include "test_util.h"
 
 using namespace simpleperf;
+using android::base::StrCat;
 
 static std::unique_ptr<Command> StatCmd() {
   return CreateCommandInstance("stat");
@@ -68,19 +80,19 @@ TEST(stat_cmd, rN_event) {
   TEST_REQUIRE_HW_COUNTER();
   OMIT_TEST_ON_NON_NATIVE_ABIS();
   size_t event_number;
-  if (GetTargetArch() == ARCH_ARM64 || GetTargetArch() == ARCH_ARM) {
+  if (GetTargetArch() == ArchType::ARM64 || GetTargetArch() == ArchType::ARM) {
     // As in D5.10.2 of the ARMv8 manual, ARM defines the event number space for PMU. part of the
     // space is for common event numbers (which will stay the same for all ARM chips), part of the
     // space is for implementation defined events. Here 0x08 is a common event for instructions.
     event_number = 0x08;
-  } else if (GetTargetArch() == ARCH_X86_32 || GetTargetArch() == ARCH_X86_64) {
+  } else if (GetTargetArch() == ArchType::X86_32 || GetTargetArch() == ArchType::X86_64) {
     // As in volume 3 chapter 19 of the Intel manual, 0x00c0 is the event number for instruction.
     event_number = 0x00c0;
-  } else if (GetTargetArch() == ARCH_RISCV64) {
+  } else if (GetTargetArch() == ArchType::RISCV64) {
     //  RISCV_PMU_INSTRET = 1
     event_number = 0x1;
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   std::string event_name = android::base::StringPrintf("r%zx:u", event_number);
@@ -92,14 +104,14 @@ TEST(stat_cmd, pmu_event) {
   TEST_REQUIRE_PMU_COUNTER();
   TEST_REQUIRE_HW_COUNTER();
   std::string event_string;
-  if (GetTargetArch() == ARCH_X86_64) {
+  if (GetTargetArch() == ArchType::X86_64) {
     event_string = "cpu/instructions/";
-  } else if (GetTargetArch() == ARCH_ARM64) {
+  } else if (GetTargetArch() == ArchType::ARM64) {
     event_string = "armv8_pmuv3/inst_retired/";
-  } else if (GetTargetArch() == ARCH_RISCV64) {
+  } else if (GetTargetArch() == ArchType::RISCV64) {
     event_string = "cpu/instructions/";
   } else {
-    GTEST_LOG_(INFO) << "Omit arch " << GetTargetArch();
+    GTEST_LOG_(INFO) << "Omit arch " << GetArchString(GetTargetArch());
     return;
   }
   TEST_IN_ROOT(ASSERT_TRUE(StatCmd()->Run({"-a", "-e", event_string, "sleep", "1"})));
@@ -112,31 +124,12 @@ TEST(stat_cmd, event_modifier) {
   ASSERT_TRUE(StatCmd()->Run({"-e", "cpu-cycles:u,cpu-cycles:k", "sleep", "1"}));
 }
 
-void RunWorkloadFunction() {
-  while (true) {
-    for (volatile int i = 0; i < 10000; i += 1);
-    usleep(1);
-  }
-}
-
-void CreateProcesses(size_t count, std::vector<std::unique_ptr<Workload>>* workloads) {
-  workloads->clear();
-  // Create workloads run longer than profiling time.
-  for (size_t i = 0; i < count; ++i) {
-    std::unique_ptr<Workload> workload;
-    workload = Workload::CreateWorkload(RunWorkloadFunction);
-    ASSERT_TRUE(workload != nullptr);
-    ASSERT_TRUE(workload->Start());
-    workloads->push_back(std::move(workload));
-  }
-}
-
 // @CddTest = 6.1/C-0-2
 TEST(stat_cmd, existing_processes) {
   std::vector<std::unique_ptr<Workload>> workloads;
   CreateProcesses(2, &workloads);
   std::string pid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(StatCmd()->Run({"-p", pid_list, "sleep", "1"}));
 }
 
@@ -146,7 +139,7 @@ TEST(stat_cmd, existing_threads) {
   CreateProcesses(2, &workloads);
   // Process id can be used as thread id in linux.
   std::string tid_list =
-      android::base::StringPrintf("%d,%d", workloads[0]->GetPid(), workloads[1]->GetPid());
+      StrCat(std::to_string(workloads[0]->GetPid()), ",", std::to_string(workloads[1]->GetPid()));
   ASSERT_TRUE(StatCmd()->Run({"-t", tid_list, "sleep", "1"}));
 }
 
@@ -208,15 +201,195 @@ TEST(stat_cmd, interval_option) {
 }
 
 // @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option) {
+  std::atomic<bool> stop_thread = false;
+  std::thread busy_thread([&]() {
+    while (!stop_thread) {
+      size_t size = 128 * 1024;
+      void* addr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (addr != MAP_FAILED) {
+        volatile char* p = static_cast<char*>(addr);
+        for (size_t i = 0; i < size; i += 4096) {
+          p[i] = 1;
+        }
+        munmap(addr, size);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  });
+
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  std::vector<std::string> args = {"-p",         pid,
+                                   "--group",    "page-faults:u,context-switches:u",
+                                   "--interval", "page-faults:u:50",
+                                   "--duration", "0.2",
+                                   "-o",         tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  bool result = StatCmd()->Run(args);
+
+  stop_thread = true;
+  busy_thread.join();
+  ASSERT_TRUE(result);
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  size_t count = 0;
+  size_t pos = 0;
+  std::string subs = "Performance counter statistics:";
+  while ((pos = s.find(subs, pos)) != s.npos) {
+    pos += subs.size();
+    ++count;
+  }
+  ASSERT_GT(count, 5UL);
+  ASSERT_NE(s.find("page-faults:u"), std::string::npos);
+  ASSERT_NE(s.find("context-switches:u"), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_with_e) {
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  // -e context-switches:u is used, page-faults:u:100 should be added to the group.
+  std::vector<std::string> args = {
+      "-p",         pid,   "-e", "context-switches:u", "--interval", "page-faults:u:100",
+      "--duration", "0.1", "-o", tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  ASSERT_TRUE(StatCmd()->Run(args));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("page-faults:u"), std::string::npos);
+  ASSERT_NE(s.find("context-switches:u"), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_only) {
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  // No -e or --group, should only monitor interval event.
+  std::vector<std::string> args = {"-p",         pid,   "--interval", "page-faults:u:100",
+                                   "--duration", "0.1", "-o",         tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  ASSERT_TRUE(StatCmd()->Run(args));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("page-faults:u"), std::string::npos);
+  // Default event cpu-cycles should NOT be present.
+  ASSERT_EQ(s.find("cpu-cycles"), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_with_per_thread) {
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  std::vector<std::string> args = {"-p",
+                                   pid,
+                                   "--per-thread",
+                                   "--group",
+                                   "page-faults:u,context-switches:u",
+                                   "--interval",
+                                   "page-faults:u:100",
+                                   "--duration",
+                                   "0.1",
+                                   "-o",
+                                   tmp_file.path};
+  if (!IsSampleReadSupportedWithThreadInherit()) {
+    args.push_back("--no-inherit");
+  }
+  ASSERT_TRUE(StatCmd()->Run(args));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("Performance counter statistics:"), std::string::npos);
+  ASSERT_NE(s.find("thread_name"), std::string::npos);
+  ASSERT_NE(s.find("pid"), std::string::npos);
+  ASSERT_NE(s.find("tid"), std::string::npos);
+  ASSERT_NE(s.find("cpu"), std::string::npos);
+  std::string comm;
+  ASSERT_TRUE(android::base::ReadFileToString("/proc/self/comm", &comm));
+  ASSERT_NE(s.find(android::base::Trim(comm)), std::string::npos);
+}
+
+// @CddTest = 6.1/C-0-2
+TEST(stat_cmd, interval_event_option_with_monitor_new_thread) {
+  std::atomic<bool> stop_thread = false;
+  std::thread new_thread;
+
+  std::thread spawner_thread([&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    new_thread = std::thread([&]() {
+      while (!stop_thread) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    });
+  });
+
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  bool result = StatCmd()->Run({"-p", pid, "--per-thread", "--monitor-new-thread", "--no-inherit",
+                                "--group", "page-faults:u,context-switches:u", "--interval",
+                                "page-faults:u:100", "--duration", "0.1", "-o", tmp_file.path});
+
+  stop_thread = true;
+  spawner_thread.join();
+  if (new_thread.joinable()) {
+    new_thread.join();
+  }
+  ASSERT_TRUE(result);
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  ASSERT_NE(s.find("Performance counter statistics:"), std::string::npos);
+  ASSERT_NE(s.find("thread_name"), std::string::npos);
+  ASSERT_NE(s.find("pid"), std::string::npos);
+  ASSERT_NE(s.find("tid"), std::string::npos);
+  std::string comm;
+  ASSERT_TRUE(android::base::ReadFileToString("/proc/self/comm", &comm));
+  ASSERT_NE(s.find(android::base::Trim(comm)), std::string::npos);
+}
+
+TEST(stat_cmd, interval_event_option_invalid) {
+  std::string pid = std::to_string(getpid());
+  // cs-etm is an ETM event.
+  ASSERT_FALSE(StatCmd()->Run({"-p", pid, "--interval", "cs-etm:1000000"}));
+  // arm_spe is an SPE event.
+  ASSERT_FALSE(StatCmd()->Run({"-p", pid, "--interval", "arm_spe_0:1000000"}));
+}
+
+// @CddTest = 6.1/C-0-2
 TEST(stat_cmd, interval_option_in_system_wide) {
   TEST_IN_ROOT(ASSERT_TRUE(StatCmd()->Run({"-a", "--interval", "100", "--duration", "0.3"})));
 }
 
 // @CddTest = 6.1/C-0-2
 TEST(stat_cmd, interval_only_values_option) {
-  ASSERT_TRUE(StatCmd()->Run({"--interval", "500", "--interval-only-values", "sleep", "2"}));
-  TEST_IN_ROOT(ASSERT_TRUE(
-      StatCmd()->Run({"-a", "--interval", "100", "--interval-only-values", "--duration", "0.3"})));
+  TemporaryFile tmp_file;
+  std::string pid = std::to_string(getpid());
+  ASSERT_TRUE(StatCmd()->Run({"-p", pid, "--group", "page-faults:u", "--interval", "100",
+                              "--interval-only-values", "--duration", "0.3", "-o", tmp_file.path}));
+
+  std::string s;
+  ASSERT_TRUE(android::base::ReadFileToString(tmp_file.path, &s));
+  std::vector<std::string> lines = android::base::Split(s, "\n");
+  int count = 0;
+  for (const auto& line : lines) {
+    if (android::base::StartsWith(line, "Total test time:")) {
+      double duration;
+      if (sscanf(line.c_str(), "Total test time: %lf seconds", &duration) == 1) {
+        ASSERT_NEAR(duration, 0.1, 0.05);
+        count++;
+      }
+    }
+  }
+  ASSERT_GE(count, 2);
 }
 
 // @CddTest = 6.1/C-0-2
@@ -346,7 +519,7 @@ TEST(stat_cmd, set_comm_in_another_thread) {
 
 static void TestStatingApps(const std::string& app_name) {
   // Bring the app to foreground.
-  ASSERT_TRUE(Workload::RunCmd({"am", "start", app_name + "/.MainActivity"}));
+  ASSERT_TRUE(Workload::RunCmd({"am", "start", "--user", "current", app_name + "/.MainActivity"}));
   ASSERT_TRUE(StatCmd()->Run({"--app", app_name, "--duration", "3"}));
 }
 
@@ -499,16 +672,22 @@ TEST(stat_cmd, uprobe_option) {
     GTEST_LOG_(INFO) << "Skip this test as /system/lib64/libc.so doesn't exist";
     return;
   }
+  uint64_t offset = GetSymbolOffset("/system/lib64/libc.so", "malloc");
+  ASSERT_NE(offset, 0u);
+  std::string offset_str = std::format("0x{:x}", offset);
+
+  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
+                              "p:myprobe /system/lib64/libc.so:" + offset_str, "-a", "--duration",
+                              SLEEP_SEC}));
   ASSERT_TRUE(
-      StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
-                      "p:myprobe /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
-  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:p_libc_0x88e80", "--uprobe",
-                              "p /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
+      StatCmd()->Run({"-e", "uprobes:p_libc_" + offset_str, "--uprobe",
+                      "p /system/lib64/libc.so:" + offset_str, "-a", "--duration", SLEEP_SEC}));
+  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
+                              "r:myprobe /system/lib64/libc.so:" + offset_str, "-a", "--duration",
+                              SLEEP_SEC}));
   ASSERT_TRUE(
-      StatCmd()->Run({"-e", "uprobes:myprobe", "--uprobe",
-                      "r:myprobe /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
-  ASSERT_TRUE(StatCmd()->Run({"-e", "uprobes:p_libc_0x88e80", "--uprobe",
-                              "r /system/lib64/libc.so:0x88e80", "-a", "--duration", SLEEP_SEC}));
+      StatCmd()->Run({"-e", "uprobes:p_libc_" + offset_str, "--uprobe",
+                      "r /system/lib64/libc.so:" + offset_str, "-a", "--duration", SLEEP_SEC}));
 }
 
 // @CddTest = 6.1/C-0-2
@@ -768,4 +947,20 @@ TEST_F(StatCmdSummariesTest, rate_comment) {
   ASSERT_EQ(*GetComment(1), "1.000 M/sec");
   ASSERT_EQ(*GetComment(2), "1.000 K/sec");
   ASSERT_EQ(*GetComment(3), "1.000 /sec");
+}
+
+TEST(stat_cmd, GetCounterKey) {
+  // Test that keys are unique for different CPUs even when tid is -1.
+  uint64_t key1 = GetCounterKey(0, -1);
+  uint64_t key2 = GetCounterKey(1, -1);
+  ASSERT_NE(key1, key2);
+
+  // Test that keys are unique for different tids on the same CPU.
+  uint64_t key3 = GetCounterKey(0, 100);
+  ASSERT_NE(key1, key3);
+
+  // Test that key incorporates both cpu and tid correctly.
+  // cpu is in high 32 bits, tid is in low 32 bits (zero-extended).
+  ASSERT_EQ(GetCounterKey(1, 2), 0x100000002ULL);
+  ASSERT_EQ(GetCounterKey(1, -1), 0x100000000ULL | 0xffffffffULL);
 }

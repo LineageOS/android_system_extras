@@ -82,3 +82,21 @@ filegroup {
     ],
     path: "binder",
 }
+
+aconfig_declarations {
+    name: "profcollectd_flags_declarations",
+    package: "com.android.profcollectd.flags",
+    container: "system",
+    srcs: ["profcollectd_flags.aconfig"],
+}
+
+rust_aconfig_library {
+    name: "libprofcollectd_flags_rust",
+    crate_name: "profcollectd_flags_rust",
+    aconfig_declarations: "profcollectd_flags_declarations",
+}
+
+java_aconfig_library {
+    name: "profcollectd_flags_java_lib",
+    aconfig_declarations: "profcollectd_flags_declarations",
+}

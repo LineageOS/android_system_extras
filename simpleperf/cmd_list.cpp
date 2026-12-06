@@ -18,7 +18,6 @@
 #include <stdio.h>
 
 #include <atomic>
-#include <format>
 #include <map>
 #include <print>
 #include <string>
@@ -38,7 +37,7 @@
 #include "event_fd.h"
 #include "event_selection_set.h"
 #include "event_type.h"
-#include "utils.h"
+#include "utils/cpu_thread_utils.h"
 
 namespace simpleperf {
 
@@ -256,7 +255,7 @@ class RawEventSupportChecker {
 
     if (event_fd != nullptr) {
       PerfCounter counter;
-      if (event_fd->ReadCounter(&counter)) {
+      if (event_fd->ReadCounter(counter)) {
         if (counter.value != 0) {
           supported = true;  // Verified: Hardware actually counted something
         } else {
@@ -300,15 +299,16 @@ void PrintRawEventTypes(std::string_view type_desc) {
     // 1. Build the CPU support string dynamically
     std::string cpu_info;
     if (!status.supported_cpus.empty()) {
-      cpu_info = std::format("supported on cpu {}", ToCpuString(status.supported_cpus));
+      cpu_info = android::base::StrCat("supported on cpu ", ToCpuString(status.supported_cpus));
     }
     if (!status.may_supported_cpus.empty()) {
       if (!cpu_info.empty()) cpu_info += ", ";
-      cpu_info += std::format("may supported on cpu {}", ToCpuString(status.may_supported_cpus));
+      cpu_info +=
+          android::base::StrCat("may supported on cpu ", ToCpuString(status.may_supported_cpus));
     }
 
     // 2. Combine name and cpu_info for the left column
-    std::string label = std::format("  {} ({})", event_type.name, cpu_info);
+    std::string label = android::base::StrCat("  ", event_type.name, " (", cpu_info, ")");
 
     // 3. Print with aligned columns
     // We use a width of 60 for the label, then append the comment
@@ -346,7 +346,7 @@ static void PrintEventTypesOfType(std::string_view type_name, std::string_view t
   std::print("List of {}:\n", type_desc);
 
   // Architecture-specific hints
-  if (GetTargetArch() == ARCH_ARM || GetTargetArch() == ARCH_ARM64) {
+  if (GetTargetArch() == ArchType::ARM || GetTargetArch() == ArchType::ARM64) {
     if (type_name == "cache") {
       std::print("  # More cache events are available in `simpleperf list raw`.\n");
     }
@@ -391,10 +391,19 @@ class ListCommand : public Command {
 "--show-features    Show features supported on the device, including:\n"
 "                     dwarf-based-call-graph\n"
 "                     trace-offcpu\n"
+"                     set-clockid\n"
+"                     branch-sampling\n"
+"                     cs-etm\n"
                 // clang-format on
         ) {}
 
   bool Run(const std::vector<std::string>& args) override {
+    for (const auto& arg : args) {
+      if (arg == "--show-features") {
+        ShowFeatures();
+        return true;
+      }
+    }
     if (!CheckPerfEventLimit()) {
       return false;
     }
@@ -416,18 +425,13 @@ class ListCommand : public Command {
 #if defined(__arm__) || defined(__aarch64__)
             {"cs-etm",
              { "coresight etm events",
-               [](const EventType& e) {
-                 return e.type == ETMRecorder::GetInstance().GetEtmEventType();
-               } }},
+               [](const EventType& e) { return e.IsEtmEvent(); } }},
             {"arm_spe",
              { "Arm Statistical Profiling Extension events",
-               [](const EventType& e) {
-                 return e.type == SPERecorder::GetInstance().GetSPEEventType();
-               } }},
+               [](const EventType& e) { return e.IsSpeEvent(); } }},
 #endif
             {"pmu",
-             {"pmu events",
-              [](const EventType& e) { return (e.IsPmuEvent() && !e.IsSpeEvent()); }}},
+             {"pmu events", [](const EventType& e) { return e.IsPmuEvent() && !e.IsSpeEvent(); }}},
         };
 
     std::vector<std::string> names;
@@ -439,9 +443,6 @@ class ListCommand : public Command {
       for (auto& arg : args) {
         if (type_map.find(arg) != type_map.end()) {
           names.push_back(arg);
-        } else if (arg == "--show-features") {
-          ShowFeatures();
-          return true;
         } else {
           LOG(ERROR) << "unknown event type category: " << arg << ", try using \"help list\"";
           return false;
@@ -466,6 +467,13 @@ class ListCommand : public Command {
     }
     if (IsSettingClockIdSupported()) {
       std::print("set-clockid\n");
+    }
+    if (IsBranchSamplingSupported()) {
+      std::print("branch-sampling\n");
+    }
+    if (ETMRecorder::GetInstance().IsETMDriverAvailable() &&
+        ETMRecorder::GetInstance().CheckEtmSupport(false).has_value()) {
+      std::print("cs-etm\n");
     }
   }
 };

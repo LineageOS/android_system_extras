@@ -34,7 +34,9 @@
 #include "report_utils.h"
 #include "thread_tree.h"
 #include "tracing.h"
-#include "utils.h"
+#include "utils/system_utils.h"
+
+#include "include/simpleperf_export.h"
 
 extern "C" {
 
@@ -275,6 +277,9 @@ class ReportLib {
   Thread GetThread(int tid);
   SymbolEntry* ReadSymbolsForPath(const char* path);
 
+  uint64_t ConvertPerfTimeToHWTime(uint64_t timestamp);
+  uint64_t ConvertHWTimeToPerfTime(uint64_t timestamp);
+
  private:
   std::unique_ptr<SampleRecord> GetNextSampleRecord();
   void ProcessSampleRecord(std::unique_ptr<Record> r);
@@ -282,7 +287,7 @@ class ReportLib {
   bool ProcessAuxData(std::unique_ptr<Record> r);
   void AddSampleRecordToQueue(SampleRecord* r);
   bool SetCurrentSample(std::unique_ptr<SampleRecord> sample_record);
-  void SetEventCounters(const SampleRecord& r);
+  bool SetEventCounters(const SampleRecord& r);
   const EventInfo& FindEvent(const SampleRecord& r);
   void CreateEvents();
 
@@ -325,6 +330,9 @@ class ReportLib {
   std::string comm_;
   std::vector<SymbolEntry> symbols_;
   bool demangle_ = true;
+
+  std::optional<TimeConvRecord::DataType> timeconv_;
+  bool can_use_timeconv_ = true;
 };
 
 bool ReportLib::SetLogSeverity(const char* log_level) {
@@ -408,6 +416,7 @@ bool ReportLib::OpenRecordFileIfNecessary() {
       return false;
     }
     if (!record_file_reader_->LoadBuildIdAndFileFeatures(thread_tree_)) {
+      record_file_reader_ = nullptr;
       return false;
     }
     auto& meta_info = record_file_reader_->GetMetaInfoFeature();
@@ -418,6 +427,7 @@ bool ReportLib::OpenRecordFileIfNecessary() {
           !android::base::StartsWith(event_name, "task-clock")) {
         LOG(ERROR) << "Recording file " << record_filename_ << " is no longer supported. "
                    << "--trace-offcpu must be used with `-e cpu-clock` or `-e task-clock`.";
+        record_file_reader_ = nullptr;
         return false;
       }
       trace_offcpu_.mode = TraceOffCpuMode::MIXED_ON_OFF_CPU;
@@ -428,6 +438,7 @@ bool ReportLib::OpenRecordFileIfNecessary() {
     }
     if (!record_filter_.CheckClock(record_file_reader_->GetClockId())) {
       LOG(ERROR) << "Recording file " << record_filename_ << " doesn't match the clock of filter.";
+      record_file_reader_ = nullptr;
       return false;
     }
   }
@@ -479,6 +490,32 @@ std::unique_ptr<SampleRecord> ReportLib::GetNextSampleRecord() {
           LOG(ERROR) << "ETM trace found but no callback was set!";
           return nullptr;
         }
+
+        // TIME_CONV can only be used if ts_source is 1.
+        uint64_t* info = auxtrace_info.data->info;
+        uint32_t nr_cpu = auxtrace_info.data->nr_cpu;
+        while (nr_cpu > 0) {
+          if (info[0] == AuxTraceInfoRecord::MAGIC_ETM4) {
+            auto& etm4 = *reinterpret_cast<AuxTraceInfoRecord::ETM4Info<0>*>(info);
+            if (auto tss = etm4.ts_source(); !tss || *tss != 1) {
+              can_use_timeconv_ = false;
+              break;
+            }
+            info += etm4.nrtrcparams + 3;
+          } else if (info[0] == AuxTraceInfoRecord::MAGIC_ETE) {
+            auto& ete = *reinterpret_cast<AuxTraceInfoRecord::ETEInfo<0>*>(info);
+            if (auto tss = ete.ts_source(); !tss || *tss != 1) {
+              can_use_timeconv_ = false;
+              break;
+            }
+            info += ete.nrtrcparams + 3;
+          } else {
+            LOG(ERROR) << "unknown magic in AuxTraceInfoRecord: " << std::hex << info[0];
+            return nullptr;
+          }
+          nr_cpu--;
+        }
+
         etm_decoder_ = ETMDecoder::Create(auxtrace_info, etm_thread_tree_);
         if (!etm_decoder_) {
           return nullptr;
@@ -488,6 +525,13 @@ std::unique_ptr<SampleRecord> ReportLib::GetNextSampleRecord() {
     } else if (record->type() == PERF_RECORD_AUX) {
       if (!ProcessAuxData(std::move(record))) {
         return nullptr;
+      }
+    } else if (record->type() == PERF_RECORD_TIME_CONV) {
+      timeconv_ = *static_cast<TimeConvRecord&>(*record).data;
+      // This should never happen, but check for it in case something got corrupted.
+      if (timeconv_->time_mult == 0) {
+        can_use_timeconv_ = false;
+        LOG(INFO) << "TimeConvRecord with time_mult = 0, conversions won't work.";
       }
     }
   }
@@ -647,19 +691,27 @@ bool ReportLib::SetCurrentSample(std::unique_ptr<SampleRecord> sample_record) {
   current_event_.name = event.name.c_str();
   current_event_.tracing_data_format = event.tracing_info.data_format;
   if (current_event_.tracing_data_format.size > 0u && (r.sample_type & PERF_SAMPLE_RAW)) {
-    CHECK_GE(r.raw_data.size, current_event_.tracing_data_format.size);
+    if (r.raw_data.size < current_event_.tracing_data_format.size) {
+      LOG(ERROR) << "invalid raw data size for tracing data format";
+      return false;
+    }
     current_tracing_data_.assign(r.raw_data.data, r.raw_data.data + r.raw_data.size);
   } else {
     current_tracing_data_.clear();
   }
-  SetEventCounters(r);
+  if (!SetEventCounters(r)) {
+    return false;
+  }
   return true;
 }
 
-void ReportLib::SetEventCounters(const SampleRecord& r) {
+bool ReportLib::SetEventCounters(const SampleRecord& r) {
   const std::vector<uint64_t>& ids = r.read_data.ids;
   const std::vector<uint64_t>& counts = r.read_data.counts;
-  CHECK_EQ(ids.size(), counts.size());
+  if (ids.size() != counts.size()) {
+    LOG(ERROR) << "mismatched ids and counts size";
+    return false;
+  }
 
   event_counters_.clear();
   for (size_t i = 0; i < ids.size(); i++) {
@@ -673,6 +725,7 @@ void ReportLib::SetEventCounters(const SampleRecord& r) {
 
     event_counters_.emplace_back(events_[*attr_index].name.c_str(), event_id, count);
   }
+  return true;
 }
 
 const EventInfo& ReportLib::FindEvent(const SampleRecord& r) {
@@ -686,13 +739,17 @@ const EventInfo& ReportLib::FindEvent(const SampleRecord& r) {
   }
   size_t attr_index = record_file_reader_->GetAttrIndexOfRecord(&r);
   if (IsSpeEventName(events_[attr_index].name)) {
-    const SpeSampleRecord& spe_record = static_cast<const SpeSampleRecord&>(r);
-    uint64_t index = spe_record.GetSpeEventId();
-    if ((attr_index + index) < events_.size()) {
-      return events_[attr_index + index];
+    if (r.IsSpeSampleRecord()) {
+      const SpeSampleRecord& spe_record = static_cast<const SpeSampleRecord&>(r);
+      uint64_t index = spe_record.GetSpeEventId();
+      if ((attr_index + index) < events_.size()) {
+        return events_[attr_index + index];
+      } else {
+        LOG(ERROR) << "Invalid SPE event id, attribute index: " << attr_index
+                   << " event id: " << index << "; size of events array: " << events_.size();
+      }
     } else {
-      LOG(ERROR) << "Invalid SPE event id, attribute index: " << attr_index
-                 << " event id: " << index << "; size of events array: " << events_.size();
+      LOG(ERROR) << "Expected SpeSampleRecord for SPE event: " << events_[attr_index].name;
     }
   }
   return events_[attr_index];
@@ -720,13 +777,23 @@ void ReportLib::CreateEvents() {
         spe_perf_event_attr_with_name spe_attr = ReplicateSpeEventAttr(events_[i].attr);
         events_.pop_back();
         events_.resize(events_.size() + spe_attr.attr.size());
-        for (int spe_event_offset = 0; spe_event_offset < spe_attr.attr.size();
+        for (size_t spe_event_offset = 0; spe_event_offset < spe_attr.attr.size();
              spe_event_offset++) {
-          events_[i + spe_event_offset].attr = events_[i].attr;
+          events_[i + spe_event_offset].attr = spe_attr.attr[spe_event_offset];
           events_[i + spe_event_offset].name = spe_attr.attr_name[spe_event_offset];
         }
       }
     }
+  }
+
+  // Second pass to populate tracing_info.
+  // We must do this in a second pass because:
+  // 1. Replicated SPE events (added in the first pass) would be missed if we populated
+  //    tracing_info in the first loop (which only iterates up to the original attrs.size()).
+  // 2. Resizing events_ in the first pass can reallocate the vector. By populating
+  //    tracing_info only after all resizes are done, we ensure that internal pointers
+  //    (like fields pointing to tracing_info.fields) are not invalidated by reallocation.
+  for (size_t i = 0; i < events_.size(); ++i) {
     EventInfo::TracingInfo& tracing_info = events_[i].tracing_info;
     tracing_info.data_format.size = 0;
     tracing_info.data_format.field_count = 0;
@@ -741,15 +808,15 @@ void ReportLib::CreateEvents() {
       const TracingFormat& format = opt_format.value();
       tracing_info.field_names.resize(format.fields.size());
       tracing_info.fields.resize(format.fields.size());
-      for (size_t i = 0; i < format.fields.size(); ++i) {
-        tracing_info.field_names[i] = format.fields[i].name;
-        TracingFieldFormat& field = tracing_info.fields[i];
-        field.name = tracing_info.field_names[i].c_str();
-        field.offset = format.fields[i].offset;
-        field.elem_size = format.fields[i].elem_size;
-        field.elem_count = format.fields[i].elem_count;
-        field.is_signed = format.fields[i].is_signed;
-        field.is_dynamic = format.fields[i].is_dynamic;
+      for (size_t k = 0; k < format.fields.size(); ++k) {
+        tracing_info.field_names[k] = format.fields[k].name;
+        TracingFieldFormat& field = tracing_info.fields[k];
+        field.name = tracing_info.field_names[k].c_str();
+        field.offset = format.fields[k].offset;
+        field.elem_size = format.fields[k].elem_size;
+        field.elem_count = format.fields[k].elem_count;
+        field.is_signed = format.fields[k].is_signed;
+        field.is_dynamic = format.fields[k].is_dynamic;
       }
       TracingFieldFormat& field = tracing_info.fields.back();
       tracing_info.data_format.size = field.offset + field.elem_size * field.elem_count;
@@ -858,54 +925,84 @@ SymbolEntry* ReportLib::ReadSymbolsForPath(const char* path) {
   return symbols_.data();
 }
 
+uint64_t ReportLib::ConvertPerfTimeToHWTime(uint64_t timestamp) {
+  if (!can_use_timeconv_ || !timeconv_) return 0;
+
+  uint64_t time = timestamp - timeconv_->time_zero;
+  uint64_t quot = time / timeconv_->time_mult;
+  uint64_t rem = time % timeconv_->time_mult;
+  uint64_t hw_ts =
+      (quot << timeconv_->time_shift) + (rem << timeconv_->time_shift) / timeconv_->time_mult;
+  return hw_ts;
+}
+
+uint64_t ReportLib::ConvertHWTimeToPerfTime(uint64_t timestamp) {
+  if (!can_use_timeconv_ || !timeconv_) return 0;
+
+  if (timeconv_->cap_user_time_short) {
+    timestamp =
+        timeconv_->time_cycles + ((timestamp - timeconv_->time_cycles) & timeconv_->time_mask);
+  }
+
+  uint64_t quot = timestamp >> timeconv_->time_shift;
+  uint64_t rem = timestamp & ((uint64_t(1) << timeconv_->time_shift) - 1);
+  uint64_t perf_time = timeconv_->time_zero + quot * timeconv_->time_mult +
+                       ((rem * timeconv_->time_mult) >> timeconv_->time_shift);
+  return perf_time;
+}
+
 }  // namespace simpleperf
 
 using ReportLib = simpleperf::ReportLib;
 
 extern "C" {
 
-#define EXPORT __attribute__((visibility("default")))
-
 // Create a new instance,
 // pass the instance to the other functions below.
-ReportLib* CreateReportLib() EXPORT;
-void DestroyReportLib(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT ReportLib* CreateReportLib();
+SIMPLEPERF_EXPORT void DestroyReportLib(ReportLib* report_lib);
 
 // Set log severity, different levels are:
 // verbose, debug, info, warning, error, fatal.
-bool SetLogSeverity(ReportLib* report_lib, const char* log_level) EXPORT;
-bool SetSymfs(ReportLib* report_lib, const char* symfs_dir) EXPORT;
-bool SetRecordFile(ReportLib* report_lib, const char* record_file) EXPORT;
-bool SetKallsymsFile(ReportLib* report_lib, const char* kallsyms_file) EXPORT;
-void ShowIpForUnknownSymbol(ReportLib* report_lib) EXPORT;
-void ShowArtFrames(ReportLib* report_lib, bool show) EXPORT;
-bool RemoveMethod(ReportLib* report_lib, const char* method_name_regex) EXPORT;
-void MergeJavaMethods(ReportLib* report_lib, bool merge) EXPORT;
-bool AddProguardMappingFile(ReportLib* report_lib, const char* mapping_file) EXPORT;
-const char* GetSupportedTraceOffCpuModes(ReportLib* report_lib) EXPORT;
-bool SetTraceOffCpuMode(ReportLib* report_lib, const char* mode) EXPORT;
-bool SetSampleFilter(ReportLib* report_lib, const char** filters, int filters_len) EXPORT;
-bool AggregateThreads(ReportLib* report_lib, const char** thread_name_regex,
-                      int thread_name_regex_len) EXPORT;
-void DisableDemangle(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT bool SetLogSeverity(ReportLib* report_lib, const char* log_level);
+SIMPLEPERF_EXPORT bool SetSymfs(ReportLib* report_lib, const char* symfs_dir);
+SIMPLEPERF_EXPORT bool SetRecordFile(ReportLib* report_lib, const char* record_file);
+SIMPLEPERF_EXPORT bool SetKallsymsFile(ReportLib* report_lib, const char* kallsyms_file);
+SIMPLEPERF_EXPORT void ShowIpForUnknownSymbol(ReportLib* report_lib);
+SIMPLEPERF_EXPORT void ShowArtFrames(ReportLib* report_lib, bool show);
+SIMPLEPERF_EXPORT bool RemoveMethod(ReportLib* report_lib, const char* method_name_regex);
+SIMPLEPERF_EXPORT void MergeJavaMethods(ReportLib* report_lib, bool merge);
+SIMPLEPERF_EXPORT bool AddProguardMappingFile(ReportLib* report_lib, const char* mapping_file);
+SIMPLEPERF_EXPORT const char* GetSupportedTraceOffCpuModes(ReportLib* report_lib);
+SIMPLEPERF_EXPORT bool SetTraceOffCpuMode(ReportLib* report_lib, const char* mode);
+SIMPLEPERF_EXPORT bool SetSampleFilter(ReportLib* report_lib, const char** filters,
+                                       int filters_len);
+SIMPLEPERF_EXPORT bool AggregateThreads(ReportLib* report_lib, const char** thread_name_regex,
+                                        int thread_name_regex_len);
+SIMPLEPERF_EXPORT void DisableDemangle(ReportLib* report_lib);
 
-Sample* GetNextSample(ReportLib* report_lib) EXPORT;
-Event* GetEventOfCurrentSample(ReportLib* report_lib) EXPORT;
-SymbolEntry* GetSymbolOfCurrentSample(ReportLib* report_lib) EXPORT;
-CallChain* GetCallChainOfCurrentSample(ReportLib* report_lib) EXPORT;
-EventCountersView* GetEventCountersOfCurrentSample(ReportLib* report_lib) EXPORT;
-const char* GetTracingDataOfCurrentSample(ReportLib* report_lib) EXPORT;
-const char* GetProcessNameOfCurrentSample(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT Sample* GetNextSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT Event* GetEventOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT SymbolEntry* GetSymbolOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT CallChain* GetCallChainOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT EventCountersView* GetEventCountersOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT const char* GetTracingDataOfCurrentSample(ReportLib* report_lib);
+SIMPLEPERF_EXPORT const char* GetProcessNameOfCurrentSample(ReportLib* report_lib);
 
-const char* GetBuildIdForPath(ReportLib* report_lib, const char* path) EXPORT;
-FeatureSection* GetFeatureSection(ReportLib* report_lib, const char* feature_name) EXPORT;
-BuildIdPair* GetAllBuildIds(ReportLib* report_lib) EXPORT;
+SIMPLEPERF_EXPORT const char* GetBuildIdForPath(ReportLib* report_lib, const char* path);
+SIMPLEPERF_EXPORT FeatureSection* GetFeatureSection(ReportLib* report_lib,
+                                                    const char* feature_name);
+SIMPLEPERF_EXPORT BuildIdPair* GetAllBuildIds(ReportLib* report_lib);
 
-void SetETMCallback(ReportLib* report_lib, void (*callback)(const uint8_t, const void*)) EXPORT;
-DsoAddress ConvertETMAddressToVaddrInFile(ReportLib* report_lib, uint8_t trace_id,
-                                          uint64_t address) EXPORT;
-Thread GetThread(ReportLib* report_lib, int tid) EXPORT;
-SymbolEntry* ReadSymbolsForPath(ReportLib* report_lib, const char* path) EXPORT;
+SIMPLEPERF_EXPORT void SetETMCallback(ReportLib* report_lib,
+                                      void (*callback)(const uint8_t, const void*));
+SIMPLEPERF_EXPORT DsoAddress ConvertETMAddressToVaddrInFile(ReportLib* report_lib, uint8_t trace_id,
+                                                            uint64_t address);
+SIMPLEPERF_EXPORT Thread GetThread(ReportLib* report_lib, int tid);
+SIMPLEPERF_EXPORT SymbolEntry* ReadSymbolsForPath(ReportLib* report_lib, const char* path);
+
+SIMPLEPERF_EXPORT uint64_t ConvertPerfTimeToHWTime(ReportLib* report_lib, uint64_t timestamp);
+SIMPLEPERF_EXPORT uint64_t ConvertHWTimeToPerfTime(ReportLib* report_lib, uint64_t timestamp);
 }
 
 // Exported methods working with a client created instance
@@ -1029,4 +1126,12 @@ Thread GetThread(ReportLib* report_lib, int tid) {
 
 SymbolEntry* ReadSymbolsForPath(ReportLib* report_lib, const char* path) {
   return report_lib->ReadSymbolsForPath(path);
+}
+
+uint64_t ConvertPerfTimeToHWTime(ReportLib* report_lib, uint64_t timestamp) {
+  return report_lib->ConvertPerfTimeToHWTime(timestamp);
+}
+
+uint64_t ConvertHWTimeToPerfTime(ReportLib* report_lib, uint64_t timestamp) {
+  return report_lib->ConvertHWTimeToPerfTime(timestamp);
 }

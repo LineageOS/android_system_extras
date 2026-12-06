@@ -21,9 +21,18 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional, Set
 
-from simpleperf_report_lib import ReportLib, ProtoFileReportLib
+from simpleperf_report_lib import (
+    CallChainStructure,
+    ProtoCallChain,
+    ProtoFileReportLib,
+    ProtoSample,
+    ReportLib,
+    SampleStruct,
+    SymbolStruct,
+)
+import etm_types as etm
 from simpleperf_utils import get_host_binary_path, ReadElf
-from . test_utils import TestBase, TestHelper
+from test.test_utils import TestBase, TestHelper, run_unit_tests
 
 
 class TestReportLib(TestBase):
@@ -404,7 +413,7 @@ class TestReportLib(TestBase):
         record_file = TestHelper.testdata_path('perf_test_vmlinux.data')
         # Create a symfs_dir.
         symfs_dir = Path('symfs_dir')
-        symfs_dir.mkdir()
+        symfs_dir.mkdir(exist_ok=True)
         shutil.copy(TestHelper.testdata_path('vmlinux'), symfs_dir)
         kernel_build_id = ReadElf(TestHelper.ndk_path).get_build_id(symfs_dir / 'vmlinux')
         (symfs_dir / 'build_id_list').write_text('%s=vmlinux' % kernel_build_id)
@@ -449,6 +458,96 @@ class TestReportLib(TestBase):
                               (4284, 112, 'Function2()'),
                               (4396, 28, 'main')]))
         self.assertEqual(self.report_lib.GetSymbols("/nonexistent_file.so"), None)
+
+    def test_etm_timestamp_conversion(self):
+        """This test checks if timestamp conversion is working between perf timestamps and ETM
+        timestamps. For this, the following assembly program was used:
+
+          .text
+          .global _start
+
+          _start:
+                  // loop some
+                  mov x0, #10000
+          first_loop:
+                  sub x0, x0, #1
+                  cbnz x0, first_loop
+                  // call getpid
+                  mov x8, #172
+                  svc #0
+                  // loop some more
+                  mov x0, #10000
+          second_loop:
+                  sub x0, x0, #1
+                  cbnz x0, second_loop
+                  // exit
+                  mov x0, #0
+                  mov x8, #93
+                  svc #0
+
+        which was compiled with
+           aarch64-linux-android35-clang simple.s -nostdlib -static -o simple
+
+        The program loops some to give time for a timestamp to arrive, calls getpid, loops some
+        more to let more timestamps arrive, and exits.
+
+        This was then recorded with events 'cs-etm:u' and 'raw_syscalls:sys_enter:k'. The idea is
+        that by tracing only userspace, we can ensure timestamp conversion is correct by checking
+        the last timestamp before getpid and the first after it, and make sure that the sys_enter
+        sample's timestamp is between the two.
+        """
+        record_file = TestHelper.testdata_path("perf_with_etm_sample_timestamps.data")
+        self.report_lib.SetRecordFile(record_file)
+
+        first_sample_timestamp = None
+        data = {
+            "timestamp_before": None,
+            "timestamp_after": None,
+            "seen_call": False,
+            "syscall_returned": False,
+        }
+        def callback(trace_id, elem):
+            if elem.elem_type == etm.ElemType.TIMESTAMP:
+                if not data["syscall_returned"]:
+                    data["timestamp_before"] = elem.timestamp
+                elif not data["timestamp_after"]:
+                    data["timestamp_after"] = elem.timestamp
+            elif elem.elem_type == etm.ElemType.EXCEPTION:
+                # Exception number 2 is "call", for system calls.
+                if elem.exception_number == 2:
+                    data["seen_call"] = True
+            elif elem.elem_type == etm.ElemType.TRACE_ON:
+                # There might be timestamps after the exception element, that indicate when the
+                # exception happened. We want the first timestamp after the syscall has returned.
+                # This will be after the next TRACE_ON element, which indicates that tracing has
+                # resumed. Since we only traced userspace, this will mean that the system call has
+                # returned.
+                if data["seen_call"]:
+                    data["syscall_returned"] = True
+
+        self.report_lib.SetETMCallback(callback)
+
+        while self.report_lib.GetNextSample():
+            if not first_sample_timestamp:
+                first_sample_timestamp = self.report_lib.GetCurrentSample().time
+
+        # Ensure everything has been filled out.
+        self.assertTrue(first_sample_timestamp)
+        self.assertIsNotNone(data["timestamp_before"])
+        self.assertIsNotNone(data["timestamp_after"])
+        self.assertTrue(data["seen_call"])
+        self.assertTrue(data["syscall_returned"])
+
+        # Check if converting the sample to ETM time is correct.
+        sample_in_etm = self.report_lib.ConvertPerfTimeToHWTime(first_sample_timestamp)
+        self.assertLess(data["timestamp_before"], sample_in_etm)
+        self.assertLess(sample_in_etm, data["timestamp_after"])
+
+        # Check the other way around.
+        before_in_perf = self.report_lib.ConvertHWTimeToPerfTime(data["timestamp_before"])
+        after_in_perf = self.report_lib.ConvertHWTimeToPerfTime(data["timestamp_after"])
+        self.assertLess(before_in_perf, first_sample_timestamp)
+        self.assertLess(first_sample_timestamp, after_in_perf)
 
 
 class TestProtoFileReportLib(TestBase):
@@ -557,3 +656,42 @@ class TestProtoFileReportLib(TestBase):
             symbol_names.add(symbol.symbol_name)
         self.assertIn('androidx.fragment.app.FragmentActivity.startActivityForResult', symbol_names)
         report_lib.Close()
+
+    def test_trace_data_consistency(self) -> None:
+        test_file: str = TestHelper.testdata_path('perf_display_bitmaps.data')
+
+        proto_report_lib = ProtoFileReportLib()
+        report_lib = ReportLib()
+
+        self.assertIsNotNone(proto_report_lib)
+        self.assertIsNotNone(report_lib)
+
+        proto_report_lib.SetRecordFile(self.convert_perf_data_to_proto_file(test_file))
+        report_lib.SetRecordFile(test_file)
+
+        proto_sample: ProtoSample | None = None
+        while proto_sample := proto_report_lib.GetNextSample():
+            sample: SampleStruct | None = report_lib.GetNextSample()
+            self.assertIsNotNone(sample)
+
+            sample_symbol: SymbolStruct = report_lib.GetSymbolOfCurrentSample()
+            self.assertEqual(proto_sample.ip, sample_symbol.vaddr_in_file)
+
+            proto_callchain: ProtoCallChain = proto_report_lib.GetCallChainOfCurrentSample()
+            callchain: CallChainStructure = report_lib.GetCallChainOfCurrentSample()
+            self.assertEqual(proto_callchain.nr, callchain.nr)
+
+            for i in range(proto_callchain.nr):
+                self.assertEqual(proto_callchain.entries[i].ip,
+                                 callchain.entries[i].symbol.vaddr_in_file)
+                self.assertEqual(proto_callchain.entries[i].symbol.vaddr_in_file,
+                                 callchain.entries[i].symbol.vaddr_in_file)
+                self.assertEqual(proto_callchain.entries[i].symbol.symbol_name,
+                                 callchain.entries[i].symbol.symbol_name)
+
+        report_lib.Close()
+        proto_report_lib.Close()
+
+
+if __name__ == "__main__":
+    run_unit_tests("report_lib_test")

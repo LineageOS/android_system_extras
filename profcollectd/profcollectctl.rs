@@ -30,12 +30,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Request an one-off system-wide trace.
+    /// Request a one-off system-wide trace.
     Trace(TraceArgs),
+    /// Request a one-off app trace.
+    TraceApp(TraceAppArgs),
     /// Convert traces to perf profiles.
-    Process,
+    Process(ProcessArgs),
     /// Create a report containing all profiles.
-    Report,
+    Report(ReportArgs),
     /// Clear all local data and reset the state.
     Reset,
     /// Set property for profcollectd.
@@ -50,6 +52,31 @@ struct TraceArgs {
     tag: String,
     #[arg(short = 'd', long = "duration", default_value_t = 1000)]
     duration_ms: i32,
+    #[arg(short = 'u', long, default_value_t = 0)]
+    user: i32,
+}
+
+#[derive(Args)]
+struct TraceAppArgs {
+    package_name: String,
+    #[arg(short = 'u', long, default_value_t = 0)]
+    user: i32,
+    #[arg(short = 't', long = "tag", default_value_t = String::from("manual"))]
+    tag: String,
+    #[arg(short = 'd', long = "duration", default_value_t = 1000)]
+    duration_ms: i32,
+}
+
+#[derive(Args)]
+struct ProcessArgs {
+    #[arg(short = 'u', long, default_value_t = 0)]
+    user: i32,
+}
+
+#[derive(Args)]
+struct ReportArgs {
+    #[arg(short = 'u', long, default_value_t = 0)]
+    user: i32,
 }
 
 fn main() -> Result<()> {
@@ -57,21 +84,30 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match &cli.command {
-        Commands::Trace(TraceArgs { tag, duration_ms }) => {
-            println!("Performing system-wide trace");
-            libprofcollectd::trace_system(tag, *duration_ms).context("Failed to trace.")?;
+        Commands::Trace(TraceArgs { tag, duration_ms, user }) => {
+            println!("Performing system-wide trace for user {}", user);
+            let path = libprofcollectd::trace_system(tag, *user, *duration_ms)
+                .context("Failed to trace.")?;
+            println!("Trace created at: {}", &path);
         }
-        Commands::Process => {
-            println!("Processing traces");
-            libprofcollectd::process().context("Failed to process traces.")?;
+        Commands::TraceApp(TraceAppArgs { package_name, user, tag, duration_ms }) => {
+            println!("Performing app trace for {} (user {})", package_name, user);
+            let path = libprofcollectd::trace_app(tag, package_name, *user, *duration_ms)
+                .context("Failed to trace app.")?;
+            println!("Trace created at: {}", &path);
         }
-        Commands::Report => {
-            println!("Creating profile report");
-            let path = libprofcollectd::report().context("Failed to create profile report.")?;
+        Commands::Process(ProcessArgs { user }) => {
+            println!("Processing traces for user {}", user);
+            libprofcollectd::process(&[*user]).context("Failed to process traces.")?;
+        }
+        Commands::Report(ReportArgs { user }) => {
+            println!("Creating profile report for user {}", user);
+            let path =
+                libprofcollectd::report(&[*user]).context("Failed to create profile report.")?;
             println!("Report created at: {}", &path);
         }
         Commands::Reset => {
-            libprofcollectd::reset().context("Failed to reset.")?;
+            libprofcollectd::reset();
             println!("Reset done.");
         }
         Commands::SetProperty => {

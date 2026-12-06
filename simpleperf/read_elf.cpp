@@ -38,7 +38,9 @@
 #pragma clang diagnostic pop
 
 #include "JITDebugReader.h"
-#include "utils.h"
+#include "utils/binary_utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/math_utils.h"
 
 namespace simpleperf {
 

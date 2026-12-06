@@ -33,7 +33,8 @@
 #include "get_test_data.h"
 #include "read_elf.h"
 #include "test_util.h"
-#include "utils.h"
+#include "utils/file_io_utils.h"
+#include "utils/system_utils.h"
 #include "workload.h"
 
 using namespace simpleperf;

@@ -44,6 +44,7 @@ enum user_record_type {
 
   PERF_RECORD_AUXTRACE_INFO = 70,
   PERF_RECORD_AUXTRACE = 71,
+  PERF_RECORD_TIME_CONV = 79,
   PERF_RECORD_COMPRESSED = 81,
 
   SIMPLE_PERF_RECORD_TYPE_START = 32768,
@@ -147,48 +148,66 @@ struct PerfSampleStackUserType {
 };
 
 struct RecordHeader {
- public:
-  uint32_t type;
-  uint16_t misc;
-  uint32_t size;
+  uint32_t type{0};
+  uint16_t misc{0};
+  uint32_t size{0};
 
-  RecordHeader() : type(0), misc(0), size(0) {}
-
-  bool Parse(const char* p) {
-    auto pheader = reinterpret_cast<const perf_event_header*>(p);
-    if (pheader->type < SIMPLE_PERF_RECORD_TYPE_START) {
-      type = pheader->type;
-      misc = pheader->misc;
-      size = pheader->size;
+  [[nodiscard]] bool Parse(const perf_event_header& hdr) {
+    type = hdr.type;
+    if (type < SIMPLE_PERF_RECORD_TYPE_START) {
+      misc = hdr.misc;
+      size = hdr.size;
     } else {
-      auto sheader = reinterpret_cast<const simpleperf_record_header*>(p);
-      type = sheader->type;
+      static_assert(sizeof(simpleperf_record_header) == sizeof(perf_event_header),
+                    "simpleperf_record_header is too large");
+      const auto& sheader = reinterpret_cast<const simpleperf_record_header&>(hdr);
       misc = 0;
-      size = (sheader->size1 << 16) | sheader->size0;
+      size = (sheader.size1 << 16) | sheader.size0;
     }
-    if (size < sizeof(perf_event_header)) {
-      LOG(ERROR) << "invalid record";
+
+    if (size < sizeof(perf_event_header) || size > RecordHeader::MAX_RECORD_SIZE) {
+      LOG(ERROR) << "Failed to parse RecordHeader: invalid record size";
       return false;
     }
+
     return true;
+  }
+
+  [[nodiscard]] bool Parse(const char* p, const char* end) {
+    size_t buf_size = static_cast<size_t>(end - p);
+    if (buf_size < sizeof(perf_event_header)) {
+      LOG(ERROR) << "Failed to parse RecordHeader: buffer too small";
+      return false;
+    }
+    perf_event_header perf_hdr;
+    std::memcpy(&perf_hdr, p, sizeof(perf_event_header));
+    return Parse(perf_hdr);
   }
 
   void MoveToBinaryFormat(char*& p) const {
     if (type < SIMPLE_PERF_RECORD_TYPE_START) {
-      auto pheader = reinterpret_cast<perf_event_header*>(p);
-      pheader->type = type;
-      pheader->misc = misc;
       CHECK_LT(size, 1u << 16);
-      pheader->size = static_cast<uint16_t>(size);
+      perf_event_header header = {
+          .type = type,
+          .misc = misc,
+          .size = static_cast<uint16_t>(size),
+      };
+      std::memcpy(p, &header, sizeof(perf_event_header));
     } else {
-      auto sheader = reinterpret_cast<simpleperf_record_header*>(p);
-      sheader->type = type;
       CHECK_EQ(misc, 0u);
-      sheader->size1 = size >> 16;
-      sheader->size0 = size & 0xffff;
+      simpleperf_record_header simpleperf_hdr = {
+          .type = type,
+          .size1 = static_cast<uint16_t>(size >> 16),
+          .size0 = static_cast<uint16_t>(size & 0xffff),
+      };
+      std::memcpy(p, &simpleperf_hdr, sizeof(simpleperf_record_header));
     }
     p += sizeof(perf_event_header);
   }
+
+  // 256MB is a safe limit to prevent OOM when parsing malformed records.
+  // In practice, even the largest valid record (TracingDataRecord) is under tens of Megabytes.
+  static constexpr size_t MAX_RECORD_SIZE = 256 * 1024 * 1024;
 };
 
 // SampleId is optional at the end of a record in binary format. Its content is
@@ -409,9 +428,10 @@ struct SampleRecord : public Record {
                uint64_t time, uint32_t cpu, uint64_t period, uint64_t addr,
                const PerfSampleReadType& read_data, const std::vector<uint64_t>& ips,
                const std::vector<char>& stack, uint64_t dyn_stack_size, bool in_kernel = false,
-               uint64_t additional_sample_type = 0);
+               uint64_t additional_sample_type = 0, const std::vector<uint64_t>& user_regs = {});
 
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
+  virtual bool IsSpeSampleRecord() const { return false; }
   void ReplaceRegAndStackWithCallChain(const std::vector<uint64_t>& ips);
   // Remove kernel callchain, return true if there is a user space callchain left, otherwise
   // return false.
@@ -489,6 +509,7 @@ struct AuxTraceInfoRecord : public Record {
   static constexpr uint64_t MAGIC_ETE = 0x5050505050505050ULL;
   static constexpr uint64_t MAGIC_SPE = 0x1010101010101010ULL;
 
+  template <size_t N>
   struct ETM4Info {
     uint64_t magic;
     uint64_t cpu;
@@ -500,8 +521,14 @@ struct AuxTraceInfoRecord : public Record {
     uint64_t trcidr2;
     uint64_t trcidr8;
     uint64_t trcauthstatus;
+    uint64_t optional_fields[N];
+
+    std::optional<uint64_t> ts_source() const {
+      return (nrtrcparams > 7) ? std::optional(optional_fields[0]) : std::nullopt;
+    }
   };
 
+  template <size_t N>
   struct ETEInfo {
     uint64_t magic;
     uint64_t cpu;
@@ -514,6 +541,11 @@ struct AuxTraceInfoRecord : public Record {
     uint64_t trcidr8;
     uint64_t trcauthstatus;
     uint64_t trcdevarch;
+    uint64_t optional_fields[N];
+
+    std::optional<uint64_t> ts_source() const {
+      return (nrtrcparams > 8) ? std::optional(optional_fields[0]) : std::nullopt;
+    }
   };
 
   struct SPEInfo {
@@ -535,7 +567,7 @@ struct AuxTraceInfoRecord : public Record {
   }* data;
 
   AuxTraceInfoRecord() {}
-  AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo>& ete_info);
+  AuxTraceInfoRecord(const DataType& data, const std::vector<ETEInfo<1>>& ete_info);
   AuxTraceInfoRecord(const DataType& data, const std::vector<SPEInfo>& spe_info);
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
 
@@ -566,6 +598,28 @@ struct AuxTraceRecord : public Record {
   bool Parse(const perf_event_attr& attr, char* p, char* end) override;
   uint32_t Cpu() const override { return data->cpu; }
   static size_t Size() { return sizeof(perf_event_header) + sizeof(DataType); }
+
+ protected:
+  void DumpData(size_t indent) const override;
+};
+
+struct TimeConvRecord : public Record {
+  struct DataType {
+    uint64_t time_shift;
+    uint64_t time_mult;
+    uint64_t time_zero;
+    uint64_t time_cycles;
+    uint64_t time_mask;
+    uint8_t cap_user_time_zero;
+    uint8_t cap_user_time_short;
+    uint8_t reserved[6];
+  }* data;
+
+  TimeConvRecord() {}
+  TimeConvRecord(uint64_t time_shift, uint64_t time_mult, uint64_t time_zero, uint64_t time_cycles,
+                 uint64_t time_mask, uint8_t cap_user_time_zero, uint8_t cap_user_time_short);
+
+  bool Parse(const perf_event_attr& attr, char* p, char* end) override;
 
  protected:
   void DumpData(size_t indent) const override;

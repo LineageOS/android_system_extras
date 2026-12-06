@@ -61,10 +61,12 @@ public class MtectrlEndToEndTest extends BaseHostJUnit4Test {
     public void testMemtagOnce() throws Exception {
         getDevice().setProperty("arm64.memtag.bootctl", "memtag-once");
         getDevice().reboot();
-        assertThat(getDevice().getProperty("arm64.memtag.bootctl")).isAnyOf("", "none", null);
+        assertThat(getDevice().getProperty("arm64.memtag.bootctl"))
+                .isAnyOf("", "none", (String) null);
         assertThat(getDevice().pullFileContents("/proc/cpuinfo")).contains("mte");
         getDevice().reboot();
-        assertThat(getDevice().getProperty("arm64.memtag.bootctl")).isAnyOf("", "none", null);
+        assertThat(getDevice().getProperty("arm64.memtag.bootctl"))
+                .isAnyOf("", "none", (String) null);
         assertThat(getDevice().pullFileContents("/proc/cpuinfo")).doesNotContain("mte");
     }
 

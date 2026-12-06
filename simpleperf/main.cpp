@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <print>
+
 #if defined(__ANDROID__)
 #include <android-base/properties.h>
 #include <sys/prctl.h>
@@ -21,14 +23,15 @@
 
 #include "command.h"
 #include "environment.h"
-#include "utils.h"
+#include "utils/app_utils.h"
+#include "utils/system_utils.h"
 
 using namespace simpleperf;
 
 #if defined(__ANDROID__)
 
 bool AndroidSecurityCheck() {
-  if (IsRoot()) {
+  if (IsRoot() || IsProfcollectd()) {
     return true;
   }
   // Simpleperf can be executed by the shell, or by apps themselves. To avoid malicious apps
@@ -59,9 +62,9 @@ bool AndroidSecurityCheck() {
     std::string prop_name = "security.perf_harden";
     if (android::base::GetProperty(prop_name, "") != "0") {
       if (!android::base::SetProperty(prop_name, "0")) {
-        fprintf(stderr,
-                "failed to set system property security.perf_harden to 0.\n"
-                "Try using `adb shell setprop security.perf_harden 0` to allow profiling.\n");
+        std::print(stderr,
+                   "failed to set system property security.perf_harden to 0.\n"
+                   "Try using `adb shell setprop security.perf_harden 0` to allow profiling.\n");
         return false;
       }
     }
